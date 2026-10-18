@@ -720,6 +720,15 @@ def export_result(result, stem, fmt="csv") -> dict:
         units["inv_chi"] = d["inv_chi_unit"]
     n = len(d.get(point_cols[0], [])) if point_cols else 0
     rows = [{f"{c} ({units[c]})": d[c][i] for c in point_cols} for i in range(n)]
+    # An M(H)-only VSM file has no M(T) point columns at all: its measurement is the loops.
+    # Export them as the points table (one row per loop point, tagged with the loop's index
+    # and setpoint) rather than writing an empty file.
+    if not point_cols and d.get("loops"):
+        units = {"temperature": "K", "field": "Oe", "moment_per_fu": UNIT_HINTS["moment_per_fu"]}
+        rows = [{"loop_index": li, "temperature (K)": L["temperature"],
+                 "field (Oe)": h, "moment_per_fu (mu_B/f.u.)": m}
+                for li, L in enumerate(d["loops"])
+                for h, m in zip(L["field_oe"], L["moment"])]
     out = {}
     if fmt == "json":
         p = stem.with_suffix(".points.json"); p.write_text(json.dumps(rows, indent=2)); out["points"] = str(p)
@@ -741,7 +750,7 @@ def export_result(result, stem, fmt="csv") -> dict:
     # though it holds `window_sensitive`. The spread rows are renamed self-describingly and
     # tagged `window_spread` so they can never be read as another fitted parameter with an
     # unknown error bar (U3: "spread != error bar, in EVERY rendering").
-    fit = d.get("fit", {})
+    fit = d.get("fit") or {}      # None on an M(H)-only file: header-only tables, no fit
     ladder = d.get("cw_ladder") or []
     fp = stem.with_suffix(".fit_params.csv")
     fit_flags = ";".join(fit.get("quality_flags") or [])
