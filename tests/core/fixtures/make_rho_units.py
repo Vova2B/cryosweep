@@ -22,6 +22,16 @@ Files written:
   hall_tdep_std_ohm_cm_synth.dat
       hall_tdep_std_synth.dat (make_hall_tdep_std.py) re-labelled Ohm-cm, its resistivity
       and std cells x 100. Its Ohm-m twin is the committed hall_tdep_std_synth.dat.
+  rho_units_unrecognized_synth.dat
+      The Ohm-m twin with its resistivity/std columns labelled `(Ohm-in)`, a unit the reader
+      does not know: rho must come from R + user geometry or gate.
+  rho_resistance_only_synth.dat
+      The same rows with only the `Bridge N Resistance (Ohms)` columns.
+      Geometry that reproduces the Ohm-m column exactly: A/L = 1 mm (RATIO_OHM_M = 1000 /m),
+      e.g. width 1 mm x thickness 0.5 mm (A = 0.5 mm^2), length 0.5 mm.
+  tto_ohm_cm_synth.dat
+      tto_synth.dat with `Resistivity (Ohm-m)` relabelled `(Ohm-cm)`, its rho and rho-std cells
+      x 100.
 """
 import pathlib
 
@@ -63,18 +73,47 @@ def rows_field_sweeps():
     return out
 
 
-def write_field_sweeps(path, unit):
-    s = SCALE[unit]
-    cols = ("Temperature (K),Magnetic Field (Oe),"
-            f"Bridge 1 Resistivity ({unit}),Bridge 1 Std. Dev. ({unit}),"
-            f"Bridge 2 Resistivity ({unit}),Bridge 2 Std. Dev. ({unit}),"
-            "Bridge 1 Resistance (Ohms),Bridge 2 Resistance (Ohms)")
+def write_field_sweeps(path, unit, label=None, resistance_only=False):
+    """label: the unit as WRITTEN in the column names (default = unit). A label the reader
+    does not recognise (e.g. 'Ohm-in') keeps the Ohm-m cell values. resistance_only drops
+    the resistivity and std columns altogether."""
+    s = SCALE.get(unit, 1.0)
+    lab = label or unit
+    if resistance_only:
+        cols = ("Temperature (K),Magnetic Field (Oe),"
+                "Bridge 1 Resistance (Ohms),Bridge 2 Resistance (Ohms)")
+    else:
+        cols = ("Temperature (K),Magnetic Field (Oe),"
+                f"Bridge 1 Resistivity ({lab}),Bridge 1 Std. Dev. ({lab}),"
+                f"Bridge 2 Resistivity ({lab}),Bridge 2 Std. Dev. ({lab}),"
+                "Bridge 1 Resistance (Ohms),Bridge 2 Resistance (Ohms)")
     rows = [cols]
     for T, B in rows_field_sweeps():
         r1, r2 = _r1(B), _r2(T)
-        rows.append(f"{T:.4f},{B:.1f},{r1 / RATIO_OHM_M * s:.10e},{SD1_OHM_M * s:.10e},"
-                    f"{r2 / RATIO_OHM_M * s:.10e},{SD2_OHM_M * s:.10e},{r1:.10e},{r2:.10e}")
-    pathlib.Path(path).write_text(_header(unit, "rho_units_synth") + "\n".join(rows) + "\n")
+        if resistance_only:
+            rows.append(f"{T:.4f},{B:.1f},{r1:.10e},{r2:.10e}")
+        else:
+            rows.append(f"{T:.4f},{B:.1f},{r1 / RATIO_OHM_M * s:.10e},{SD1_OHM_M * s:.10e},"
+                        f"{r2 / RATIO_OHM_M * s:.10e},{SD2_OHM_M * s:.10e},{r1:.10e},{r2:.10e}")
+    pathlib.Path(path).write_text(_header(lab, "rho_units_synth") + "\n".join(rows) + "\n")
+
+
+def write_tto_ohm_cm(src, dst):
+    """tto_synth.dat with its `Resistivity (Ohm-m)` / `Resist Std.Dev.` cells x 100 and the
+    resistivity column relabelled `Resistivity (Ohm-cm)`. Everything else byte-identical."""
+    lines = pathlib.Path(src).read_text(encoding="latin-1").splitlines()
+    i = lines.index("[Data]")
+    cols = lines[i + 1].split(",")
+    j_rho, j_sd = cols.index("Resistivity (Ohm-m)"), cols.index("Resist Std.Dev.")
+    cols[j_rho] = "Resistivity (Ohm-cm)"
+    out = lines[:i + 1] + [",".join(cols)]
+    for line in lines[i + 2:]:
+        c = line.split(",")
+        for j in (j_rho, j_sd):
+            if j < len(c) and c[j].strip():
+                c[j] = f"{float(c[j]) * 100.0:.8e}"
+        out.append(",".join(c))
+    pathlib.Path(dst).write_text("\n".join(out) + "\n", encoding="latin-1")
 
 
 def write_tdep_ohm_cm(path):
@@ -98,7 +137,11 @@ def main():
     write_field_sweeps(here / "rho_units_ohm_m_synth.dat", "Ohm-m")
     write_field_sweeps(here / "rho_units_ohm_cm_synth.dat", "Ohm-cm")
     write_tdep_ohm_cm(here / "hall_tdep_std_ohm_cm_synth.dat")
-    print("wrote rho_units_ohm_{m,cm}_synth.dat, hall_tdep_std_ohm_cm_synth.dat")
+    write_field_sweeps(here / "rho_units_unrecognized_synth.dat", "Ohm-m", label="Ohm-in")
+    write_field_sweeps(here / "rho_resistance_only_synth.dat", "Ohm-m", resistance_only=True)
+    write_tto_ohm_cm(here / "tto_synth.dat", here / "tto_ohm_cm_synth.dat")
+    print("wrote rho_units_{ohm_m,ohm_cm,unrecognized}_synth.dat, rho_resistance_only_synth.dat, "
+          "hall_tdep_std_ohm_cm_synth.dat, tto_ohm_cm_synth.dat")
 
 
 if __name__ == "__main__":
