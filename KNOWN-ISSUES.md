@@ -709,3 +709,23 @@ message, and the R_H(T) card beside them draws all 38 points. **Workaround:** sw
 points. **Fix it points to:** separate "this kind has no series at all" from "no series is
 currently selected", and in the second case name the series that exist and say that every point
 was declined.
+
+## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)
+
+The suite had only ever run on Linux (CI) and macOS; on a Windows 11 checkout 34 tests failed,
+21 of them only without `PYTHONUTF8=1`. Every one of the 34 was a test (or the suite-report
+tool) assuming a POSIX environment, and is fixed there (see the CHANGELOG). Tracing the six
+table-layout failures to the bottom found item 48, a real defect that the tests' own font
+assumptions had masked. CI now runs the suite on Windows too. (Numbered 48 because items 43–47
+are already taken by work in review.)
+
+**48. A wrapped value row in the result table could be one line short until the window was
+resized, clipping the κ_ph caveat.** *FIXED 0.8.0-dev (fix/windows-test-env).* Row heights
+were recomputed on the header's `sectionResized`, but inside that signal `columnWidth()` still
+reports the width the column is leaving, so the recompute fitted the previous width. It mattered
+whenever only the viewport narrowed — the everyday case being the vertical scrollbar appearing
+after a repopulate — because no view resize followed to correct it. On Windows (Segoe UI 9 pt)
+at the default 1100 px window, the thermal-transport κ_ph row stayed one line tall (24 px) where
+its text needed two (35 px), so the "fit scatter only, not the uncertainty on n" caveat was cut
+off; the tooltip still carried it. Any platform and font can hit it — it depends only on where
+the line breaks fall. The recompute is now queued until the header has settled.

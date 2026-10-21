@@ -42,6 +42,24 @@
   has at least `stability.short_ramp_min_len` (4) readings covering at least
   `stability.short_ramp_span_frac` (0.25) of its block's swept span — a 0 → 5 T virgin sweep in
   1 T steps. Turnaround overshoots and jitter inside a ramp still drop.
+- **GUI: a wrapped row in the result table is no longer one line short after a repopulate**
+  (KNOWN-ISSUES #48). Row heights were recomputed while the header still reported the column's
+  previous width, so when only the viewport narrowed (the vertical scrollbar appearing) the
+  κ_ph row kept one line where it needed two and its "fit scatter only" caveat was clipped —
+  seen on Windows at the default window size. The recompute is now queued until the header
+  has settled.
+- **`tools/suite_report.py --verify-block` finds git when it is not on PATH** (Git for Windows
+  installed for Git Bash only; any other git through `$GIT`) and runs it in the checkout the tool belongs
+  to. With no git at all the commit line now says `git not found` instead of the misleading
+  `(not a git checkout)`.
+- **The test suite passes on Windows**, with or without `PYTHONUTF8=1` (it failed 34 tests
+  without it, 13 with it). The failures were test-environment assumptions: `HOME` (Windows
+  reads `USERPROFILE` for `~`), `str(Path("/tmp"))`, text-mode writes turning LF into CRLF, the
+  CLI's UTF-8 stdout decoded in the cp1252 locale codepage, repository text files read in it,
+  and table-layout tests that hard-coded the Linux font's column width. The CLI itself already
+  writes UTF-8 on every platform; the tests now decode it as such.
+- **CI runs the suite on Windows** (`pytest-windows`, Python 3.12, `PYTHONUTF8=0`), so none of
+  this can come back unseen.
 
 ### Added
 
