@@ -94,7 +94,28 @@ never substitute a plausible one.
   no geometry is given — never supply a geometry you did not measure. (`--width-mm` also feeds
   the hall-tdep current-density-J capability; Hall's R_H still takes `--thickness`.)
 - Probe override: `--probe KEY` (e.g. force `hall` on a resistivity-format file with `export`/`plot`)
-- Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning)
+- Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning), `--combine-repeat-loops` (opt-in, see below)
+- `--max-gap-s S` (default 600; 0 = off): rows more than S seconds apart with no reading
+  between are never one sweep, VSM block or Hall loop. Read from the `Time Stamp (sec)` /
+  `Time` column; a file without timing is never split. Hall results report it as
+  `data.max_gap_s` and the gaps acted on as `data.time_gaps` (`{row, t_h, gap_h}`); VSM
+  results carry a warning naming them.
+
+### Hall: one point per LOOP INSTANCE, not per temperature
+
+A file can hold the same temperature measured more than once (a second series, another
+excitation, a repeat after a pause). Each is a separate point — **several `points[]` can
+share one `temperature`**. Tell them apart by `loop_index` (0, 1, … in time order),
+`t_start_h` / `t_end_h` (hours after the file's first timed row) and
+`n_loops_at_temperature`; `derived_flags` carries `repeat_loop_at_temperature` and the result
+a warning listing the temperatures. Never key Hall points by temperature alone. A short
+instance (e.g. a short block of rows before a long pause) is reported, flagged, not
+dropped — it typically has `antisym_r_h_missing`. `--combine-repeat-loops` merges the
+instances at a temperature into one point only when the reported excitation matches and
+their even parts agree within noise (`repeat_loops_combined`); a refused merge leaves them
+apart with `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`. In `<stem>.points.csv` the appended columns are
+`loop_index`, `n_loops_at_temperature`, `t_start_h`, `t_end_h`; `.hall_ladder.csv` has
+`loop_index`. Plot series of a repeated temperature are keyed `<T>K#<loop_index + 1>`.
 - `--config FILE` — a RunConfig JSON (`cryosweep schema config` prints its schema). This is
   the ONLY route to the heat-capacity controls (`heatcapacity.schottky_enabled`,
   `transitions_enabled`, fit windows, `entropy_*`, `full_init`/`full_fixed`) and to
@@ -216,7 +237,7 @@ Hall has its own gate/decline vocabulary beyond the generic table above.
 - **`carrier_n` / `carrier_type` / `mobility` reading `null` is not an error and not missing
   data** — read `derived_flags` on the point before concluding the tool failed:
 
-  The first four flags say why something was WITHHELD; the last three describe a reported
+  The first four flags say why something was WITHHELD; the rest describe a reported
   R_H and withhold nothing. Both live in `derived_flags`, so check which kind you have
   before concluding a value is missing.
 
@@ -229,6 +250,11 @@ Hall has its own gate/decline vocabulary beyond the generic table above.
   | `window_sensitive` | no | the field-window ladder's spread exceeds max(3σ, 5% of the full-window \|R_H\|) — the fit window moves R_H | report the spread alongside R_H; do not average it away |
   | `ladder_incomplete` | no | fewer than TWO ladder rungs resolved — **no spread is reported at all** | treat R_H as unreplicated across windows; do not read a `null` spread as "stable" |
   | `ladder_thin` | no | exactly two rungs resolved — a spread IS reported, but only between the two widest windows, not the full ladder | read the spread as a lower bound: two windows cannot show a trend, so quote it without implying the ladder converged |
+  | `repeat_loop_at_temperature` | no | this temperature was measured in more than one loop instance; this point is ONE of them | identify it by `loop_index` / `t_start_h`; do not average instances unless you know they are the same measurement |
+  | `repeat_loops_combined` | no | `--combine-repeat-loops` merged `n_loops_at_temperature` instances whose even offsets agreed | say the point is a combination |
+  | `one_sided_sweeps_joined` | no | two same-session pieces at one temperature, at least one reaching only one field sign, were joined so the loop could be antisymmetrised (never across a time gap) | normal for loops measured in halves; check `t_start_h`/`t_end_h` if the pieces were far apart |
+  | `repeat_loops_offset_mismatch` | no | `--combine-repeat-loops` was asked for but the even parts differ beyond noise — instances kept apart | treat as separate measurements |
+  | `repeat_loops_excitation_mismatch` | no | `--combine-repeat-loops` was asked for but the reported excitation differs by more than 10 % — instances kept apart | treat as separate measurements |
 
   `ladder_incomplete` and `ladder_thin` are mutually exclusive and say opposite things — "no
   answer" vs "a weakly-based answer" — never read one as the other.

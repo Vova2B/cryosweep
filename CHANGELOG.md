@@ -52,6 +52,30 @@
   has at least `stability.short_ramp_min_len` (4) readings covering at least
   `stability.short_ramp_span_frac` (0.25) of its block's swept span — a 0 → 5 T virgin sweep in
   1 T steps. Turnaround overshoots and jitter inside a ramp still drop.
+- **Sweeps, VSM blocks and Hall loops are never joined across a time gap.** Rows separated by
+  more than `stability.max_gap_s` (default **600 s**, `--max-gap-s`, 0 = off) with no reading in
+  between are segmented independently, read from the file's `Time Stamp (sec)` / `Time`
+  column. Before, nothing looked at time: rows recorded hours apart (a second series, a re-mounted
+  sample, rows logged before the contacts settled) could be stitched into one sweep or block, which
+  can move R_H by orders of magnitude. A file without a time column, a constant one, or no
+  gap segments exactly as before. VSM results carry one warning naming the gaps. Rows next to a
+  pause are now classified with their own side of it, which can move a few rows between neighbouring
+  blocks (and a Curie-Weiss θ slightly) and adds 16
+  grid temperatures to the `hall-tdep` reconstruction of the decimated
+  `examples/hall_mixed_sweeps.dat` (146 instead of 130; 73 still publish).
+- **Hall field-sweep analysis gives one point per loop instance, not per temperature.**
+  Loops repeated at one temperature (a second series, another excitation, a repeat after a
+  pause) used to be one antisymmetrisation: merging loops measured under different conditions can
+  move R_H by an order of magnitude. An instance starts
+  when a field sweep at another temperature, a time gap, or a temperature excursion lies
+  between two sweeps at one setpoint; a one-sided piece (e.g. the −B half of a loop) is still
+  joined with its same-session partner (flag `one_sided_sweeps_joined`), never across a time
+  gap. Points gain `loop_index`, `n_loops_at_temperature`,
+  `t_start_h`, `t_end_h` (JSON and appended `.points.csv` columns; `loop_index` also in
+  `.hall_ladder.csv`), the flag `repeat_loop_at_temperature`, and a result warning. Single-
+  series files keep one point per temperature with unchanged numbers (`loop_index` 0). Plot
+  series of a repeated temperature are keyed `<T>K#<n>`. The `hall-tdep` dual-method table no
+  longer pairs a temperature that has several field-loop instances (warned).
 - **`cryosweep export` on an M(H)-only VSM file no longer crashes.** It used to fail with
   `AttributeError` on the missing Curie-Weiss fit after writing an empty `points.csv`. The
   loops are now the points table (`loop_index`, `temperature (K)`, `field (Oe)`,
@@ -104,6 +128,14 @@
   it — and where both exist `rho_column_consistency` = ρ_column/(R·A/L) is reported and
   flagged `rho_column_geometry_mismatch` (with a warning) beyond ±3 %. Contradictory
   `--area-mm2` and width × thickness are rejected.
+- **`hall.combine_repeat_loops`** (`--combine-repeat-loops`, off by default): combine the loop
+  instances at one temperature into one point only when the reported excitation is the same
+  (medians within 10 %, where the file has the column) and their even parts
+  [R(+B) + R(−B)]/2 differ by no more than 3 standard errors — flagged
+  `repeat_loops_combined`; refused combinations stay separate and are flagged
+  `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`.
+- `HallData.max_gap_s` and `HallData.time_gaps` (`{row, t_h, gap_h}`) report the guard and the
+  gaps it acted on; VSM `loops[].t_start_h` says when each M(H) branch started.
 - **`heatcapacity.full_curve_max_k`** — upper end of the drawn and exported Debye-Einstein
   curve (default: the highest data temperature), with a "Curve to" box in the GUI's
   full-range fit group. It never cuts into the fitted window, and a value that is not a

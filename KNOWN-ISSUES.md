@@ -734,6 +734,39 @@ resistance column for the resistivity probe and the Hall ρ_xx, flagged
 `sample_geometry`. R alone with the sample's A and L reproduces the column's ρ
 (`tests/core/test_rho_geometry.py` pins this on a synthetic twin).
 
+## Repeated measurements in one file
+
+Fixed here: segmentation and VSM blocks no longer join rows across a time gap
+(`stability.max_gap_s`, 600 s), and the field-sweep `hall` analysis reports one point per loop
+instance (`loop_index`, `t_start_h`) instead of merging every loop at a temperature — see
+"Time gaps and loop instances" in `docs/physics-reference.md`. Items 43–45 are what that fix
+does **not** cover; they ship open.
+
+**43. Resistivity field loops still group every loop at one temperature.** *OPEN.* The
+resistivity probe's `rho_h_curves` concatenate all field segments at a held temperature into one
+display loop (`_build_h_curve_grouped`), and MR% is taken from the widest of them, whichever
+series it belongs to. On a file holding two series at the same temperatures the drawn ρ(H) loop
+mixes both and the MR% row does not say which series it came from. Segments no longer straddle a
+time gap, so no single sweep is corrupted. **Workaround:** split the file by row range, or read
+the per-instance Hall analysis for the transverse channel. **Fix it points to:** group by the
+same loop-instance key the Hall analyzer uses (`_loop_instances`) and add `loop_index` to
+`mr_percent.csv`.
+
+**44. `hall-tdep` pools ramps of one field from different runs.** *OPEN.* The temperature-dependent
+reconstruction interpolates every ramp at a held field onto one R(T) curve; ramps from different
+runs (another excitation current, or warming and cooling) become one curve. The gap guard keeps each
+ramp intact but
+does not separate the runs. The dual-method table no longer pairs a temperature that has several
+field-loop instances (it warns instead). **Fix it points to:** carry a run key (gap chunk ×
+excitation) into `_interp_fixed_field_curves`.
+
+**45. The 600 s default sits close to the slowest in-sweep pauses on VSM files.** *By design,
+configurable.* PPMS cadence inside a sweep is typically seconds to minutes, but slow temperature
+ramps can pause for several minutes inside one M(T) ramp, close to the threshold. A ramp that pauses
+longer is split in two at the pause (both
+pieces kept; the Curie–Weiss ramp choice may change). **Workaround:** `--max-gap-s 1800` (or the
+config key) on such files.
+
 ## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)
 
 The suite had only ever run on Linux (CI) and macOS; on a Windows 11 checkout 34 tests failed,
