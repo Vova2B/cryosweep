@@ -211,6 +211,110 @@ def test_report_shows_contamination_and_even_mr():
     assert "| True |" in row and "| measured |" in row
 
 
+# ---- user off switch -------------------------------------------------------------------------
+
+def test_switch_off_via_config():
+    res = _analyze("rho_mr_fm_synth", mr_symmetrization=False)
+    c = _loop(res, 1)
+    s = c["symmetrization"]
+    assert s["applicable"] is False
+    assert "disabled by the user" in s["reason"]
+    assert "disabled_by_user" in s["flags"]
+    assert s["mr_percent_at_max_field"] is None
+    assert c["mr_odd_contaminated"] is None
+    # the legacy number is untouched
+    assert c["mr_percent_at_max_field"] == pytest.approx(
+        _loop(_analyze("rho_mr_fm_synth"), 1)["mr_percent_at_max_field"])
+    cap = _cap(res, "mr_field_symmetrization")
+    assert cap["applicable"] is False and "disabled by the user" in cap["reason"]
+
+
+def test_switch_off_via_cli_flag():
+    import json, subprocess, sys
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    p = subprocess.run([sys.executable, "-m", "cryosweep_cli", "analyze",
+                        str(FIX / "rho_mr_fm_synth.dat"), "--no-mr-symmetrization"],
+                       cwd=repo, capture_output=True, text=True, encoding="utf-8")
+    assert p.returncode == 0, p.stderr
+    data = json.loads(p.stdout)["data"]
+    cap = next(c for c in data["capabilities"] if c["name"] == "mr_field_symmetrization")
+    assert cap["applicable"] is False and "disabled by the user" in cap["reason"]
+    for b in data["bridges"]:
+        for c in b["rho_h_curves"]:
+            assert c["mr_odd_contaminated"] is None
+
+
+# ---- zero-field tolerance relative to the field step -----------------------------------------
+
+def test_fixture_reports_the_tolerance_used():
+    s = _loop(_analyze("rho_mr_fm_synth"), 1)["symmetrization"]
+    # 0.25 T steps near 0 T -> half step 1250 Oe, capped at 500 Oe
+    assert s["zero_field_tol_oe"] == pytest.approx(500.0)
+    assert s["zero_field_tol_source"] == "auto"
+
+
+def test_config_tolerance_overrides_auto():
+    s = _loop(_analyze("rho_mr_fm_synth", mr_zero_field_tol_oe=20.0), 1)["symmetrization"]
+    assert s["zero_field_tol_oe"] == pytest.approx(20.0)
+    assert s["zero_field_tol_source"] == "config"
+
+
+def _soft_magnet_loop(return_end_oe):
+    """Soft ferromagnet (H_c = 20 Oe) swept in 10 Oe steps through zero on the down branch;
+    the return stops at `return_end_oe`. Odd pickup 8 % through M."""
+    hc, w = 20.0, 3.0
+    coarse_dn = np.linspace(50000, 1000, 50)
+    fine_dn = np.arange(200.0, -201.0, -10.0)
+    dn = np.concatenate([coarse_dn, fine_dn, np.linspace(-1000, -50000, 50)])
+    rt = np.concatenate([np.linspace(-45000, -500, 30), [return_end_oe]])
+    vg = np.linspace(0, 50000, 11)
+    H = np.concatenate([vg, dn, rt])
+    M = np.concatenate([np.tanh(vg / w), np.tanh((dn + hc) / w), np.tanh((rt - hc) / w)])
+    R = 1.0 - 0.0100 * np.abs(H) / 1e4 - 0.08 * M
+    return H, R, np.arange(H.size) * 30.0
+
+
+def test_soft_magnet_fine_step_tolerance_is_half_the_step():
+    # down branch passes 0 Oe in 10 Oe steps -> auto tolerance 5 Oe; the return's last reading
+    # at +40 Oe is past H_c (already switched to M+), so it must NOT pass as a zero-field
+    # reading of the opposite remanent state
+    H, R, t = _soft_magnet_loop(40.0)
+    s = symmetrize_field_loop(H, R, t)
+    assert s.zero_field_tol_oe == pytest.approx(5.0)
+    assert s.rho_zero_field_source == "interpolated"
+    assert "rho0_interpolated" in s.flags
+    # a fixed 500 Oe tolerance would have accepted it silently as "measured"
+    s500 = symmetrize_field_loop(H, R, t, zero_tol_oe=500.0)
+    assert s500.rho_zero_field_source == "measured" and s500.zero_field_tol_source == "config"
+
+
+def test_soft_magnet_with_zero_reading_is_measured():
+    H, R, t = _soft_magnet_loop(0.0)
+    s = symmetrize_field_loop(H, R, t)
+    assert s.rho_zero_field_source == "measured"
+    assert s.rho_zero_field == pytest.approx(1.0, abs=1e-9)   # odd part cancels exactly
+
+
+def _coarse_loop(offset_oe):
+    up = np.linspace(0, 5e4, 11)
+    dn = np.concatenate([[5e4], np.arange(4.5e4, -5e4 - 1, -5000.0) + offset_oe, [-5e4]])
+    rt = np.linspace(-4.5e4, 0, 10)
+    H = np.concatenate([up, dn, rt])
+    R = 1.0 + 0.01 * (H / 1e4) ** 2
+    return H, R, np.arange(H.size) * 60.0
+
+
+def test_coarse_step_tolerance_is_capped():
+    # 0.5 T steps -> half step 2500 Oe, capped at 500 Oe
+    s = symmetrize_field_loop(*_coarse_loop(300.0))
+    assert s.zero_field_tol_oe == pytest.approx(500.0)
+    assert s.rho_zero_field_source == "measured"
+    assert s.rho_zero_field_max_abs_oe == pytest.approx(300.0)
+    s2 = symmetrize_field_loop(*_coarse_loop(800.0))
+    assert s2.zero_field_tol_oe == pytest.approx(500.0)
+    assert s2.rho_zero_field_source == "interpolated"
+
+
 # ---- the pure helper ----------------------------------------------------------------------
 
 def _pm_loop(alpha=0.0, n_loops=1, with_time=True, return_end=0.0):
