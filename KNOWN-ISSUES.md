@@ -15,7 +15,7 @@ open** — every other item is fixed.
 **Which items change a number.** Of items 1–23: only 19 and 20 change a fitted number or a
 value in an exported CSV. Items 1–8 and 11–16 are display; items 9 and 18 are reporting-honesty
 gaps; item 10 is CLI ergonomics; item 17 hides a GUI control and item 22 makes one act on the
-wrong target; item 21 is an unfinished feature. Of the later items, **26, 27, 29, 30 and 33
+wrong target; item 21 is an unfinished feature. Of the later items, **26, 27, 29, 30, 33 and 43
 change a fitted number or a CSV value**; the rest are display, reporting or documentation.
 
 **Several later items were fixed before any release carried them** — they were introduced and
@@ -709,6 +709,24 @@ message, and the R_H(T) card beside them draws all 38 points. **Workaround:** sw
 points. **Fix it points to:** separate "this kind has no series at all" from "no series is
 currently selected", and in the second case name the series that exist and say that every point
 was declined.
+
+## Resistivity units
+
+**43. `Bridge N Resistivity (Ohm-cm)` columns were read as Ω·m, and their std-dev columns were
+not found.** *FIXED 0.8.0-dev: the column map reads each resistivity and `Std. Dev.` column's
+unit from its own header label (`Ohm-m`, `Ohm-cm`, `mOhm-cm`, `uOhm-cm`, with `Ω`, `·`, `µ` and
+case variants), and every consumer converts through one table (`io.columns.rho_factor`); a
+label it does not recognise is never assumed to be Ω·m — ρ, ρ_xx and the instrument σ decline,
+and the Hall mobility carries `rho_xx_unit_unrecognized`.* MultiVu writes these columns in the
+sample's configured unit (`INFO, Ohm-cm, SampleN Units`), and Ω·cm is common. The map stamped every
+`Bridge N Resistivity` column Ω·m
+and matched only `Std. Dev. (Ohm-m)`. Consequences on such a file: the resistivity probe's ρ was
+100× too large; the Hall analyzers' ρ_xx was
+100× too large, so **mobility was 100× too small**; and the instrument σ (`r_h_sigma_instrument`,
+`rrr_std`) was silently absent, so the Hall noise checks ran on the residual σ alone. RRR, being
+a ratio, was unaffected. Reproduce with the twin fixtures `tests/core/fixtures/
+rho_units_ohm_{m,cm}_synth.dat` (`make_rho_units.py`): before the fix the Ω·cm twin gave 100×
+the ρ of its Ω·m twin; `tests/core/test_resistivity_units.py` pins that they agree.
 
 ## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)
 

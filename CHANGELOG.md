@@ -30,6 +30,15 @@
 
 ### Fixed
 
+- **Resistivity columns written in Ω·cm are read in Ω·cm** (KNOWN-ISSUES 43). MultiVu writes
+  `Bridge N Resistivity` and `Bridge N Std. Dev.` in the sample's configured unit, and
+  `(Ohm-cm)` files were read as Ω·m: ρ came out 100× too large, the Hall ρ_xx 100× too large
+  and so **mobility 100× too small**, and the instrument σ (`r_h_sigma_instrument`, `rrr_std`)
+  was never found. Each column's unit is now read from its own label (`Ohm-m`, `Ohm-cm`,
+  `mOhm-cm`, `uOhm-cm`, including `Ω`, `·`, `µ` and case variants). **Numbers change** on any
+  Ω·cm file: ρ, residual ρ₀, ρ_xx, σ_xx and mobility; RRR and MR% (ratios) do not. A label the
+  reader does not recognise now declines (mobility flagged `rho_xx_unit_unrecognized`) instead
+  of being taken as Ω·m.
 - **Field loops measured on cooling no longer produce temperatures that were never measured.**
   The segmenter stitched consecutive same-direction sweeps whose held setpoints agreed within
   5 % *relative* (10 K at 200 K), so with loops a few K apart the return sweep of one temperature
