@@ -67,6 +67,23 @@ class HallCfg(BaseModel):
     # zero-subtracted fallback) are always low_confidence regardless of this knob.
     tdep_min_antisym_points: int = 1
     tdep_two_point_fallback: bool = True     # zero-field-subtracted 2-point R_H(T) fallback (Sub-feature B)
+    # KNOWN-ISSUES 43 (odd-part integrity; docs/physics-reference.md, "Temperature-dependent
+    # Hall: when the odd part is not R0*B"). n = 1/(e|R_H|) needs an odd part that is R0*B:
+    # R_asym(B)/B must agree across the |B| values within this relative tolerance (or 3x the
+    # per-field instrument sigma, where the file has one); otherwise n is withheld
+    # (odd_part_nonlinear).
+    tdep_linearity_rel_tol: float = Field(default=0.2, gt=0)
+    # A non-linear odd part at ANY temperature withholds n at every temperature of the file
+    # (odd_part_nonlinear_in_file): above T_C a ferromagnet's odd part is linear in B but
+    # its slope is R0 + R_s*chi(T). True judges each temperature by its own test only.
+    tdep_pointwise_linearity: bool = False
+    # True withholds n where linearity cannot be tested (a single |B|, or the 2point
+    # fallback) even when nothing in the file shows a non-linear odd part.
+    tdep_require_linearity: bool = False
+    # A +-B pair whose ramps differ in direction (warming vs cooling) or drive, or whose
+    # field curve merges several ramps at that T, withholds n (pair_mixes_runs) unless this
+    # is True (CLI --allow-mixed-pairs). The pair flags are reported either way.
+    tdep_allow_mixed_pairs: bool = False
     # Some PPMS runs write a first data row taken before the bridge has settled -- not a
     # noisy reading, not a reading at all (measured: R off by 10-11 orders of magnitude
     # from the file median). "auto" (the default) drops leading rows only where they are

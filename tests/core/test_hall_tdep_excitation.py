@@ -29,6 +29,11 @@ def _run(width_mm=None, thickness_mm=0.07):
     cfg.hall.hall_channel = 1
     cfg.hall.thickness_mm = thickness_mm
     cfg.hall.longitudinal_channel = 2
+    # The example's +-9 T pair was measured cooling at +9 T and warming at -9 T, so by
+    # default every carrier density is withheld (pair_mixes_runs, KNOWN-ISSUES 43) and the
+    # summary has no published series to draw beside I and J. These tests are about I and
+    # J, so they accept the mixed pair explicitly.
+    cfg.hall.tdep_allow_mixed_pairs = True
     if width_mm is not None:
         cfg.geometry.width_mm = width_mm
     return analyze_file(load_dat(str(EXAMPLE)), cfg, _REG)

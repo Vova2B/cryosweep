@@ -173,7 +173,10 @@ def _export_hall_tdep(result, stem) -> dict:
               # 2026-09-14: sign confidence Phi(|R_H|/sigma) and the EXACT +-1 sigma
               # interval on n (a transform of the reciprocal, not a propagation) -- the
               # linearized carrier_n_sigma columns above are valid only for sigma << |R_H|
-              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)"]
+              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)",
+              # 0.8.0-dev (KNOWN-ISSUES 43): the odd-part verdicts n rests on; the odd
+              # part itself, per |B|, is in the <stem>.odd_part.csv sibling
+              "odd_linearity", "odd_slope_rel_spread", "pair_flags"]
     with pp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
         for p_ in pts:
@@ -206,8 +209,34 @@ def _export_hall_tdep(result, stem) -> dict:
                         "sigma_degenerate": p_.get("sigma_degenerate"),
                         "carrier_sign_confidence": p_.get("carrier_sign_confidence"),
                         "carrier_n_ci_low (1/m^3)": p_.get("carrier_n_ci_low"),
-                        "carrier_n_ci_high (1/m^3)": p_.get("carrier_n_ci_high")})
+                        "carrier_n_ci_high (1/m^3)": p_.get("carrier_n_ci_high"),
+                        "odd_linearity": p_.get("odd_linearity"),
+                        "odd_slope_rel_spread": p_.get("odd_slope_rel_spread"),
+                        "pair_flags": ";".join(p_.get("pair_flags") or [])})
     out["points"] = str(pp)
+    # KNOWN-ISSUES 43: the antisymmetric part is a measurement whether or not a carrier
+    # density is derived from it -- one row per (temperature, |B|), long format. Written only
+    # when some point has one (same idiom as the hall ladder sibling).
+    odd_rows = [(p_, i) for p_ in pts for i in range(len(p_.get("odd_fields_T") or []))]
+    if odd_rows:
+        op = stem.with_suffix(".odd_part.csv")
+        with op.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["temperature (K)", "field (T)", "R_asym/B (Ohm/T)",
+                        "rho_xy_odd (Ohm*m)", "odd_linearity", "pair_flags",
+                        "time_separation (h)"])
+            for p_, i in odd_rows:
+                rho = p_.get("rho_xy_odd_ohm_m") or []
+                chk = next((c for c in (p_.get("pair_checks") or [])
+                            if abs(c.get("field_T", float("nan"))
+                                   - p_["odd_fields_T"][i]) < 1e-9), {})
+                w.writerow([p_.get("temperature"), p_["odd_fields_T"][i],
+                            p_["odd_slopes_ohm_per_T"][i],
+                            rho[i] if i < len(rho) else None,
+                            p_.get("odd_linearity"),
+                            ";".join(chk.get("flags") or []),
+                            chk.get("time_separation_h")])
+        out["odd_part"] = str(op)
     cap = stem.with_suffix(".capabilities.csv")
     with cap.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f); w.writerow(["name", "applicable", "reason"])

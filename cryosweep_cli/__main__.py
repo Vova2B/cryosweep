@@ -119,6 +119,10 @@ def main(argv=None):
                     help="resistivity: skip the branch-paired odd/even separation of field "
                          "loops (ResistivityCfg.mr_symmetrization = false); the one-branch MR "
                          "is then reported with mr_odd_contaminated = null")
+    ap.add_argument("--allow-mixed-pairs", action="store_true", default=None,
+                    help="hall-tdep: publish carrier densities from +/-B pairs that mix "
+                         "runs (warming vs cooling, a changed drive, merged ramps); the "
+                         "pair flags are still reported (HallCfg.tdep_allow_mixed_pairs)")
     ap.add_argument("--plot-kind", default=None, help="plot kind key (default: probe's default kind)")
     ap.add_argument("--style-file", default=None, help="GlobalStyle JSON (deterministic styling)")
     ap.add_argument("--layout-file", default=None, help="PlotLayout JSON (per-plot specs; reconciled)")
@@ -152,6 +156,7 @@ def main(argv=None):
     if a.temp_interval is not None: hall["temp_interval"] = a.temp_interval
     if a.skip_rows is not None: hall["skip_rows"] = a.skip_rows
     if a.combine_repeat_loops: hall["combine_repeat_loops"] = True
+    if a.allow_mixed_pairs: hall["tdep_allow_mixed_pairs"] = True
     overrides = {}
     if a.max_gap_s is not None:
         overrides["stability"] = {"max_gap_s": (a.max_gap_s if a.max_gap_s > 0 else None)}
