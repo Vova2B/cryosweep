@@ -61,7 +61,9 @@
   single-|B| points too. `dual_method.n_combined` is published only where every averaged
   source published its own density (it used to re-publish withheld ones). **The shipped
   `hall_mixed_sweeps.dat` now publishes no carrier density by default** (its ±9 T pair is
-  cooled at +9 T and warmed at −9 T); `--allow-mixed-pairs` gives the previous 73.
+  cooled at +9 T and warmed at −9 T); `--allow-mixed-pairs` gives the previous 73 of 130,
+  with the same values and the pair flags kept. Status and confidence (exit 11, 0.56) are
+  unchanged. `examples/README.md` and the KNOWN-ISSUES 39/40 reproduction commands now say so.
 - **Field loops measured on cooling no longer produce temperatures that were never measured.**
   The segmenter stitched consecutive same-direction sweeps whose held setpoints agreed within
   5 % *relative* (10 K at 200 K), so with loops a few K apart the return sweep of one temperature

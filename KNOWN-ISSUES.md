@@ -646,7 +646,8 @@ view is simply not drawn — item 38's closing note records that such a point ha
 own. On these figures every plotted point has already passed the decline rule (item 26), so what
 the view hides is a published result rather than a raw glitch. Reproduces on a shipped example:
 `cryosweep hall-tdep examples/hall_mixed_sweeps.dat --hall-channel 1 --thickness 0.5
---long-channel 2`, figure `hall_tdep_mobility_T` — μ(19 K) = 2.988×10⁻³ m²/V·s sits above the
+--long-channel 2 --allow-mixed-pairs` (since item 43 the flag is needed: without it this file
+publishes no density, because its ±9 T pair mixes cooling and warming), figure `hall_tdep_mobility_T` — μ(19 K) = 2.988×10⁻³ m²/V·s sits above the
 axis top (2.618×10⁻³) and the connecting line runs out of the frame; the summary figure
 (`hall_tdep_summary`) hides the same point on its μ panel and the 19 K R_H (2.357×10⁻¹⁰ m³/C) on
 its R_H panel (values since the time-gap guard of items 44–46; before it 2.997×10⁻³ against
