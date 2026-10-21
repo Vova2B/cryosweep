@@ -9,8 +9,8 @@ left because the project's own rule is that a result you cannot trust is more us
 than hidden.
 
 Items 24 onwards were found later, most of them while making the Hall analyzers decline to
-publish quantities they cannot support; each names what reproduces it. **Items 39–42 are
-open** — every other item is fixed.
+publish quantities they cannot support; each names what reproduces it. **Items 39–42, 44 and
+45 are open** and item 46 is a documented trade-off — every other item is fixed.
 
 **Which items change a number.** Of items 1–23: only 19 and 20 change a fitted number or a
 value in an exported CSV. Items 1–8 and 11–16 are display; items 9 and 18 are reporting-honesty
@@ -739,10 +739,10 @@ resistance column for the resistivity probe and the Hall ρ_xx, flagged
 Fixed here: segmentation and VSM blocks no longer join rows across a time gap
 (`stability.max_gap_s`, 1800 s), and the field-sweep `hall` analysis reports one point per loop
 instance (`loop_index`, `t_start_h`) instead of merging every loop at a temperature — see
-"Time gaps and loop instances" in `docs/physics-reference.md`. Items 43–45 are what that fix
-does **not** cover; they ship open.
+"Time gaps and loop instances" in `docs/physics-reference.md`. Items 44–46 are what that fix
+does **not** cover: 44 and 45 ship open, 46 is a configurable trade-off.
 
-**43. Resistivity field loops still group every loop at one temperature.** *OPEN.* The
+**44. Resistivity field loops still group every loop at one temperature.** *OPEN.* The
 resistivity probe's `rho_h_curves` concatenate all field segments at a held temperature into one
 display loop (`_build_h_curve_grouped`), and MR% is taken from the widest of them, whichever
 series it belongs to. On a file holding two series at the same temperatures the drawn ρ(H) loop
@@ -752,7 +752,7 @@ the per-instance Hall analysis for the transverse channel. **Fix it points to:**
 same loop-instance key the Hall analyzer uses (`_loop_instances`) and add `loop_index` to
 `mr_percent.csv`.
 
-**44. `hall-tdep` pools ramps of one field from different runs.** *OPEN.* The temperature-dependent
+**45. `hall-tdep` pools ramps of one field from different runs.** *OPEN.* The temperature-dependent
 reconstruction interpolates every ramp at a held field onto one R(T) curve; ramps from different
 runs (another excitation current, or warming and cooling) become one curve. The gap guard keeps each
 ramp intact but
@@ -760,7 +760,7 @@ does not separate the runs. The dual-method table no longer pairs a temperature 
 field-loop instances (it warns instead). **Fix it points to:** carry a run key (gap chunk ×
 excitation) into `_interp_fixed_field_curves`.
 
-**45. The gap threshold is a trade-off, not a constant.** *By design, configurable.* PPMS cadence
+**46. The gap threshold is a trade-off, not a constant.** *By design, configurable.* PPMS cadence
 inside a sweep is typically seconds to minutes, but slow temperature ramps can pause for several
 minutes inside one M(T) ramp. The 1800 s default leaves a wide margin; a protocol that pauses longer
 than 30 min
