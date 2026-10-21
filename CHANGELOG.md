@@ -38,7 +38,8 @@
   `mOhm-cm`, `uOhm-cm`, including `Ω`, `·`, `µ` and case variants). **Numbers change** on any
   Ω·cm file: ρ, residual ρ₀, ρ_xx, σ_xx and mobility; RRR and MR% (ratios) do not. A label the
   reader does not recognise now declines (mobility flagged `rho_xx_unit_unrecognized`) instead
-  of being taken as Ω·m.
+  of being taken as Ω·m. The thermal-transport `Resistivity (<unit>)` column is read the same
+  way (it used to be bound only when spelled `(Ohm-m)`).
 - **Field loops measured on cooling no longer produce temperatures that were never measured.**
   The segmenter stitched consecutive same-direction sweeps whose held setpoints agreed within
   5 % *relative* (10 K at 200 K), so with loops a few K apart the return sweep of one temperature
@@ -82,6 +83,18 @@
 
 ### Added
 
+- **ρ = R·A/L from the resistance column and the sample geometry, for every resistive probe.**
+  New `--area-mm2` (cross-section A; or `--width-mm` × `--thickness-mm`) with `--length-mm`
+  (voltage-contact distance L), `RunConfig.geometry.cross_section_mm2`. When the resistivity
+  column's unit is unrecognised, or there is no resistivity column, the resistivity probe and
+  the Hall ρ_xx (mobility) now use R·A/L, flagged `rho_from_resistance_and_geometry` with the
+  geometry echoed (`geometry` per bridge; Hall `rho_xx_source` / `rho_xx_geometry`). With no
+  geometry the resistivity probe is **gated** (`need: sample_geometry`, naming the flags)
+  instead of erroring with "no populated resistivity bridge". Complete geometry keeps its
+  precedence over the instrument column — now also for the Hall ρ_xx, which used to ignore
+  it — and where both exist `rho_column_consistency` = ρ_column/(R·A/L) is reported and
+  flagged `rho_column_geometry_mismatch` (with a warning) beyond ±3 %. Contradictory
+  `--area-mm2` and width × thickness are rejected.
 - **`heatcapacity.full_curve_max_k`** — upper end of the drawn and exported Debye-Einstein
   curve (default: the highest data temperature), with a "Curve to" box in the GUI's
   full-range fit group. It never cuts into the fitted window, and a value that is not a

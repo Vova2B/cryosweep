@@ -727,6 +727,12 @@ and matched only `Std. Dev. (Ohm-m)`. Consequences on such a file: the resistivi
 a ratio, was unaffected. Reproduce with the twin fixtures `tests/core/fixtures/
 rho_units_ohm_{m,cm}_synth.dat` (`make_rho_units.py`): before the fix the Ω·cm twin gave 100×
 the ρ of its Ω·m twin; `tests/core/test_resistivity_units.py` pins that they agree.
+*Follow-up, 0.8.0-dev:* declining is no longer the end of the road. With the sample geometry
+(`--area-mm2` or `--width-mm` × `--thickness-mm`, and `--length-mm`) ρ = R·A/L comes from the
+resistance column for the resistivity probe and the Hall ρ_xx, flagged
+`rho_from_resistance_and_geometry`; without it the resistivity probe gates on
+`sample_geometry`. R alone with the sample's A and L reproduces the column's ρ
+(`tests/core/test_rho_geometry.py` pins this on a synthetic twin).
 
 ## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)
 

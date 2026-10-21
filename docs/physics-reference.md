@@ -31,7 +31,7 @@ source; the physics is reproducible from the formulas here.
 
 ### Thermal Transport (TTO)
 
-- **Format:** `BYAPP,THERMAL_TRANSPORT` files carry four instrument-computed quantities per row — Conductivity (W/K-m), Seebeck Coef. (µV/K), Resistivity (Ohm-m) and Figure of Merit ZT, each with a Std.Dev. column. `Conductivity (W/K-m)`/`Seebeck Coef.`/`Resistivity (Ohm-m)`/`Figure of Merit ZT` canonicalize to kappa/seebeck/rho_tto/zt; `Sample Temp. (K)` was added to the temperature variants for this probe. Detection is a `BYAPP` token plus a raw-name fingerprint (the detector compares RAW lower-cased column names, never `_norm` output).
+- **Format:** `BYAPP,THERMAL_TRANSPORT` files carry four instrument-computed quantities per row — Conductivity (W/K-m), Seebeck Coef. (µV/K), Resistivity (Ohm-m) and Figure of Merit ZT, each with a Std.Dev. column. `Conductivity (W/K-m)`/`Seebeck Coef.`/`Resistivity (Ohm-m)`/`Figure of Merit ZT` canonicalize to kappa/seebeck/rho_tto/zt; `Sample Temp. (K)` was added to the temperature variants for this probe. `Resistivity (<unit>)` is read in the unit its label names (Ω·m, Ω·cm, … — the same `rho_factor` table as the resistivity probe) and carried in Ω·m; `Resist Std.Dev.` takes the unit of the column beside it; an unrecognised unit leaves ρ unmapped (reported absent, as on `tto_norho`). TTO has no R + geometry fallback. Detection is a `BYAPP` token plus a raw-name fingerprint (the detector compares RAW lower-cased column names, never `_norm` output).
 - **No user inputs** (`needs = ()`): sample geometry (lead separation, cross-section, emissivity) rides in the header INFO block, so κ and ρ are already absolute.
 - **κ** = thermal conductivity (W·K⁻¹·m⁻¹), instrument-computed from heater power, ΔT and geometry. **S** = Seebeck coefficient (µV/K). **ZT** = S²T/(ρκ) — the instrument column is reported as measured, not recomputed (verified self-consistent on the real file to 4 digits).
 - **Wiedemann-Franz:** κ_e = L₀T/ρ with L₀ = 2.443×10⁻⁸ W·Ω·K⁻² (Sommerfeld value); κ_ph = κ − κ_e. **Lorenz ratio** L/L₀ = κρ/(L₀T): ≈ 1 elastic/electron-dominated, > 1 phonon contribution, < 1 inelastic scattering (κ_ph then negative — reported as computed, never clipped).
@@ -62,7 +62,12 @@ source; the physics is reproducible from the formulas here.
 
 **Analysis quantities (capability-gated by present data):**
 - **AC Transport (ACT) option:** the `BYAPP,ACTRANSPORT` format is detected as the same `resistivity` probe (multi-token detector). Its resistivity lives in `Res. chN (ohm-cm)` (channels ch1/ch2), already in Ω·cm, so the instrument-column path uses ×1 — vs the QD Resistivity option's `Bridge N Resistivity (Ohm-m)` which uses ×100. The conversion is unit-aware (`Ohm-m`→×100, `Ohm-cm`→×1).
-- **ρ source**: geometry recompute ρ = R·(w·t)/L (Ohm·cm, R from `Bridge N Resistance (Ohms)`) when sample geometry supplied; else the instrument `Bridge N Resistivity (<unit>)` column × f(unit). Empty bridges are skipped.
+- **ρ source** (one rule for the resistivity probe and both Hall analyzers' ρ_xx): **ρ = R·A/L**, R from `Bridge N Resistance (Ohms)`, A the current-carrying cross-section (`--area-mm2`, or `--width-mm` × `--thickness-mm`; contradictory values are rejected), L the voltage-contact distance (`--length-mm`); `RunConfig.geometry`, mm / mm². Precedence:
+  1. **complete user geometry** + a resistance column → ρ = R·A/L, `rho_source: "geometry"` (Hall: `rho_xx_source`), flag `rho_from_resistance_and_geometry`, the geometry echoed in `geometry` (Hall: `rho_xx_geometry`). It wins over the instrument column because that column is R × the *header's* geometry, which is often unset (Cross Section = Length = 1, below) and then scale-arbitrary. Where a recognised column also exists, `rho_column_consistency` = median(ρ_column / (R·A/L)) is reported and flagged `rho_column_geometry_mismatch` (with a warning) beyond ±3 % (`RHO_CONSISTENCY_TOL`): the instrument derives its column from the same R (ratio constant to 10⁻¹²), so a disagreement is a wrong geometry or a wrong header unit, never noise.
+  2. else the instrument `Bridge N Resistivity (<unit>)` column × f(unit) (below).
+  3. else, when a resistance column carries data: **gated**, `gate[].need = "sample_geometry"`, naming the flags (`--area-mm2 0.25 --length-mm 1.5`). Hall: mobility declines with the existing `rho_xx_unit_unrecognized` / `rho_xx_channel_missing` reasons, whose text names the same flags. A geometry is never guessed, and the header's `SampleN Cross Section` / `Length` are not used as an input (they are what the instrument column already carries).
+
+  Units: the QD header's `SampleN Cross Section` / `Length` are mm² / mm — ρ_column/R equals the header's A/L (to rounding). Hall's `--thickness` (R_H = slope × d, ρ_xy = R_xy·d) is a separate input — the extent along B — and is not taken from, nor replaced by, this geometry. Empty bridges are skipped.
 - **Resistivity column units** (KNOWN-ISSUES 43): MultiVu writes `Bridge N Resistivity` and `Bridge N Std. Dev.` in the sample's configured unit (`INFO, <unit>, SampleN Units`) — `Ohm-cm` as readily as `Ohm-m`. The unit is read from each column's own label (raw name, so `µ`/`Ω`/`·` survive) and converted by one table, `io.columns.rho_factor`: ρ[Ω·cm] = f·ρ[unit] with f = 100 (Ω·m), 1 (Ω·cm), 10⁻³ (mΩ·cm), 10⁻⁶ (µΩ·cm), 10⁻¹ (mΩ·m), 10⁻⁴ (µΩ·m); ρ_xx[Ω·m] = f/100·ρ[unit]. The std column is converted by its own label, not assumed to share ρ's. An unrecognised or missing unit has no factor: ρ, ρ_xx and the instrument σ decline rather than assume Ω·m.
 - **RRR** (residual resistivity ratio): RRR = ρ(T_high)/ρ(T_low) on the widest zero-field (|H|<50 Oe) ρ(T) ramp; endpoints = median of the 5 physical points nearest each T-extreme. Higher = cleaner sample.
 - **Magnetoresistance**: MR% = [ρ(H_max) − ρ(0)] / ρ(0) × 100 per field loop; ρ(0) interpolated at H=0 over the loop's physical points. Flagged low-confidence when ρ(0) < noise floor.
@@ -313,7 +318,9 @@ this particular setpoint. A wrong `--long-channel` is a different problem from a
 was never held at zero field near this temperature, and the two need different remedies. A
 third, `rho_xx_unit_unrecognized`, means the column's header unit is not a resistivity unit
 the reader knows; ρ_xx is always carried in Ω·m, converted from the column's own unit (Ω·cm
-columns ×10⁻²), and is never assumed to be Ω·m.
+columns ×10⁻²), and is never assumed to be Ω·m. With complete `RunConfig.geometry` it is
+R·A/L from the channel's resistance column instead (same precedence as the resistivity
+probe's ρ source).
 
 **Instrument σ_R** (`row_sigma_R`): σ_R = std · f_std→ρ · (R/ρ), where f_std→ρ brings the std
 column into the resistivity column's unit and R/ρ is the file's own per-row geometry factor

@@ -84,8 +84,15 @@ never substitute a plausible one.
 ## Options
 
 - Common: `--out STEM` (default `cryosweep_out`), `--unit-system CGS|SI` (default CGS), `--molar-mass G_PER_MOL`, `--mass-mg MG`
-- Resistivity geometry (switches ρ to recompute): `--width-mm`, `--thickness-mm`, `--length-mm`
-  (`--width-mm` also feeds the hall-tdep current-density-J capability)
+- Resistivity geometry, ρ = R·A/L from the resistance column: A = `--area-mm2` (or
+  `--width-mm` × `--thickness-mm`), L = `--length-mm` (voltage-contact distance). Complete
+  geometry takes precedence over the file's resistivity column, for `analyze` and for the Hall
+  ρ_xx (mobility); the bridge then carries `rho_source: "geometry"`, flag
+  `rho_from_resistance_and_geometry`, the `geometry` used, and `rho_column_consistency`
+  (ρ_column/(R·A/L), flagged `rho_column_geometry_mismatch` beyond ±3 %). A file whose ρ
+  column is missing or in an unrecognised unit **gates** with `need: "sample_geometry"` when
+  no geometry is given — never supply a geometry you did not measure. (`--width-mm` also feeds
+  the hall-tdep current-density-J capability; Hall's R_H still takes `--thickness`.)
 - Probe override: `--probe KEY` (e.g. force `hall` on a resistivity-format file with `export`/`plot`)
 - Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning)
 - `--config FILE` — a RunConfig JSON (`cryosweep schema config` prints its schema). This is
