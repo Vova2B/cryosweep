@@ -179,3 +179,39 @@ def test_hall_tdep_twin_gives_identical_rho_xx_mobility_and_sigma():
                 assert cm[T][key] == pytest.approx(m[T][key], rel=1e-9), (T, key)
     assert any(p["mobility"] is not None for p in m.values())
     assert any(p["r_h_sigma_instrument"] is not None for p in m.values())
+
+
+def test_hall_tdep_twin_gives_identical_odd_part_verdicts():
+    # Stack integration (stack/4): the hall-tdep linearity test (KNOWN-ISSUES 47) widens its
+    # tolerance by 3x the per-field instrument sigma, read from the std column. On the Ohm-cm
+    # twin that sigma must come through the same rho_factor conversion, or the twins would
+    # reach different verdicts on identical data.
+    m, cm = _tdep(TDEP_OHM_M), _tdep(TDEP_OHM_CM)
+    for T in m:
+        assert cm[T]["odd_linearity"] == m[T]["odd_linearity"], T
+        assert cm[T]["pair_flags"] == m[T]["pair_flags"], T
+        for key in ("odd_slope_rel_spread",):
+            if m[T][key] is None:
+                assert cm[T][key] is None, (T, key)
+            else:
+                assert cm[T][key] == pytest.approx(m[T][key], rel=1e-9), (T, key)
+        assert cm[T]["rho_xy_odd_ohm_m"] == pytest.approx(m[T]["rho_xy_odd_ohm_m"], rel=1e-9)
+    assert any(p["odd_linearity"] == "linear" for p in m.values())
+
+
+def test_hall_tdep_odd_part_csv_carries_ohm_cm_through_rho_factor(tmp_path):
+    # Every other resistivity in the resistivity exports is in Ohm*cm; the odd-part sibling
+    # gives rho_xy,odd in both units, converted by the one table (io.columns.rho_factor).
+    import csv
+    from cryosweep_core.io.export import export_result
+    from cryosweep_core.io.columns import rho_factor, UNIT_OHM_M, UNIT_OHM_CM
+    cfg = RunConfig(hall={"hall_channel": 1, "thickness_mm": 0.05, "longitudinal_channel": 2})
+    res = HallTempDepAnalyzer().analyze(load_dat(TDEP_OHM_CM), cfg)
+    out = export_result(res, tmp_path / "x")
+    rows = list(csv.DictReader(open(out["odd_part"], encoding="utf-8")))
+    assert rows
+    f = rho_factor(UNIT_OHM_M, UNIT_OHM_CM)
+    for r in rows:
+        if r["rho_xy_odd (Ohm*m)"]:
+            assert float(r["rho_xy_odd (Ohm*cm)"]) == pytest.approx(
+                f * float(r["rho_xy_odd (Ohm*m)"]), rel=1e-12)
