@@ -49,7 +49,20 @@ def _analyze(rt, cfg):
     from cryosweep_core.analyzers.dispatch import analyze_file
     return analyze_file(rt, cfg, build_default_registry())
 
+def _utf8_stdio() -> None:
+    # The envelope is JSON (RFC 8259: UTF-8) and carries sigma/rho/... unescaped. On Windows
+    # a piped stdout/stderr defaults to the ANSI codepage (cp1252), which cannot encode them
+    # and turned whole runs into status "error". A no-op where stdio is already UTF-8.
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if enc != "utf8" and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
 def main(argv=None):
+    _utf8_stdio()
     ap = argparse.ArgumentParser(prog="cryosweep")
     # --version fires during parsing, before the required `command` positional is checked,
     # so `cryosweep --version` works with no subcommand. Single-sourced from the package:
@@ -127,7 +140,7 @@ def main(argv=None):
     cfg_warnings: list = []
     try:
         if a.config:
-            base = json.loads(pathlib.Path(a.config).read_text())
+            base = json.loads(pathlib.Path(a.config).read_text(encoding="utf-8"))
             if not isinstance(base, dict):
                 raise ValueError("--config must hold a JSON object (RunConfig; "
                                  "see `cryosweep schema config`)")
@@ -220,7 +233,7 @@ def main(argv=None):
             # reject — presets/sidecars written against other versions must keep loading.
             _optfile_warnings = []
             if a.style_file:
-                _style_raw = json.loads(_pl.Path(a.style_file).read_text())
+                _style_raw = json.loads(_pl.Path(a.style_file).read_text(encoding="utf-8"))
                 style = GlobalStyle.model_validate(_style_raw)
                 _unk = unknown_keys(GlobalStyle, _style_raw)
                 if _unk:
@@ -237,7 +250,7 @@ def main(argv=None):
             probe = (res.data or {}).get("probe")
             lay = None
             if a.layout_file:
-                _lay_raw = json.loads(_pl.Path(a.layout_file).read_text())
+                _lay_raw = json.loads(_pl.Path(a.layout_file).read_text(encoding="utf-8"))
                 raw_lay = PlotLayout.model_validate(_lay_raw)
                 _unk = unknown_keys(PlotLayout, _lay_raw)
                 if _unk:

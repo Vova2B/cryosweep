@@ -41,7 +41,7 @@ def run_pipeline(path, cfg) -> dict:
     # Guard the pipeline-file load: missing path or malformed/invalid JSON
     # returns a structured error instead of a traceback.
     try:
-        spec = PipelineCfg(**json.loads(pathlib.Path(path).read_text()))
+        spec = PipelineCfg(**json.loads(pathlib.Path(path).read_text(encoding="utf-8")))
     except (FileNotFoundError, OSError, UnicodeError, ValueError, KeyError, ValidationError) as e:
         return {"results": [], "error": str(e), "exit": 2}
     results = []; worst = "ok"
