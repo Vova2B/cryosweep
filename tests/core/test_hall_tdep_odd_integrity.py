@@ -200,3 +200,56 @@ def test_export_writes_odd_part_csv(tmp_path):
         line for line in open(out["points"], encoding="utf-8") if not line.startswith("#")))
     assert prow["odd_linearity"] == "nonlinear"
     assert "odd_part_nonlinear" in prow["derived_flags"]
+
+
+# ---- the time-gap guard underneath (stack integration on stack/4) -----------------------
+#
+# Run detection here reads the temperature-swept segments of segment_sweeps, which since the
+# time-gap guard (stack/2) never spans a pause longer than stability.max_gap_s. A ramp that
+# pauses mid-way is therefore two segments: they cover different temperatures, so no
+# temperature sees two runs of that field and nothing is withheld for it. Two separate runs
+# of one field, by contrast, must still be recognised as two when a pause lies between them.
+
+def _write_paused(path, ramps, pause_after, pause_s):
+    """mk.write with a row-free pause of pause_s seconds after row index pause_after."""
+    rows, t, i = [mk.COLUMNS], 0.0, 0
+    for field_oe, temps, exc in ramps:
+        for T in temps:
+            r = mk.rxy_metal(float(T), field_oe / 10000.0)
+            rows.append(f"{t:.1f},{T:.4f},{field_oe:.1f},{r:.12e},{r / mk.RATIO:.12e},"
+                        f"{mk.STD_OHM_M:.6e},{exc:.4f}")
+            t += 60.0 + (pause_s if i == pause_after else 0.0)
+            i += 1
+    path.write_text(mk.HEADER + "\n".join(rows) + "\n")
+    return path
+
+
+def _analyze_tdep(path, **hall):
+    cfg = RunConfig(hall={"hall_channel": 1, "thickness_mm": mk.THICKNESS_M * 1e3, **hall})
+    return HallTempDepAnalyzer().analyze(load_dat(str(path)), cfg)
+
+
+def test_a_ramp_paused_past_the_gap_limit_is_not_a_merged_run(tmp_path):
+    ramps = [mk.ramp(15000), mk.ramp(-15000), mk.ramp(50000), mk.ramp(-50000)]
+    plain = mk.write(tmp_path / "plain.dat", ramps, mk.rxy_metal)
+    paused = _write_paused(tmp_path / "paused.dat", ramps, pause_after=60, pause_s=7200.0)
+    p0 = _analyze_tdep(plain).data["points"]
+    p1 = _analyze_tdep(paused).data["points"]
+    assert len(p1) >= len(p0) - 2              # the pause costs at most its edge rows
+    for p in p1:
+        assert p["R_H"] == pytest.approx(mk.R_H_METAL, rel=1e-9)
+        assert p["carrier_n"] is not None, (p["temperature"], p["derived_flags"], p["pair_flags"])
+        assert "field_curve_merges_runs" not in p["pair_flags"]
+
+
+def test_two_runs_of_one_field_across_a_gap_are_still_two_runs(tmp_path):
+    ramps = [mk.ramp(10000), mk.ramp(-10000), mk.ramp(10000)]
+    n_first_two = 2 * len(ramps[0][1])
+    path = _write_paused(tmp_path / "two_series.dat", ramps, pause_after=n_first_two - 1,
+                         pause_s=12 * 3600.0)
+    res = _analyze_tdep(path)
+    covered = [p for p in res.data["points"] if p["carrier_n"] is None
+               and "pair_mixes_runs" in p["derived_flags"]]
+    assert covered, "a field measured in two runs must withhold n where both cover T"
+    assert all("field_curve_merges_runs" in p["pair_flags"] for p in covered)
+    assert "pair_mixes_runs" in res.data["flags"]
