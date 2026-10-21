@@ -100,22 +100,6 @@ never substitute a plausible one.
   `Time` column; a file without timing is never split. Hall results report it as
   `data.max_gap_s` and the gaps acted on as `data.time_gaps` (`{row, t_h, gap_h}`); VSM
   results carry a warning naming them.
-
-### Hall: one point per LOOP INSTANCE, not per temperature
-
-A file can hold the same temperature measured more than once (a second series, another
-excitation, a repeat after a pause). Each is a separate point — **several `points[]` can
-share one `temperature`**. Tell them apart by `loop_index` (0, 1, … in time order),
-`t_start_h` / `t_end_h` (hours after the file's first timed row) and
-`n_loops_at_temperature`; `derived_flags` carries `repeat_loop_at_temperature` and the result
-a warning listing the temperatures. Never key Hall points by temperature alone. A short
-instance (e.g. a short block of rows before a long pause) is reported, flagged, not
-dropped — it typically has `antisym_r_h_missing`. `--combine-repeat-loops` merges the
-instances at a temperature into one point only when the reported excitation matches and
-their even parts agree within noise (`repeat_loops_combined`); a refused merge leaves them
-apart with `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`. In `<stem>.points.csv` the appended columns are
-`loop_index`, `n_loops_at_temperature`, `t_start_h`, `t_end_h`; `.hall_ladder.csv` has
-`loop_index`. Plot series of a repeated temperature are keyed `<T>K#<loop_index + 1>`.
 - `--config FILE` — a RunConfig JSON (`cryosweep schema config` prints its schema). This is
   the ONLY route to the heat-capacity controls (`heatcapacity.schottky_enabled`,
   `transitions_enabled`, fit windows, `entropy_*`, `full_init`/`full_fixed`) and to
@@ -135,6 +119,22 @@ apart with `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`.
   their fit window only.
 - Plot: `--plot-kind KEY` (default: probe's default kind; keys from `cryosweep plots`), `--all` (every kind → `<prefix>_<kind>.<fmt>`; mutually exclusive with `--plot-kind`), `--format png,pdf,svg` (comma list, default png), `--dpi N`, `--tight`, `--style-file JSON`, `--layout-file JSON`
 - An unavailable plot kind is NOT an error: `data.plot` is null and a warning explains — check it.
+
+### Hall: one point per LOOP INSTANCE, not per temperature
+
+A file can hold the same temperature measured more than once (a second series, another
+excitation, a repeat after a pause). Each is a separate point — **several `points[]` can
+share one `temperature`**. Tell them apart by `loop_index` (0, 1, … in time order),
+`t_start_h` / `t_end_h` (hours after the file's first timed row) and
+`n_loops_at_temperature`; `derived_flags` carries `repeat_loop_at_temperature` and the result
+a warning listing the temperatures. Never key Hall points by temperature alone. A short
+instance (e.g. a short block of rows before a long pause) is reported, flagged, not
+dropped — it typically has `antisym_r_h_missing`. `--combine-repeat-loops` merges the
+instances at a temperature into one point only when the reported excitation matches and
+their even parts agree within noise (`repeat_loops_combined`); a refused merge leaves them
+apart with `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`. In `<stem>.points.csv` the appended columns are
+`loop_index`, `n_loops_at_temperature`, `t_start_h`, `t_end_h`; `.hall_ladder.csv` has
+`loop_index`. Plot series of a repeated temperature are keyed `<T>K#<loop_index + 1>`.
 
 ### --layout-file / --style-file shapes
 
