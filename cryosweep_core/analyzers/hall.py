@@ -6,6 +6,8 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 from cryosweep_core.io.columns import canonicalize_columns, rho_factor, UNIT_OHM_M
 from cryosweep_core.detect.sweeps import segment_sweeps
+from cryosweep_core.detect.gaps import (chunk_ids, describe_gaps, max_gap_s, time_origin,
+                                        time_seconds)
 from cryosweep_core.fitting.transport import LinearFitModel
 from cryosweep_core.result import Result, Provenance, Gate
 from cryosweep_core.registry import Need
@@ -124,6 +126,17 @@ class HallTempPoint(BaseModel):
     carrier_sign_confidence: float | None = None
     carrier_n_ci_low: float | None = None            # 1/m^3
     carrier_n_ci_high: float | None = None           # 1/m^3
+    # Append-only: which LOOP INSTANCE this point is. Loops repeated at one temperature (a
+    # second series, another excitation, a repeat hours later) are separate points, never
+    # one antisymmetrisation -- see _loop_instances. loop_index counts the instances at this
+    # temperature in time order from 0; n_loops_at_temperature is how many were measured
+    # there (> 1 on a combined point too, see HallCfg.combine_repeat_loops). t_start_h /
+    # t_end_h: first and last reading of the instance, hours after the file's first timed
+    # row (None without a usable time column).
+    loop_index: int = 0
+    n_loops_at_temperature: int = 1
+    t_start_h: float | None = None
+    t_end_h: float | None = None
 
 class Capability(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -154,6 +167,10 @@ class HallData(BaseModel):
     # rho_xx_from_resistance_and_geometry). None when no rho_xx source resolved.
     rho_xx_source: str | None = None
     rho_xx_geometry: dict | None = None
+    # Append-only: the time-gap guard (StabilityCfg.max_gap_s, None = off) and the gaps it
+    # acted on in the analysed rows: {row (raw-file row after the gap), t_h, gap_h}.
+    max_gap_s: float | None = None
+    time_gaps: list[dict] = []
 
 
 def _sha256(path):
@@ -839,9 +856,199 @@ def _capabilities(points, has_thickness, long_source, rho_reason=None) -> list[C
     ]
 
 
-def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> list[HallTempPoint]:
-    """Per-held-T field-sweep Hall points (Stage A raw + Stage B antisym + carrier/mobility).
-    Pure: no I/O, no cfg mutation. Reused by HallAnalyzer and the temp-dep dual-method block."""
+#: derived_flags tokens for loop instances (see _loop_instances / _combine_repeat_loops)
+REPEAT_LOOP = "repeat_loop_at_temperature"
+REPEAT_COMBINED = "repeat_loops_combined"
+REPEAT_OFFSET_MISMATCH = "repeat_loops_offset_mismatch"
+ONE_SIDED_JOINED = "one_sided_sweeps_joined"
+REPEAT_EXCITATION_MISMATCH = "repeat_loops_excitation_mismatch"
+#: |mean even-part difference| <= this x its standard error counts as "agree within noise"
+_COMBINE_K = 3.0
+#: excitation medians further apart than this ratio are different measurements
+_COMBINE_EXC_RATIO = 1.1
+
+
+def _loop_instances(withT, labels, T, H, chunk, tol_k):
+    """Group field segments into LOOP INSTANCES: temperature cluster x contiguous run.
+
+    Grouping by clustered temperature alone merged every loop ever measured at a setpoint
+    into one antisymmetrisation. Loops measured under different conditions
+    (another excitation current, hours apart) were merged, which can move Stage B R_H by an
+    order of magnitude, and rows logged before the contacts settled could join a loop
+    measured hours later.
+
+    Walking the segments in row order, a segment STARTS A NEW INSTANCE of its cluster when
+    any of these lies between it and the previous segment of that cluster:
+      * a field segment at another temperature (another loop was measured in between);
+      * a time gap (detect/gaps.py; the two are in different gap chunks);
+      * a temperature excursion: a row between the two more than tol_k from the setpoint
+        (HallCfg.temp_interval; the sample left the setpoint and came back).
+    Two loops back to back at one setpoint with none of these between them are one
+    continuous measurement and stay one instance -- the previous behaviour.
+
+    One exception, so that a loop measured in pieces is still analysable: two consecutive
+    instances of a temperature in the SAME gap chunk (no time gap between them) are joined
+    again when at least one of them does not reach both field signs on its own (|B| beyond
+    _ZERO_FIELD_OE on each side). A one-sided sweep cannot be antisymmetrised alone; its
+    same-session partner is the only way to an R_H, and pairing them is what the analysis
+    always did (e.g. a -B half-loop, other temperatures, then the +B half). Two complete
+    loops are never joined, and nothing is ever joined across a time gap. A joined instance
+    is returned with joined=True and flagged one_sided_sweeps_joined.
+
+    Returns [(label, [segments in row order], joined), ...] sorted by (label, time); the
+    position of an instance among its label's instances is its loop_index.
+    """
+    groups: dict = {}
+    order: list = []
+    last_label = None
+    prev_end: dict = {}
+    for (s, _t), lab in zip(withT, labels):
+        if not np.isfinite(lab):
+            continue
+        lab = float(lab)
+        lo, hi = int(s.idx.min()), int(s.idx.max())
+        if lab not in prev_end:
+            new = True
+        elif last_label != lab:
+            new = True
+        else:
+            pe = prev_end[lab]
+            between = T[pe + 1:lo] if lo > pe + 1 else np.empty(0)
+            between = between[np.isfinite(between)]
+            new = (chunk[min(lo, len(chunk) - 1)] != chunk[min(pe, len(chunk) - 1)]
+                   or bool(between.size and np.max(np.abs(between - lab)) > tol_k))
+        if new:
+            key = (lab, sum(1 for k in order if k[0] == lab))
+            order.append(key)
+            groups[key] = []
+        else:
+            key = next(k for k in reversed(order) if k[0] == lab)
+        groups[key].append(s)
+        prev_end[lab] = max(hi, prev_end.get(lab, hi))
+        last_label = lab
+
+    def two_sided(segs):
+        h = np.concatenate([H[s.idx] for s in segs])
+        h = h[np.isfinite(h)]
+        return bool(h.size) and h.max() > _ZERO_FIELD_OE and h.min() < -_ZERO_FIELD_OE
+
+    out = []
+    for k in sorted(order):
+        segs = groups[k]
+        prev = out[-1] if out and out[-1][0] == k[0] else None
+        if prev is not None:
+            p_end = max(int(s.idx.max()) for s in prev[1])
+            c_start = min(int(s.idx.min()) for s in segs)
+            same_chunk = chunk[min(p_end, len(chunk) - 1)] == chunk[min(c_start, len(chunk) - 1)]
+            if same_chunk and not (two_sided(prev[1]) and two_sided(segs)):
+                out[-1] = (k[0], prev[1] + segs, True)
+                continue
+        out.append((k[0], segs, False))
+    return out
+
+
+def _even_part(H, R, idx):
+    """Even-in-B part E(|B|) = [R(+B) + R(-B)]/2 of one instance on its own positive |B|
+    grid (same interpolation as _antisymmetrize), or None without both field signs."""
+    Hh, Rr = np.asarray(H[idx], float), np.asarray(R[idx], float)
+    m = np.isfinite(Hh) & np.isfinite(Rr)
+    Hs, Rs = Hh[m], Rr[m]
+    if Hs.size < 4:
+        return None
+    o = np.argsort(Hs)
+    Hs, Rs = Hs[o], Rs[o]
+    hi = min(Hs.max(), -Hs.min())
+    if hi <= 0:
+        return None
+    Hp = np.unique(Hs[(Hs > 0) & (Hs <= hi)])
+    if Hp.size < 2:
+        return None
+    return Hp, (np.interp(Hp, Hs, Rs) + np.interp(-Hp, Hs, Rs)) / 2.0
+
+
+def _even_parts_agree(a, b) -> bool:
+    """Do two instances' even parts differ only by noise? D(|B|) = E_a - E_b on the common
+    |B| range (E_b interpolated onto a's grid). The even magnetoresistance of one sample at
+    one temperature cancels in D, so D is the offset change plus noise: agree iff
+    |mean D| <= _COMBINE_K x its standard error (a relative 1e-9 floor keeps float noise
+    of exactly-even synthetic data from refusing)."""
+    if a is None or b is None:
+        return False
+    (ha, ea), (hb, eb) = a, b
+    m = (ha >= hb.min()) & (ha <= hb.max())
+    if m.sum() < 3:
+        return False
+    d = ea[m] - np.interp(ha[m], hb, eb)
+    se = float(np.std(d, ddof=1) / math.sqrt(d.size))
+    floor = 1e-9 * max(float(np.max(np.abs(ea))), float(np.max(np.abs(eb))))
+    return abs(float(np.mean(d))) <= max(_COMBINE_K * se, floor)
+
+
+def _combine_repeat_loops(instances, H, R, excitation=None):
+    """HallCfg.combine_repeat_loops: join the instances at one temperature into one point
+    only when (1) the instrument-reported excitation, where the file has it, is the same
+    within _COMBINE_EXC_RATIO (medians), and (2) every pair's even parts agree within noise
+    (_even_parts_agree) -- the same sample, contacts and excitation give the same even
+    offset; a changed excitation or a re-mount does not. Loops at different excitation
+    currents can have even parts that agree within noise, so (2) alone would combine them. Instances without both field signs have
+    no even part and are never combined. It can only refuse, never alter a loop.
+    Returns [(label, segs, n_loops, flag | None)]."""
+    by_lab: dict = {}
+    for lab, segs in instances:
+        by_lab.setdefault(lab, []).append(segs)
+    out = []
+    for lab in sorted(by_lab):
+        insts = by_lab[lab]
+        if len(insts) == 1:
+            out.append((lab, insts[0], 1, None))
+            continue
+        idxs = [np.concatenate([s.idx for s in segs]) for segs in insts]
+        flag = None
+        if excitation is not None:
+            meds = [np.nanmedian(excitation[i]) if np.isfinite(excitation[i]).any() else np.nan
+                    for i in idxs]
+            meds = [abs(m) for m in meds if np.isfinite(m)]
+            if len(meds) == len(idxs) and min(meds) > 0 and max(meds) / min(meds) > _COMBINE_EXC_RATIO:
+                flag = REPEAT_EXCITATION_MISMATCH
+        if flag is None:
+            evens = [_even_part(H, R, i) for i in idxs]
+            if not all(_even_parts_agree(a, b)
+                       for k, a in enumerate(evens) for b in evens[k + 1:]):
+                flag = REPEAT_OFFSET_MISMATCH
+        if flag is None:
+            merged = sorted((s for segs in insts for s in segs), key=lambda s: int(s.idx.min()))
+            out.append((lab, merged, len(insts), REPEAT_COMBINED))
+        else:
+            out.extend((lab, segs, len(insts), flag) for segs in insts)
+    return out
+
+
+def repeat_loops_warning(points) -> str | None:
+    """One warning naming the temperatures with more than one loop instance."""
+    rep: dict = {}
+    for p in points:
+        if p.n_loops_at_temperature > 1 and REPEAT_COMBINED not in p.derived_flags:
+            rep[p.temperature] = rep.get(p.temperature, 0) + 1
+    comb = sorted({p.temperature for p in points if REPEAT_COMBINED in p.derived_flags})
+    parts = []
+    if rep:
+        lst = ", ".join(f"{T:g} K x{n}" for T, n in sorted(rep.items()))
+        parts.append(f"{len(rep)} temperature(s) carry more than one loop instance ({lst}): "
+                     f"each instance is analysed and reported separately -- loop_index and "
+                     f"t_start_h tell them apart; combine only with --combine-repeat-loops, "
+                     f"which requires the excitation and the even parts to agree")
+    if comb:
+        parts.append(f"repeated loops COMBINED into one point at {', '.join(f'{T:g} K' for T in comb)} "
+                     f"(--combine-repeat-loops; excitation and even parts agree within noise)")
+    return "; ".join(parts) or None
+
+
+def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason,
+                       t_origin_s=None) -> list[HallTempPoint]:
+    """Per-loop-instance field-sweep Hall points (Stage A raw + Stage B antisym +
+    carrier/mobility), sorted by (temperature, loop_index). Pure: no I/O, no cfg mutation.
+    Reused by HallAnalyzer and the temp-dep dual-method block. t_origin_s: time origin of
+    t_start_h/t_end_h (default: the first timed row of df)."""
     T = pd.to_numeric(df[cmap.logical["temperature"]], errors="coerce").to_numpy(float)
     H = pd.to_numeric(df[cmap.logical["field"]], errors="coerce").to_numpy(float)
     Rxy = pd.to_numeric(df[cmap.logical[f"resistance_ch{hc.hall_channel}"]], errors="coerce").to_numpy(float)
@@ -869,13 +1076,32 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
              if (t := s.setpoint.get("temperature")) is not None]
     labels = cluster_field_setpoints([t for _s, t in withT],
                                      rel_tol=1e-3, abs_floor=0.25)
-    by_T: dict = {}
-    for (s, _t), lab in zip(withT, labels):
-        if np.isfinite(lab):
-            by_T.setdefault(float(lab), []).append(s)
+    # B5: one point per LOOP INSTANCE (temperature cluster x contiguous run), not per
+    # temperature -- see _loop_instances.
+    instances = _loop_instances(withT, labels, T, H, chunk_ids(df, cmap, cfg),
+                                hc.temp_interval)
+    joined = {id(segs) for _lab, segs, j in instances if j}
+    instances = [(lab, segs) for lab, segs, _j in instances]
+    if getattr(hc, "combine_repeat_loops", False):
+        ekey = f"excitation_ch{hc.hall_channel}"
+        exc = (pd.to_numeric(df[cmap.logical[ekey]], errors="coerce").to_numpy(float)
+               if ekey in cmap.logical else None)
+        plan = _combine_repeat_loops(instances, H, Rxy, exc)
+    else:
+        n_at: dict = {}
+        for lab, _segs in instances:
+            n_at[lab] = n_at.get(lab, 0) + 1
+        plan = [(lab, segs, n_at[lab], REPEAT_LOOP if n_at[lab] > 1 else None)
+                for lab, segs in instances]
+    tsec = time_seconds(df, cmap)
+    t0 = (t_origin_s if t_origin_s is not None
+          else (float(np.nanmin(tsec)) if tsec is not None else None))
     points: list[HallTempPoint] = []
-    for Tset in sorted(by_T):
-        idx = np.concatenate([s.idx for s in by_T[Tset]])
+    seen: dict = {}
+    for Tset, segs, n_loops, inst_flag in plan:
+        loop_index = seen.get(Tset, 0)
+        seen[Tset] = loop_index + 1
+        idx = np.concatenate([s.idx for s in segs])
         Hh, Rr = H[idx], Rxy[idx]
         raw = _stage_fit(Hh, Rr, thickness_m, hc.geometry_sign)
         if raw is None:
@@ -884,7 +1110,18 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
                            slope_raw_ohm_per_T=raw["slope_ohm_per_T"], r2_raw=raw["r2"],
                            R_H_raw=raw["R_H"],
                            slope_sigma_raw_ohm_per_T=raw["slope_sigma_ohm_per_T"],
-                           r_h_sigma_raw=raw["r_h_sigma"])
+                           r_h_sigma_raw=raw["r_h_sigma"],
+                           loop_index=loop_index, n_loops_at_temperature=int(n_loops))
+        if id(segs) in joined:
+            pt.derived_flags = [*pt.derived_flags, ONE_SIDED_JOINED]
+        if inst_flag:
+            pt.derived_flags = [*pt.derived_flags, inst_flag]
+        if tsec is not None and t0 is not None:
+            ti = tsec[idx]
+            ti = ti[np.isfinite(ti)]
+            if ti.size:
+                pt.t_start_h = float((ti.min() - t0) / 3600.0)
+                pt.t_end_h = float((ti.max() - t0) / 3600.0)
         # SP-2: persist the finite-masked raw sweep (same mask _stage_fit fits over,
         # so len(field_raw_T) == n_points).
         mfin = np.isfinite(Hh) & np.isfinite(Rr)
@@ -1099,6 +1336,9 @@ class HallAnalyzer:
         skip_warn = (auto_skip_warning(df, cmap, n_skip) if from_auto
                      else (skip_row_warning(df, cmap, hc.hall_channel, n_skip) if n_skip
                            else None))
+        # Loop times are reported from the FILE's first timed row, so they do not move when
+        # leading rows are skipped.
+        t_origin = time_origin(df, cmap)
         if n_skip:
             df = df.iloc[n_skip:].reset_index(drop=True)
         T = pd.to_numeric(df[cmap.logical["temperature"]], errors="coerce").to_numpy(float)
@@ -1123,7 +1363,12 @@ class HallAnalyzer:
         # Both leading warnings ride on every branch below: neither depends on the result.
         lead_warns = [w for w in (skip_warn, same_bridge_warning(hc)) if w]
 
-        points = field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason)
+        points = field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason,
+                                    t_origin_s=t_origin)
+        rep_warn = repeat_loops_warning(points)
+        if rep_warn:
+            lead_warns = [*lead_warns, rep_warn]
+        gaps = describe_gaps(df, cmap, cfg, row_offset=n_skip, origin_s=t_origin)
 
         if not points:
             return Result(status="low_confidence", confidence=0.2,
@@ -1134,7 +1379,8 @@ class HallAnalyzer:
         hd = HallData(probe="hall", hall_channel=hc.hall_channel, thickness_m=thickness_m,
                       geometry_sign=hc.geometry_sign, longitudinal_source=long_source,
                       points=points, capabilities=caps, skipped_rows=n_skip,
-                      flags=rx_flags, rho_xx_source=rx_src, rho_xx_geometry=rx_geom)
+                      flags=rx_flags, rho_xx_source=rx_src, rho_xx_geometry=rx_geom,
+                      max_gap_s=max_gap_s(cfg), time_gaps=gaps)
         # Gated branch (below): every FINITE r2 -- nothing can publish without a thickness,
         # and this `fit` is a diagnostic there, not a confidence input. Main branch: the
         # published basis (published_r2s), which is what the `fit` ceiling is a claim about.

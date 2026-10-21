@@ -302,7 +302,15 @@ def flatten_rows(data: dict) -> list[tuple[str, str]]:
                 lo, hi = p.get("carrier_n_ci_low"), p.get("carrier_n_ci_high")
                 if lo is not None and hi is not None:
                     val += f"; n in [{lo:.3g}, {hi:.3g}] m⁻³ (exact ±1σ, not symmetric)"
-            rows.append((f"R_H@{t:.1f}K", val))
+            # A temperature measured in several loop instances gives several points: the
+            # row names the instance (and when it started) so two rows never share a label.
+            key = f"R_H@{t:.1f}K"
+            if (p.get("n_loops_at_temperature") or 1) > 1 and "repeat_loops_combined" not in (
+                    p.get("derived_flags") or []):
+                key += f" #{int(p.get('loop_index') or 0) + 1}"
+                if p.get("t_start_h") is not None:
+                    key += f" (t = {p['t_start_h']:.1f} h)"
+            rows.append((key, val))
     if data.get("probe") == "hall_tdep":
         # 138 points on real files — aggregate rows, not one per point.
         pts = [p for p in (data.get("points") or [])

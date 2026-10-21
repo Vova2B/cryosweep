@@ -12,7 +12,8 @@ from cryosweep_core.fitting.heat_capacity import (_LOWT_FUNCS, LOWT_MODEL_KEYS,
 from cryosweep_core.plotting.spec import PlotSpec, GlobalStyle
 from cryosweep_core.plotting.catalog import (BUILTIN_PLOTKINDS, select_series, series_label,
                                         _field_scale, _held, _acms_label,
-                                        tto_field_ls_map, tto_field_ls_label)
+                                        tto_field_ls_map, tto_field_ls_label,
+                                        hall_point_tag)
 from cryosweep_core.robust import robust_range
 from cryosweep_core.fitting.heat_capacity import MU_B_OVER_KB
 from cryosweep_core.units import OE_PER_T
@@ -1569,7 +1570,8 @@ def _draw_asym_fit_lines(ax, results, spec, style, plotted):
     for i, (r, s) in enumerate(plotted):
         if not s.key.startswith("asym:"):
             continue
-        pmap = {f"{p['temperature']}K": p for p in (r.data or {}).get("points", [])}
+        _pts = (r.data or {}).get("points", [])
+        pmap = {hall_point_tag(p, _pts): p for p in _pts}
         p = pmap.get(s.group)
         if not p:
             continue
@@ -1599,7 +1601,8 @@ def _draw_branch_fit_lines(ax, results, spec, style, plotted):
     for i, (r, s) in enumerate(plotted):
         if not (s.key.startswith("rawpos:") or s.key.startswith("rawneg:")):
             continue
-        pmap = {f"{p['temperature']}K": p for p in (r.data or {}).get("points", [])}
+        _pts = (r.data or {}).get("points", [])
+        pmap = {hall_point_tag(p, _pts): p for p in _pts}
         p = pmap.get(s.group)
         if not p:
             continue
@@ -1629,7 +1632,8 @@ def _draw_rxy_mirror_fit_lines(ax, results, spec, style, plotted):
     for i, (r, s) in enumerate(plotted):
         if not s.key.startswith("raw:"):
             continue
-        pmap = {f"{p['temperature']}K": p for p in (r.data or {}).get("points", [])}
+        _pts = (r.data or {}).get("points", [])
+        pmap = {hall_point_tag(p, _pts): p for p in _pts}
         p = pmap.get(s.group)
         if not p or not p.get("antisymmetrized"):
             continue

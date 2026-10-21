@@ -236,8 +236,9 @@ def test_ladder_sibling_is_written_with_sigma_kind_and_survives_unresolved_rungs
     assert lp.exists() and lp.name == "out.hall_ladder.csv"
     rows = list(csv.DictReader(lp.open()))
     assert rows, "at least one point on this fixture reaches a ladder"
+    # loop_index appended 0.8.0-dev: a temperature can carry several loop instances
     assert set(rows[0].keys()) == {"temperature (K)", "f", "R_H (m^3/C)", "sigma (m^3/C)",
-                                    "sigma_kind", "r2", "n_points", "unresolved"}
+                                    "sigma_kind", "r2", "n_points", "unresolved", "loop_index"}
     assert all(r["sigma_kind"] == "residual" for r in rows)
     # every rung the analyzer computed for a laddered point reaches the CSV, including
     # ones excluded from the spread -- not just the resolved ones.

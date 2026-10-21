@@ -787,7 +787,23 @@ class HallTempDepAnalyzer:
         dual = []
         if fsegs and thickness_m is not None:
             fs_pts = field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason)
-            fs_by_T = {round(p.temperature, 1): p.R_H for p in fs_pts if p.R_H is not None}
+            # One field-sweep loop instance per temperature pairs with the R(T) point; where
+            # a temperature carries several instances (repeated series) there is no single
+            # field-sweep value to pair, and averaging them is exactly the merge the
+            # instance split exists to prevent -- the field-sweep side is left empty and the
+            # instances stay readable in the field-sweep analysis itself.
+            fs_by_T: dict = {}
+            for p in fs_pts:
+                if p.R_H is not None:
+                    fs_by_T.setdefault(round(p.temperature, 1), []).append(p.R_H)
+            multi = sorted(k for k, v in fs_by_T.items() if len(v) > 1)
+            if multi:
+                lead_warns = [*lead_warns,
+                              "dual-method: no field-sweep R_H paired at "
+                              + ", ".join(f"{k:g} K" for k in multi)
+                              + " -- more than one field-loop instance there (repeated "
+                                "series); see the field-sweep `hall` analysis per instance"]
+            fs_by_T = {k: v[0] for k, v in fs_by_T.items() if len(v) == 1}
             for p in points:
                 rf = fs_by_T.get(round(p.temperature, 1))
                 if p.R_H is not None or rf is not None:

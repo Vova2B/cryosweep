@@ -643,51 +643,78 @@ def series_hall_r2_t(result, field_unit="Oe"):
                    x=[p["temperature"] for p in pts], y=[p["r2"] for p in pts], default_on=True)]
 
 # ---- Hall field-sweep curves (SP-2) ----
+def hall_point_tag(p, points) -> str:
+    """Series key/group suffix for one Hall field-sweep point: "<T>K", or "<T>K#<n>" when
+    `points` holds more than one point at that temperature (repeated loop instances, n =
+    loop_index + 1). Single-instance results keep the historical "<T>K" strings exactly.
+    The render layer looks points up by the same tag, so the two must stay in step."""
+    T = p["temperature"]
+    if sum(1 for q in points if q.get("temperature") == T) <= 1:
+        return f"{T}K"
+    return f"{T}K#{int(p.get('loop_index') or 0) + 1}"
+
+
+def hall_point_label(p, points) -> str:
+    """Legend text: "<T> K", plus "#n (t = x h)" on a repeated-loop instance."""
+    T = p["temperature"]
+    if sum(1 for q in points if q.get("temperature") == T) <= 1:
+        return f"{T} K"
+    t = p.get("t_start_h")
+    when = f" (t = {t:.1f} h)" if t is not None else ""
+    return f"{T} K #{int(p.get('loop_index') or 0) + 1}{when}"
+
+
+def _hall_sorted(points, pred):
+    return sorted((p for p in points if pred(p)),
+                  key=lambda p: (p["temperature"], p.get("loop_index") or 0))
+
+
 def series_hall_rxy_vs_B(result, field_unit="Oe"):
-    """Raw measured R_xy across the full signed field sweep — one Series per held T."""
-    pts = [p for p in (result.data or {}).get("points", []) if p.get("field_raw_T")]
+    """Raw measured R_xy across the full signed field sweep — one Series per loop instance
+    (one per held T unless a temperature was measured more than once)."""
+    allp = (result.data or {}).get("points", [])
     out = []
-    for p in sorted(pts, key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"raw:{T}K", label=f"{T} K",
+    for p in _hall_sorted(allp, lambda p: p.get("field_raw_T")):
+        tag = hall_point_tag(p, allp)
+        out.append(Series(key=f"raw:{tag}", label=hall_point_label(p, allp),
                           x=list(p["field_raw_T"]), y=list(p["R_xy_raw"]),
-                          group=f"{T}K", default_on=True))
+                          group=tag, default_on=True))
     return out
 
 def series_hall_asym_vs_B(result, field_unit="Oe"):
-    """Antisymmetrized R_asym vs |B| — one Series per held T (fit line added in render)."""
-    pts = [p for p in (result.data or {}).get("points", []) if p.get("field_asym_T")]
+    """Antisymmetrized R_asym vs |B| — one Series per loop instance (fit line added in render)."""
+    allp = (result.data or {}).get("points", [])
     out = []
-    for p in sorted(pts, key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"asym:{T}K", label=f"{T} K",
+    for p in _hall_sorted(allp, lambda p: p.get("field_asym_T")):
+        tag = hall_point_tag(p, allp)
+        out.append(Series(key=f"asym:{tag}", label=hall_point_label(p, allp),
                           x=list(p["field_asym_T"]), y=list(p["R_asym"]),
-                          group=f"{T}K", default_on=True))
+                          group=tag, default_on=True))
     return out
 
 def series_hall_raw_vs_asym(result, field_unit="Oe"):
     """Per T vs |B|: raw +B branch, raw -B branch (reflected), and R_asym. Branch
     separation = the even-in-H R_xx admixture that antisymmetrization removes."""
-    pts = [p for p in (result.data or {}).get("points", [])
-           if p.get("field_asym_T") and p.get("field_raw_T")]
+    allp = (result.data or {}).get("points", [])
     out = []
-    for p in sorted(pts, key=lambda p: p["temperature"]):
-        T = p["temperature"]
+    for p in _hall_sorted(allp, lambda p: p.get("field_asym_T") and p.get("field_raw_T")):
+        tag = hall_point_tag(p, allp)
+        lab = hall_point_label(p, allp)
         pos_x = [b for b in p["field_raw_T"] if b > 0]
         pos_y = [r for b, r in zip(p["field_raw_T"], p["R_xy_raw"]) if b > 0]
         neg_x = [-b for b in p["field_raw_T"] if b < 0]
         neg_y = [r for b, r in zip(p["field_raw_T"], p["R_xy_raw"]) if b < 0]
         if pos_x:
-            out.append(Series(key=f"rawpos:{T}K", label=f"R_xy(+B) {T} K",
-                              x=pos_x, y=pos_y, group=f"{T}K", default_on=True,
+            out.append(Series(key=f"rawpos:{tag}", label=f"R_xy(+B) {lab}",
+                              x=pos_x, y=pos_y, group=tag, default_on=True,
                               role="R_xy(+B)"))
         if neg_x:
-            out.append(Series(key=f"rawneg:{T}K", label=f"R_xy(−B) {T} K",
-                              x=neg_x, y=neg_y, group=f"{T}K", default_on=True,
+            out.append(Series(key=f"rawneg:{tag}", label=f"R_xy(−B) {lab}",
+                              x=neg_x, y=neg_y, group=tag, default_on=True,
                               role="R_xy(−B)"))
-        out.append(Series(key=f"asym:{T}K", label=f"R_asym {T} K",
+        out.append(Series(key=f"asym:{tag}", label=f"R_asym {lab}",
                           x=list(p["field_asym_T"]), y=list(p["R_asym"]),
-                          group=f"{T}K", default_on=True,
+                          group=tag, default_on=True,
                           role="R_asym"))
     return out
 
@@ -974,22 +1001,22 @@ def series_hall_two_panel(result, field_unit="Oe"):
     if not has_rho and not has_rxxb:
         return []
     out = []
-    for p in sorted([p for p in pts if p.get("field_raw_T")], key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"rxy:{T}K", label=f"{T} K",
+    for p in _hall_sorted(pts, lambda p: p.get("field_raw_T")):
+        tag = hall_point_tag(p, pts)
+        out.append(Series(key=f"rxy:{tag}", label=hall_point_label(p, pts),
                           x=list(p["field_raw_T"]), y=list(p["R_xy_raw"]),
-                          group=f"{T}K", default_on=True))
+                          group=tag, default_on=True))
     rho_pts = sorted([p for p in pts if p.get("rho_xx") is not None],
                      key=lambda p: p["temperature"])
     if rho_pts:
         out.append(Series(key="rhoxx", label="ρ_xx",
                           x=[p["temperature"] for p in rho_pts],
                           y=[p["rho_xx"] for p in rho_pts], default_on=True))
-    for p in sorted([p for p in pts if p.get("R_xx_raw")], key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"rxxb:{T}K", label=f"{T} K",
+    for p in _hall_sorted(pts, lambda p: p.get("R_xx_raw")):
+        tag = hall_point_tag(p, pts)
+        out.append(Series(key=f"rxxb:{tag}", label=hall_point_label(p, pts),
                           x=list(p["field_rxx_T"]), y=list(p["R_xx_raw"]),
-                          group=f"{T}K", default_on=True, role="rxx_b"))
+                          group=tag, default_on=True, role="rxx_b"))
     return out
 
 

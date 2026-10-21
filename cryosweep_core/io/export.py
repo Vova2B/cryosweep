@@ -72,7 +72,10 @@ def _export_hall(result, stem) -> dict:
               # 2026-09-14: sign confidence Phi(|R_H|/sigma) and the EXACT +-1 sigma
               # interval on n (a transform of the reciprocal, not a propagation) -- the
               # linearized carrier_n_sigma columns above are valid only for sigma << |R_H|
-              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)"]
+              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)",
+              # loop instance identity (appended, name-keyed safe): two loops measured at one
+              # temperature are two rows, told apart by these -- never by temperature alone
+              "loop_index", "n_loops_at_temperature", "t_start_h", "t_end_h"]
     with pp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
         for p in pts:
@@ -100,23 +103,27 @@ def _export_hall(result, stem) -> dict:
                         "sigma_degenerate": p.get("sigma_degenerate"),
                         "carrier_sign_confidence": p.get("carrier_sign_confidence"),
                         "carrier_n_ci_low (1/m^3)": p.get("carrier_n_ci_low"),
-                        "carrier_n_ci_high (1/m^3)": p.get("carrier_n_ci_high")})
+                        "carrier_n_ci_high (1/m^3)": p.get("carrier_n_ci_high"),
+                        "loop_index": p.get("loop_index"),
+                        "n_loops_at_temperature": p.get("n_loops_at_temperature"),
+                        "t_start_h": p.get("t_start_h"), "t_end_h": p.get("t_end_h")})
     out["points"] = str(pp)
     # Controller audit (d): the ladder RUNGS, not only their spread, one row per
     # (temperature, rung) -- a lone spread number says the window moved R_H by some
     # amount but not which window did it or how many rungs were excluded as unresolved.
     # A file/point with no ladder produces no sibling at all (`_export_mag`'s `if ladder:`
     # idiom), so nothing changes for a gated run or for hall_tdep (no ladder concept).
-    ladder_rows = [(p.get("temperature"), r) for p in pts for r in (p.get("r_h_ladder") or [])]
+    ladder_rows = [(p.get("temperature"), p.get("loop_index"), r)
+                   for p in pts for r in (p.get("r_h_ladder") or [])]
     if ladder_rows:
         lp = stem.with_suffix(".hall_ladder.csv")
         with lp.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["temperature (K)", "f", "R_H (m^3/C)", "sigma (m^3/C)",
-                        "sigma_kind", "r2", "n_points", "unresolved"])
-            for T, r in ladder_rows:
+                        "sigma_kind", "r2", "n_points", "unresolved", "loop_index"])
+            for T, li, r in ladder_rows:
                 w.writerow([T, r.get("f"), r.get("R_H"), r.get("sigma"), r.get("sigma_kind"),
-                            r.get("r2"), r.get("n_points"), r.get("unresolved")])
+                            r.get("r2"), r.get("n_points"), r.get("unresolved"), li])
         out["hall_ladder"] = str(lp)
     cap = stem.with_suffix(".capabilities.csv")
     with cap.open("w", newline="", encoding="utf-8") as f:

@@ -80,6 +80,13 @@ class HallCfg(BaseModel):
     # two populations. Dropping row 0 unconditionally cost a good row on every other file
     # -- up to 9.6% on a published R_H -- to catch a defect no good file comes near.
     skip_rows: Literal["auto"] | NonNegativeInt = "auto"
+    # Field-sweep Hall: loops measured more than once at one temperature (a second series, a
+    # different excitation, a repeat after a pause) are separate LOOP INSTANCES, each its own
+    # point. Opt in to combine them -- only where the reported excitation matches and their
+    # even parts agree within noise; a refused combination stays separate and is flagged.
+    # Off by default: merging loops measured under different conditions can move R_H by
+    # an order of magnitude from either loop alone.
+    combine_repeat_loops: bool = False
 
 
 class ResistivityCfg(BaseModel):

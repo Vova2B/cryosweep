@@ -111,6 +111,10 @@ def main(argv=None):
                     help="never join sweeps, VSM blocks or Hall loops across a pause this "
                          "long without a reading (StabilityCfg.max_gap_s; default 600; "
                          "0 switches the guard off)")
+    ap.add_argument("--combine-repeat-loops", action="store_true", default=None,
+                    help="Hall: combine loops repeated at one temperature into one point when "
+                         "the excitation matches and their even parts agree within noise "
+                         "(flagged); default keeps every loop instance separate")
     ap.add_argument("--plot-kind", default=None, help="plot kind key (default: probe's default kind)")
     ap.add_argument("--style-file", default=None, help="GlobalStyle JSON (deterministic styling)")
     ap.add_argument("--layout-file", default=None, help="PlotLayout JSON (per-plot specs; reconciled)")
@@ -143,6 +147,7 @@ def main(argv=None):
     if a.geometry_sign is not None: hall["geometry_sign"] = a.geometry_sign
     if a.temp_interval is not None: hall["temp_interval"] = a.temp_interval
     if a.skip_rows is not None: hall["skip_rows"] = a.skip_rows
+    if a.combine_repeat_loops: hall["combine_repeat_loops"] = True
     overrides = {}
     if a.max_gap_s is not None:
         overrides["stability"] = {"max_gap_s": (a.max_gap_s if a.max_gap_s > 0 else None)}
