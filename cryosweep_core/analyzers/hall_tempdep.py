@@ -115,7 +115,7 @@ class HallTDepPoint(BaseModel):
     carrier_sign_confidence: float | None = None
     carrier_n_ci_low: float | None = None            # 1/m^3
     carrier_n_ci_high: float | None = None           # 1/m^3
-    # --- 0.8.0-dev (KNOWN-ISSUES 43, append-only): the odd part as a measurement, and the
+    # --- 0.8.0-dev (KNOWN-ISSUES 47, append-only): the odd part as a measurement, and the
     # two integrity verdicts n = 1/(e|R_H|) rests on. Published whether or not n is.
     # odd_fields_T[i] (positive |B|, T) <-> odd_slopes_ohm_per_T[i] = R_asym(B_i)/B_i and
     # rho_xy_odd_ohm_m[i] = R_asym(B_i) * thickness * geometry_sign (empty without thickness).
@@ -197,7 +197,7 @@ class HallTempDepData(BaseModel):
 #: Result-level flag: every published carrier density came from the 2point fallback.
 TWO_POINT_ONLY_PUBLISHED = "two_point_only_published"
 
-# ---- odd-part integrity (KNOWN-ISSUES 43) ------------------------------------------------
+# ---- odd-part integrity (KNOWN-ISSUES 47) ------------------------------------------------
 # Point derived_flags (decline reasons; carrier_n / carrier_type / mobility withheld):
 #: R_asym(B)/B differs between the |B| values at this T: not an ordinary Hall coefficient.
 ODD_PART_NONLINEAR = "odd_part_nonlinear"
@@ -614,7 +614,7 @@ def _reconstruct_points(
             low_confidence=antisym_points < min_antisym,
         )
 
-        # KNOWN-ISSUES 43: the odd part itself is a measurement -- published per |B|
+        # KNOWN-ISSUES 47: the odd part itself is a measurement -- published per |B|
         # whatever happens to n -- and the two verdicts n = 1/(e|R_H|) rests on.
         if antisym_points >= 1:
             pt.odd_fields_T = [float(b) for b in B]
@@ -898,7 +898,7 @@ def _capabilities(points, has_thickness, long_source, has_dual, min_antisym_pts=
                     reason="no confident T point has >= 2 antisym pairs (a single-pair "
                            "R_H cannot check its own linearity); supply a Hall file "
                            "with more fixed fields"))
-    # KNOWN-ISSUES 43: whether n = 1/(e|R_H|) applies is a property of the odd part.
+    # KNOWN-ISSUES 47: whether n = 1/(e|R_H|) applies is a property of the odd part.
     lin = [p.odd_linearity for p in points if p.odd_linearity is not None]
     n_lin, n_non, n_unt = (lin.count("linear"), lin.count("nonlinear"),
                            lin.count("untested"))
@@ -1017,7 +1017,7 @@ class HallTempDepAnalyzer:
         # Resistivity ratio (None -> every *_sigma_instrument field stays None)
         sd_curves = _interp_fixed_field_sigma_curves(df, cmap, cfg, hc.hall_channel,
                                                      hc.temp_interval)
-        # KNOWN-ISSUES 43: which ramp(s) each field curve is built from, so every +-B pair
+        # KNOWN-ISSUES 47: which ramp(s) each field curve is built from, so every +-B pair
         # can be checked for comparing like with like (direction, drive, single run).
         runs = _fixed_field_runs(df, cmap, cfg, hc.hall_channel)
         points, stages = _reconstruct_points(curves, thickness_m, hc.geometry_sign,
@@ -1033,7 +1033,7 @@ class HallTempDepAnalyzer:
         # helper as the field-sweep analyzer's field_sweep_points.
         for p in points:
             decline_unresolved(p)
-        # KNOWN-ISSUES 43: n = 1/(e|R_H|) also needs an odd part that IS R0*B (linear in
+        # KNOWN-ISSUES 47: n = 1/(e|R_H|) also needs an odd part that IS R0*B (linear in
         # B, no anomalous term) built from comparable +-B readings. After the sigma
         # decline (whose `withheld` it keeps), before the sign/interval annotation (which
         # must not score a withheld type).
@@ -1072,7 +1072,7 @@ class HallTempDepAnalyzer:
                 if p.R_H is not None or rf is not None:
                     vals = [v for v in (p.R_H, rf) if v is not None]
                     comb = float(np.mean(vals)) if vals else None
-                    # KNOWN-ISSUES 43: a combined density only where every source it
+                    # KNOWN-ISSUES 47: a combined density only where every source it
                     # averages published its own -- n_combined used to be computed from
                     # R_H alone and so re-published densities the decline/odd-part gates
                     # had withheld.
@@ -1219,7 +1219,7 @@ class HallTempDepAnalyzer:
                 f"antisymmetrized fit: {basis} — interpret {'it' if len(published) == 1 else 'them'} "
                 f"as the sparse fallback's estimate, not as a trusted Hall coefficient")
             rflags = [*rflags, TWO_POINT_ONLY_PUBLISHED]
-        # KNOWN-ISSUES 43: say on the surface why carrier densities are missing (or which
+        # KNOWN-ISSUES 47: say on the surface why carrier densities are missing (or which
         # published ones rest on a pair the user chose to accept), with the result-level
         # flags a parser can key on.
         odd_why = _odd_gate_reason(points)

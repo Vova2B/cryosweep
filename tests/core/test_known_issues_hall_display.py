@@ -28,7 +28,7 @@ STD_FIXTURE = "hall_tdep_std_synth.dat"
 
 
 #: hall_mixed_sweeps.dat's +-9 T pair was measured cooling at +9 T and warming at -9 T, so
-#: hall-tdep withholds every carrier density by default (pair_mixes_runs, KNOWN-ISSUES 43)
+#: hall-tdep withholds every carrier density by default (pair_mixes_runs, KNOWN-ISSUES 47)
 #: and the mobility axis these layout tests measure would have nothing on it. They are
 #: about layout, so they accept the mixed pair explicitly.
 _MIXED_PAIR_NOTE = "tdep_allow_mixed_pairs"

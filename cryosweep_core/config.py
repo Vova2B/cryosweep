@@ -67,7 +67,7 @@ class HallCfg(BaseModel):
     # zero-subtracted fallback) are always low_confidence regardless of this knob.
     tdep_min_antisym_points: int = 1
     tdep_two_point_fallback: bool = True     # zero-field-subtracted 2-point R_H(T) fallback (Sub-feature B)
-    # KNOWN-ISSUES 43 (odd-part integrity; docs/physics-reference.md, "Temperature-dependent
+    # KNOWN-ISSUES 47 (odd-part integrity; docs/physics-reference.md, "Temperature-dependent
     # Hall: when the odd part is not R0*B"). n = 1/(e|R_H|) needs an odd part that is R0*B:
     # R_asym(B)/B must agree across the |B| values within this relative tolerance (or 3x the
     # per-field instrument sigma, where the file has one); otherwise n is withheld

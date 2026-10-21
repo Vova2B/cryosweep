@@ -1,4 +1,4 @@
-"""hall-tdep odd-part integrity (KNOWN-ISSUES 43).
+"""hall-tdep odd-part integrity (KNOWN-ISSUES 47).
 
 n = 1/(e|R_H|) holds only when the antisymmetric part of R_xy is the ordinary Hall term, i.e.
 linear in B with slope R_0/d, and only when R(+B, T) and R(-B, T) are comparable readings. On a

@@ -15,7 +15,7 @@ publish quantities they cannot support; each names what reproduces it. **Items 3
 **Which items change a number.** Of items 1–23: only 19 and 20 change a fitted number or a
 value in an exported CSV. Items 1–8 and 11–16 are display; items 9 and 18 are reporting-honesty
 gaps; item 10 is CLI ergonomics; item 17 hides a GUI control and item 22 makes one act on the
-wrong target; item 21 is an unfinished feature. Of the later items, **26, 27, 29, 30, 33 and 43
+wrong target; item 21 is an unfinished feature. Of the later items, **26, 27, 29, 30, 33, 43 and 47
 change a fitted number or a CSV value**; the rest are display, reporting or documentation.
 
 **Several later items were fixed before any release carried them** — they were introduced and
@@ -646,7 +646,7 @@ view is simply not drawn — item 38's closing note records that such a point ha
 own. On these figures every plotted point has already passed the decline rule (item 26), so what
 the view hides is a published result rather than a raw glitch. Reproduces on a shipped example:
 `cryosweep hall-tdep examples/hall_mixed_sweeps.dat --hall-channel 1 --thickness 0.5
---long-channel 2 --allow-mixed-pairs` (since item 43 the flag is needed: without it this file
+--long-channel 2 --allow-mixed-pairs` (since item 47 the flag is needed: without it this file
 publishes no density, because its ±9 T pair mixes cooling and warming), figure `hall_tdep_mobility_T` — μ(19 K) = 2.988×10⁻³ m²/V·s sits above the
 axis top (2.618×10⁻³) and the connecting line runs out of the frame; the summary figure
 (`hall_tdep_summary`) hides the same point on its μ panel and the 19 K R_H (2.357×10⁻¹⁰ m³/C) on
@@ -779,7 +779,7 @@ config key) on such files.
 
 ## Temperature-dependent Hall integrity (0.8.0-dev)
 
-**43. `hall-tdep` published carrier densities from odd parts that are not R₀·B, and from ±B
+**47. `hall-tdep` published carrier densities from odd parts that are not R₀·B, and from ±B
 pairs that mix runs.** *FIXED 0.8.0-dev (fix/hall-tdep-carrier-density).* n = 1/(e|R_H|) was
 derived at every temperature with a resolved R_H, whatever the odd part looked like and
 wherever its ±B readings came from. On a ferromagnet measured as fixed-field temperature sweeps the

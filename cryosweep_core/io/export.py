@@ -174,7 +174,7 @@ def _export_hall_tdep(result, stem) -> dict:
               # interval on n (a transform of the reciprocal, not a propagation) -- the
               # linearized carrier_n_sigma columns above are valid only for sigma << |R_H|
               "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)",
-              # 0.8.0-dev (KNOWN-ISSUES 43): the odd-part verdicts n rests on; the odd
+              # 0.8.0-dev (KNOWN-ISSUES 47): the odd-part verdicts n rests on; the odd
               # part itself, per |B|, is in the <stem>.odd_part.csv sibling
               "odd_linearity", "odd_slope_rel_spread", "pair_flags"]
     with pp.open("w", newline="", encoding="utf-8") as f:
@@ -214,7 +214,7 @@ def _export_hall_tdep(result, stem) -> dict:
                         "odd_slope_rel_spread": p_.get("odd_slope_rel_spread"),
                         "pair_flags": ";".join(p_.get("pair_flags") or [])})
     out["points"] = str(pp)
-    # KNOWN-ISSUES 43: the antisymmetric part is a measurement whether or not a carrier
+    # KNOWN-ISSUES 47: the antisymmetric part is a measurement whether or not a carrier
     # density is derived from it -- one row per (temperature, |B|), long format. Written only
     # when some point has one (same idiom as the hall ladder sibling).
     odd_rows = [(p_, i) for p_ in pts for i in range(len(p_.get("odd_fields_T") or []))]

@@ -41,7 +41,7 @@
   of being taken as Ω·m. The thermal-transport `Resistivity (<unit>)` column is read the same
   way (it used to be bound only when spelled `(Ohm-m)`).
 - **`hall-tdep` no longer derives a carrier density from an odd part that is not the ordinary
-  Hall term, or from ±B pairs that mix runs** (KNOWN-ISSUES 43). n = 1/(e|R_H|) and the
+  Hall term, or from ±B pairs that mix runs** (KNOWN-ISSUES 47). n = 1/(e|R_H|) and the
   mobility are now withheld, kept under `point.withheld`, when R_asym/B differs between the
   |B| values beyond `hall.tdep_linearity_rel_tol` (default 0.2, or 3× the per-field instrument
   sigma) — `odd_part_nonlinear` — and, by default, at every other temperature of a file that

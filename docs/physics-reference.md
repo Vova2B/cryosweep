@@ -293,7 +293,7 @@ per |B| (`point.odd_fields_T`, `point.rho_xy_odd_ohm_m`, `point.odd_slopes_ohm_p
 R_asym/B; CSV `<stem>.odd_part.csv`), together with R_H = slope × d. The **carrier density
 n = 1/(e|R_H|) and the mobility are derived only when two further conditions hold**; otherwise
 they are withheld (kept under `point.withheld`) with a machine-readable reason in
-`point.derived_flags` (KNOWN-ISSUES 43).
+`point.derived_flags` (KNOWN-ISSUES 47).
 
 **1. The odd part must be linear in B.** The ordinary Hall term gives R_asym = (R₀/d)·B
 exactly, so every per-field slope k_i = R_asym(B_i)/B_i equals the through-origin slope

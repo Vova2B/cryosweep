@@ -1,6 +1,6 @@
 # tests/core/fixtures/make_hall_tdep_magnetic.py
 """Synthetic fixed-field temperature sweeps for the hall-tdep odd-part integrity gates
-(KNOWN-ISSUES 43). Nothing here is committed as a .dat: the tests call the writers below into
+(KNOWN-ISSUES 47). Nothing here is committed as a .dat: the tests call the writers below into
 a tmp_path, so every scenario is regenerated from its formula on each run.
 
 Every file carries the columns the production path reads:
