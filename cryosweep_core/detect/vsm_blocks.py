@@ -23,6 +23,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from cryosweep_core.detect.gaps import gap_chunks
+
 # --- module constants (justified; calibrated on the 3 real/synth fixtures) ---
 # Local-activity window (rows either side). QD VSM logs ~1 pt/few-sec; a real ramp
 # moves monotonically across many rows, so a +-8 row window (17 pts) captures motion
@@ -148,11 +150,25 @@ def _direction_runs(x: np.ndarray) -> list[tuple[int, int]]:
 def classify_vsm_blocks(df, cmap, cfg=None) -> list[VSMBlock]:
     """Classify every row of a VSM frame into contiguous T-sweep / H-sweep blocks.
 
-    Returns blocks in row order covering ~100% of rows. `cfg` is accepted for API
-    symmetry with `segment_sweeps` but the thresholds are module constants (VSM-tuned).
+    Returns blocks in row order covering ~100% of rows. The classification thresholds are
+    module constants (VSM-tuned); from `cfg` only StabilityCfg.max_gap_s is read: rows on
+    either side of a time gap (detect/gaps.py) are classified independently, so no block --
+    and no M(H) loop -- spans a re-mount or a second measurement session (a time gap
+    between them). Without a gap this is one chunk and
+    the result is unchanged. A chunk shorter than _MIN_BLOCK stays its own block: absorbing it
+    would join it across the gap.
     """
     T = pd.to_numeric(df[cmap.logical["temperature"]], errors="coerce").to_numpy(float)
     F = pd.to_numeric(df[cmap.logical["field"]], errors="coerce").to_numpy(float)
+    out: list[VSMBlock] = []
+    for a, b in gap_chunks(df, cmap, cfg):
+        for blk in _classify_chunk(T[a:b], F[a:b], after_gap=a > 0):
+            out.append(VSMBlock(start=blk.start + a, end=blk.end + a, kind=blk.kind,
+                                setpoint=blk.setpoint))
+    return out
+
+
+def _classify_chunk(T, F, after_gap=False) -> list[VSMBlock]:
     n = len(T)
     if n == 0:
         return []
@@ -179,6 +195,14 @@ def classify_vsm_blocks(df, cmap, cfg=None) -> list[VSMBlock]:
             merged[-1][1] = blk[1]
         else:
             merged.append(blk)
+    # A chunk that starts after a time gap cannot hand its leading transition rows to the
+    # block before it (that block is on the other side of the gap), so a short leading run
+    # joins the block AFTER it instead. Otherwise the first reading after each
+    # inter-loop pause would become a 1-point "loop". The first chunk of a file
+    # keeps the historical rule, so a file without gaps is classified exactly as before.
+    if after_gap and len(merged) > 1 and (merged[0][1] - merged[0][0]) < _MIN_BLOCK:
+        merged[1][0] = merged[0][0]
+        merged.pop(0)
     # re-merge adjacent same-kind blocks that survived with matching held setpoints
     out: list[VSMBlock] = []
     for s, e, kind in merged:

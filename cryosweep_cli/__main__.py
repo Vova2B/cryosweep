@@ -107,6 +107,10 @@ def main(argv=None):
                          "(HallCfg.skip_rows; default 'auto' drops only rows that are "
                          "provably corrupt; an explicit N drops exactly N and turns "
                          "detection off; 0 drops none)")
+    ap.add_argument("--max-gap-s", type=float, default=None, metavar="SECONDS",
+                    help="never join sweeps, VSM blocks or Hall loops across a pause this "
+                         "long without a reading (StabilityCfg.max_gap_s; default 600; "
+                         "0 switches the guard off)")
     ap.add_argument("--plot-kind", default=None, help="plot kind key (default: probe's default kind)")
     ap.add_argument("--style-file", default=None, help="GlobalStyle JSON (deterministic styling)")
     ap.add_argument("--layout-file", default=None, help="PlotLayout JSON (per-plot specs; reconciled)")
@@ -140,6 +144,8 @@ def main(argv=None):
     if a.temp_interval is not None: hall["temp_interval"] = a.temp_interval
     if a.skip_rows is not None: hall["skip_rows"] = a.skip_rows
     overrides = {}
+    if a.max_gap_s is not None:
+        overrides["stability"] = {"max_gap_s": (a.max_gap_s if a.max_gap_s > 0 else None)}
     if a.unit_system is not None: overrides["unit_system"] = a.unit_system
     if geom: overrides["geometry"] = geom
     if hall: overrides["hall"] = hall

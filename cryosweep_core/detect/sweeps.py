@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from cryosweep_core.primitives import normalized_span, robust_slope
 from cryosweep_core.model import Axis, Segment
+from cryosweep_core.detect.gaps import gap_chunks
 
 DEFAULT_WHITELIST = ("temperature", "field", "angle", "frequency", "current")
 
@@ -200,6 +201,27 @@ def _run_segment(sub, blk, a, b, xb, swept, fixed_axes, cmap, cfg):
 
 
 def segment_sweeps(df, cmap, cfg, whitelist=DEFAULT_WHITELIST):
+    """Segments in row order. Rows on either side of a time gap (detect/gaps.py,
+    StabilityCfg.max_gap_s) are segmented independently and never stitched: each gap-free
+    chunk goes through the unchanged pipeline below, and segment idx are positional rows of
+    the whole frame. A file with no gap is one chunk, i.e. exactly the previous behaviour."""
+    chunks = gap_chunks(df, cmap, cfg)
+    if len(chunks) <= 1:
+        return _segment_chunk(df, cmap, cfg, whitelist)
+    segs = []
+    for a, b in chunks:
+        # A chunk shorter than the shortest admissible sweep cannot hold one. Without this
+        # the whole-chunk fallback below would mint a 1-row "sweep" from a stray reading
+        # logged after a pause.
+        if b - a < cfg.stability.short_ramp_min_len:
+            continue
+        for s in _segment_chunk(df.iloc[a:b], cmap, cfg, whitelist):
+            s.idx = s.idx + a
+            segs.append(s)
+    return segs
+
+
+def _segment_chunk(df, cmap, cfg, whitelist=DEFAULT_WHITELIST):
     blocks = find_blocks(df, cmap, cfg, whitelist)
     if not blocks:                            # generic fallback: whole frame, single swept axis
         swept, conf, _ = select_swept_axis(df, cmap, cfg, whitelist)

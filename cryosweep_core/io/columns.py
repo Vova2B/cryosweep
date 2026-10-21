@@ -57,6 +57,10 @@ _TEMP = {"sample temp (kelvin)": "K", "temperature (k)": "K", "t (k)": "K",
          "sample temp. (k)": "K"}
 _FIELD = {"field (oersted)": "Oe", "magnetic field (oe)": "Oe", "field (oe)": "Oe"}
 _ANGLE = {"sample position (degrees)": "deg"}
+# Acquisition time in seconds: PPMS/MPMS3 "Time Stamp (sec)", MPMS classic "Time". Read only
+# to find row-free pauses (detect/gaps.py) and to say WHEN a loop was measured; the value is
+# never used as a physical axis. The first matching column wins.
+_TIME = {"time stamp (sec)": "s", "time": "s"}
 
 def canonicalize_columns(df, header):
     norm = {_norm(c): c for c in df.columns}
@@ -69,6 +73,8 @@ def canonicalize_columns(df, header):
             logical["field"], unit["field"] = real, _FIELD[key]
         elif key in _ANGLE and "angle" not in logical:
             logical["angle"], unit["angle"] = real, _ANGLE[key]
+        elif key in _TIME and "time" not in logical:
+            logical["time"], unit["time"] = real, _TIME[key]
         m = re.match(r"bridge (\d+) resistivity", key)
         if m:
             # The unit is whatever the header says (Ohm-m OR Ohm-cm, KNOWN-ISSUES 43);

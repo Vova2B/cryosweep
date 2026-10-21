@@ -179,11 +179,14 @@ def test_shipped_subset_is_capped_by_the_absent_fit_evidence():
     # (exit 0 -> 11). r2 is absent on all 130 of its points by construction (one +-pair per
     # temperature), so the old 1.0 default was certifying a fit that was never measured.
     # Confidence itself is unchanged: 73/130 resolved.
+    # 0.8.0-dev (time-gap guard): 73/146 -- ramp rows beside the file's row-free pauses are
+    # no longer lost to the far side of the pause, adding 16 grid temperatures (see
+    # test_example_hall_real).
     cfg = RunConfig.load(probe_override="hall_tdep")
     cfg.hall.hall_channel = 1
     cfg.hall.thickness_mm = 0.07
     res = analyze_file(load_dat(str(EXAMPLES / "hall_mixed_sweeps.dat")), cfg, _REG)
-    assert res.confidence == pytest.approx(73 / 130)
+    assert res.confidence == pytest.approx(73 / 146)
     assert res.confidence_parts["fit"] is None
     assert res.status == "low_confidence"
     assert "fit_quality_unavailable" in res.data["flags"]
