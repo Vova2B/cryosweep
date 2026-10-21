@@ -100,6 +100,19 @@ The display and ergonomics items in [KNOWN-ISSUES](KNOWN-ISSUES.md) are also 1.0
 are recorded there with the example file that reproduces each, so they can be picked up
 individually.
 
+## Planned — resistivity magnetoresistance, next phase
+
+These follow the branch-paired odd/even separation (`symmetrization` on every ρ(H) loop; see
+`docs/physics-reference.md`, "Field symmetrisation of longitudinal channels"). They are deferred on
+purpose, not forgotten:
+
+- **Butterfly flag.** Report, rather than filter, a cusp in E(B) below H_c whose sign follows
+  B·M (rising while B is antiparallel to M; magnon/domain MR). This is physics, not pickup.
+- **Drop the first reading after a temperature change** (settling/thermal lag at loop start). Some analyses drop it; cryosweep currently keeps the reading.
+- **MR-vs-T plot of the even value.** `resistivity_mr_pct_t` still draws the one-branch
+  `mr_percent_at_max_field`. It should draw `symmetrization.mr_percent_at_max_field` (or both,
+  told apart), with contaminated one-branch points marked.
+
 ## Not planned for 1.0
 
 Analyses that are recognized but not implemented are reported as `applicable: false` in each

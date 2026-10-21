@@ -93,6 +93,7 @@ never substitute a plausible one.
   column is missing or in an unrecognised unit **gates** with `need: "sample_geometry"` when
   no geometry is given — never supply a geometry you did not measure. (`--width-mm` also feeds
   the hall-tdep current-density-J capability; Hall's R_H still takes `--thickness`.)
+- Resistivity MR: `--no-mr-symmetrization` turns off the branch-paired odd/even separation. It is on by default; see DECLINE discipline below.
 - Probe override: `--probe KEY` (e.g. force `hall` on a resistivity-format file with `export`/`plot`)
 - Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning), `--combine-repeat-loops` (opt-in, see below)
 - `--max-gap-s S` (default 1800; 0 = off): rows more than S seconds apart with no reading
@@ -179,9 +180,14 @@ deliberate, not a parse error; the flags column carries the machine-readable rea
   `symmetrization.max_abs_field_oe` is its field). `null` ⇒ the loop could not be separated
   (`symmetrization.applicable: false`, reason + flags `unipolar` / `no_return_branch` /
   `multiple_loops_in_group`; always with `odd_not_removed`) — the legacy value is then of
-  unknown contamination, not clean. Flags `rho0_interpolated` (no reading at |B| ≤ 500 Oe on
-  both branches), `drift_not_estimable` and `virgin_branch_paired` qualify the even value;
-  `rho0_unavailable` withholds it. Capability `mr_field_symmetrization` summarises the run.
+  unknown contamination, not clean.
+  - These flags qualify the even value:
+    - `rho0_interpolated`: no reading within `symmetrization.zero_field_tol_oe` of 0 T on both branches. By default the tolerance is half the field step near 0 T, capped at 500 Oe; `zero_field_tol_source` is `auto` or `config`.
+    - `drift_not_estimable`.
+    - `virgin_branch_paired`.
+  - `rho0_unavailable` withholds the even value.
+  - The capability `mr_field_symmetrization` summarises the run.
+  - `--no-mr-symmetrization` (config `resistivity.mr_symmetrization: false`) turns the separation off. The flags are then `disabled_by_user` and `mr_odd_contaminated` is null; do not read that null as clean.
   CSV: appended columns in `<stem>.mr_percent.csv`, curves in `<stem>.mr_even.csv`.
 - **TTO κ_ph power fit**: declines on `n_at_bound` or `degenerate_window` (or r² ≤ 0);
   `kappa_e_dominant` and `window_sensitive` describe a real fit and do NOT decline.

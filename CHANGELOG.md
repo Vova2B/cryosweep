@@ -147,15 +147,20 @@
   both signs, plus the odd part (`odd_max_abs`, `odd_fraction`, `noise_fraction`) as a
   diagnostic. Unipolar sweeps, loops without a return sweep and groups holding repeated loops
   are declined with a reason; a missing 0 T reading falls back to a per-branch interpolation
-  and is flagged. New capability `mr_field_symmetrization`; config
-  `resistivity.mr_drift_bmin_oe` (1 T) and `resistivity.mr_zero_field_tol_oe` (500 Oe).
-  Formulas in `docs/physics-reference.md`.
+  and is flagged.
+  - New capability: `mr_field_symmetrization`.
+  - Config `resistivity.mr_drift_bmin_oe` (1 T).
+  - Config `resistivity.mr_zero_field_tol_oe`. Default: per loop, half the field step near 0 T, capped at 500 Oe. A number overrides it. The tolerance used is reported as `zero_field_tol_oe` / `zero_field_tol_source`.
+  - On by default. `resistivity.mr_symmetrization = false` or the CLI flag `--no-mr-symmetrization` turns it off; the capability then says it was disabled by the user, and `mr_odd_contaminated` is null.
+
+  Formulas in `docs/physics-reference.md`. Still to come (ROADMAP): a butterfly flag, dropping the first reading after a temperature change, and an MR-vs-T plot of the even value.
 - **`mr_odd_contaminated` on the legacy MR.** `mr_percent_at_max_field` is unchanged, but is
   now flagged `true` when the loop's odd part is resolved above noise (`null` when the loop
   cannot be separated). `<stem>.mr_percent.csv` gains appended columns
   (`mr_odd_contaminated`, `mr_even_percent_at_max_field`, `mr_even_max_abs_field_oe`,
   `rho0_even`, `rho0_source`, `odd_fraction`, `noise_fraction`, `drift_per_hour`,
-  `drift_sigma_per_hour`, `symmetrization_flags`); a new `<stem>.mr_even.csv` holds the even
+  `drift_sigma_per_hour`, `symmetrization_flags`, `rho0_zero_field_tol_oe`,
+  `rho0_zero_field_tol_source`); a new `<stem>.mr_even.csv` holds the even
   and odd curves. The Markdown report and the GUI output panel show both values.
 - **`heatcapacity.full_curve_max_k`** — upper end of the drawn and exported Debye-Einstein
   curve (default: the highest data temperature), with a "Curve to" box in the GUI's
