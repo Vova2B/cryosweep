@@ -148,6 +148,25 @@ def test_no_carrier_density_without_a_hall_coefficient(probe):
             assert p.get("R_H") is not None, p["temperature"]
 
 
+# ---------------- the counts examples/README.md quotes ----------------
+
+def test_readme_quotes_the_counts_the_analysis_gives():
+    # Stack integration (0.8.0-dev): the time-gap guard moved this file from 73 of 130 to
+    # 76 of 146 published densities, and examples/README.md kept quoting the old pair. Pin
+    # the README to the analysis so the next change to either cannot leave them apart.
+    import re
+    r = _analyze("hall_tdep")
+    pts = r.data["points"]
+    published = sum(p.get("carrier_n") is not None for p in pts)
+    unresolved = sum("r_h_unresolved" in (p.get("derived_flags") or []) for p in pts)
+    readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
+    assert f"{published} of its {len(pts)} temperatures publish a density" in readme
+    m = re.search(r"exits 11 at confidence (0\.\d+): (\d+) of its (\d+) points", readme)
+    assert m, "README no longer states the hall_mixed_sweeps confidence line"
+    assert float(m.group(1)) == pytest.approx(r.confidence, abs=0.005)
+    assert (int(m.group(2)), int(m.group(3))) == (unresolved, len(pts))
+
+
 # ---------------- the geometry-unset warning, first public reproducer ----------------
 
 def test_geometry_unset_warning_fires_on_the_resistivity_probe():

@@ -646,10 +646,11 @@ view is simply not drawn — item 38's closing note records that such a point ha
 own. On these figures every plotted point has already passed the decline rule (item 26), so what
 the view hides is a published result rather than a raw glitch. Reproduces on a shipped example:
 `cryosweep hall-tdep examples/hall_mixed_sweeps.dat --hall-channel 1 --thickness 0.5
---long-channel 2`, figure `hall_tdep_mobility_T` — μ(19 K) = 2.997×10⁻³ m²/V·s sits above the
-axis top (2.980×10⁻³) and the connecting line runs out of the frame; the summary figure
-(`hall_tdep_summary`) hides the same point on its μ panel and the 19 K R_H (2.364×10⁻¹⁰ m³/C) on
-its R_H panel. On the real file it is worse: the 5 K mobility, 1.554×10⁻³, sits 2.7× above an
+--long-channel 2`, figure `hall_tdep_mobility_T` — μ(19 K) = 2.988×10⁻³ m²/V·s sits above the
+axis top (2.618×10⁻³) and the connecting line runs out of the frame; the summary figure
+(`hall_tdep_summary`) hides the same point on its μ panel and the 19 K R_H (2.357×10⁻¹⁰ m³/C) on
+its R_H panel (values since the time-gap guard of items 44–46; before it 2.997×10⁻³ against
+a top of 2.980×10⁻³, and 2.364×10⁻¹⁰). On the real file it is worse: the 5 K mobility, 1.554×10⁻³, sits 2.7× above an
 axis top of 5.708×10⁻⁴ and is not visible at all — and the field-sweep analyzer's mobility at 2 K
 on the same file is 1.54×10⁻³, so the point is physics, not a glitch. **Workaround:** in that
 plot's own "▸ controls", untick "Robust view" (`PlotSpec.robust_view=False`) or set the y scale
@@ -664,7 +665,8 @@ temperature; nothing tells the renderer that withheld points (item 26) lie betwe
 line implies densities where none was published. On the real file, 66 of 138 temperatures
 publish, the line crosses 25 withheld spans, and the longest runs from 5 K straight to 22 K
 across 16 withheld temperatures. On the shipped `hall_mixed_sweeps.dat` (command as in item 39),
-73 of 130 publish and the line crosses 23 withheld spans. The same happens on the carrier-density
+76 of 146 publish and the line crosses 25 withheld spans (73 of 130 and 23 before the
+time-gap guard). The same happens on the carrier-density
 curve of the R_H + n figure (`hall_tdep_rh_n_twin`) and on μ(T), since mobility is withheld at
 the same points. Separately, the published densities are drawn as clean points although they are
 barely resolved: on the real file their median relative σ on R_H is 0.905, so each has about a
@@ -687,8 +689,8 @@ makes room for the `⚠ low_confidence` header the GUI adds above a low-confiden
 overprints the "Raw" and "Antisym." titles — and the legend runs off the top and bottom of the
 canvas; on `hall_tdep_asym_vs_B` the x-axis label is clipped too. At the default style (no
 colormap) the colours also repeat every ten temperatures, so even a legend that fitted could not
-identify a point. Reproduces on the shipped `hall_mixed_sweeps.dat` (command as in item 39): 128
-legend entries, and both figures lose their layout. Checked in the running app: with two plot
+identify a point. Reproduces on the shipped `hall_mixed_sweeps.dat` (command as in item 39): 145
+legend entries (128 before the time-gap guard), and both figures lose their layout. Checked in the running app: with two plot
 cards side by side (each canvas 2.9 in wide) the header overprints both panel titles; a single
 full-width card (6.1 in) clears them, but its legend still overflows the canvas. With the legend
 switched off, the layout is applied and the header clears both titles. On the real file, 137
