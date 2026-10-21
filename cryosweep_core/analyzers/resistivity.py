@@ -450,10 +450,19 @@ def _build_t_curve(T, rho, seg, cfg=None) -> RhoTCurve:
                      temperature=T[keep].tolist(), rho=rho[keep].tolist(), **(tc or {}))
 
 
+_SYM_DISABLED_REASON = ("branch-paired odd/even separation disabled by the user "
+                        "(resistivity.mr_symmetrization = false / --no-mr-symmetrization): "
+                        "the one-branch MR may contain odd Hall pickup")
+
+
 def _symmetrize_group(H, rho, keep, cfg=None, t=None) -> FieldSymmetrization:
     """Branch-paired odd/even separation over ALL the group's cleaned readings in acquisition
     order (the pairing needs the virgin/down/return branches together, not the widest ramp)."""
     rcfg = getattr(cfg, "resistivity", None)
+    if not getattr(rcfg, "mr_symmetrization", True):
+        return FieldSymmetrization(
+            applicable=False, flags=["disabled_by_user", "odd_not_removed"],
+            reason=_SYM_DISABLED_REASON)
     b_sat = getattr(rcfg, "mr_drift_bmin_oe", DEFAULT_B_SAT_OE)
     ztol = getattr(rcfg, "mr_zero_field_tol_oe", DEFAULT_ZERO_TOL_OE)
     order = np.sort(keep)
@@ -656,6 +665,9 @@ def _symmetrization_cap(bridges) -> Capability:
     if not syms:
         return Capability(name="mr_field_symmetrization", applicable=False,
                           reason="no field loop")
+    if all("disabled_by_user" in s.flags for s in syms):
+        return Capability(name="mr_field_symmetrization", applicable=False,
+                          reason=_SYM_DISABLED_REASON)
     done = [s for s in syms if s.applicable]
     declined = sorted({s.reason for s in syms if not s.applicable})
     if not done:

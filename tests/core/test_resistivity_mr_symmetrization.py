@@ -235,8 +235,9 @@ def test_switch_off_via_cli_flag():
     p = subprocess.run([sys.executable, "-m", "cryosweep_cli", "analyze",
                         str(FIX / "rho_mr_fm_synth.dat"), "--no-mr-symmetrization"],
                        cwd=repo, capture_output=True, text=True, encoding="utf-8")
-    assert p.returncode == 0, p.stderr
-    data = json.loads(p.stdout)["data"]
+    env = json.loads(p.stdout)
+    assert env["status"] != "error", p.stderr      # low_confidence (no RRR ramp) exits 11
+    data = env["data"]
     cap = next(c for c in data["capabilities"] if c["name"] == "mr_field_symmetrization")
     assert cap["applicable"] is False and "disabled by the user" in cap["reason"]
     for b in data["bridges"]:

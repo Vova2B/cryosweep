@@ -115,6 +115,10 @@ def main(argv=None):
                     help="Hall: combine loops repeated at one temperature into one point when "
                          "the excitation matches and their even parts agree within noise "
                          "(flagged); default keeps every loop instance separate")
+    ap.add_argument("--no-mr-symmetrization", action="store_true",
+                    help="resistivity: skip the branch-paired odd/even separation of field "
+                         "loops (ResistivityCfg.mr_symmetrization = false); the one-branch MR "
+                         "is then reported with mr_odd_contaminated = null")
     ap.add_argument("--plot-kind", default=None, help="plot kind key (default: probe's default kind)")
     ap.add_argument("--style-file", default=None, help="GlobalStyle JSON (deterministic styling)")
     ap.add_argument("--layout-file", default=None, help="PlotLayout JSON (per-plot specs; reconciled)")
@@ -154,6 +158,7 @@ def main(argv=None):
     if a.unit_system is not None: overrides["unit_system"] = a.unit_system
     if geom: overrides["geometry"] = geom
     if hall: overrides["hall"] = hall
+    if a.no_mr_symmetrization: overrides["resistivity"] = {"mr_symmetrization": False}
     probe_override = a.probe or ("hall" if a.command == "hall" else ("hall_tdep" if a.command == "hall-tdep" else None))
     if probe_override: overrides["probe_override"] = probe_override
     from pydantic import ValidationError

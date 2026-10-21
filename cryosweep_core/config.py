@@ -98,6 +98,7 @@ class ResistivityCfg(BaseModel):
     # swept-field loops land at random offsets (a few hundred Oe
     # on coarse loops); keep it below the coercive field so the two readings stay in opposite
     # remanent states. The |B| actually used is reported (rho_zero_field_max_abs_oe).
+    mr_symmetrization: bool = True            # False: skip it (CLI --no-mr-symmetrization)
     mr_drift_bmin_oe: float = 10000.0
     mr_zero_field_tol_oe: float = 500.0
 
