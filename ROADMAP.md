@@ -74,6 +74,14 @@ after the fix, zero on the old wiring (the test fails on it). Item 2(b)'s live c
 untouched. Still synchronous, out of this item's scope: `MainWindow._reanalyze_active`
 (tab switch / unit change / style change), the remaining candidate for the same pattern.
 
+### 5. Time-gap and repeated-loop controls — deferred
+
+`stability.max_gap_s` (`--max-gap-s`, default 1800 s) and `hall.combine_repeat_loops`
+(`--combine-repeat-loops`) are CLI/config only. The GUI needs a "Max gap (s)" box in the
+shared analysis settings and a "Combine repeated loops" checkbox on the Hall tab. It should
+also show a loop-instance column (`loop_index`, `t_start_h`) in the Hall results table. Until
+then, the GUI runs with the defaults: the guard on at 1800 s, and repeated loops kept apart.
+
 ## Targeted for 1.0 — analysis
 
 ### `current_density_J` — **done**

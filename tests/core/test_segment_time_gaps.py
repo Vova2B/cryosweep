@@ -35,8 +35,22 @@ def _max_internal_gap(seg, t):
     return float(np.max(np.diff(ts))) if ts.size > 1 else 0.0
 
 
-def test_default_max_gap_is_600_s():
-    assert CFG.stability.max_gap_s == 600.0
+def test_default_max_gap_is_1800_s():
+    assert CFG.stability.max_gap_s == 1800.0
+
+
+def test_slow_ramp_with_600_s_pauses_is_not_split():
+    # slow M(T) ramps can pause for several minutes inside one ramp.
+    # The default must leave such a ramp whole.
+    T = np.linspace(2.0, 30.0, 120)
+    t = np.arange(T.size) * 20.0
+    for i in (30, 60, 90):
+        t[i:] += 600.0                       # three ~10 min row-free pauses inside the ramp
+    df = pd.DataFrame({"Time": t, "Field (Oe)": np.full(T.size, 1000.0), "Temperature (K)": T,
+                       "Long Moment (emu)": 1e-4 / T})
+    df, cmap = canonicalize_columns(df, None)
+    segs = [s for s in segment_sweeps(df, cmap, CFG) if s.swept.name == "temperature"]
+    assert [(int(s.idx[0]), int(s.idx[-1])) for s in segs] == [(0, 119)]
 
 
 def test_time_column_is_canonicalized():

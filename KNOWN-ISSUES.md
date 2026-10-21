@@ -737,7 +737,7 @@ resistance column for the resistivity probe and the Hall ρ_xx, flagged
 ## Repeated measurements in one file
 
 Fixed here: segmentation and VSM blocks no longer join rows across a time gap
-(`stability.max_gap_s`, 600 s), and the field-sweep `hall` analysis reports one point per loop
+(`stability.max_gap_s`, 1800 s), and the field-sweep `hall` analysis reports one point per loop
 instance (`loop_index`, `t_start_h`) instead of merging every loop at a temperature — see
 "Time gaps and loop instances" in `docs/physics-reference.md`. Items 43–45 are what that fix
 does **not** cover; they ship open.
@@ -760,11 +760,13 @@ does not separate the runs. The dual-method table no longer pairs a temperature 
 field-loop instances (it warns instead). **Fix it points to:** carry a run key (gap chunk ×
 excitation) into `_interp_fixed_field_curves`.
 
-**45. The 600 s default sits close to the slowest in-sweep pauses on VSM files.** *By design,
-configurable.* PPMS cadence inside a sweep is typically seconds to minutes, but slow temperature
-ramps can pause for several minutes inside one M(T) ramp, close to the threshold. A ramp that pauses
-longer is split in two at the pause (both
-pieces kept; the Curie–Weiss ramp choice may change). **Workaround:** `--max-gap-s 1800` (or the
+**45. The gap threshold is a trade-off, not a constant.** *By design, configurable.* PPMS cadence
+inside a sweep is typically seconds to minutes, but slow temperature ramps can pause for several
+minutes inside one M(T) ramp. The 1800 s default leaves a wide margin; a protocol that pauses longer
+than 30 min
+inside one sweep is split in two at the pause (both pieces kept; the Curie–Weiss ramp choice
+may change). Conversely, two separate measurements less than 30 min apart at the same setpoint,
+with nothing measured in between, are not separated. **Workaround:** `--max-gap-s` (or the
 config key) on such files.
 
 ## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)

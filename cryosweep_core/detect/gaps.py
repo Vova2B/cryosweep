@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-DEFAULT_MAX_GAP_S = 600.0
+DEFAULT_MAX_GAP_S = 1800.0
 
 
 def max_gap_s(cfg) -> float | None:

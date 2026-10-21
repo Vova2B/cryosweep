@@ -53,7 +53,8 @@
   `stability.short_ramp_span_frac` (0.25) of its block's swept span — a 0 → 5 T virgin sweep in
   1 T steps. Turnaround overshoots and jitter inside a ramp still drop.
 - **Sweeps, VSM blocks and Hall loops are never joined across a time gap.** Rows separated by
-  more than `stability.max_gap_s` (default **600 s**, `--max-gap-s`, 0 = off) with no reading in
+  more than `stability.max_gap_s` (default **1800 s**, `--max-gap-s`, 0 = off; slow M(T) ramps can
+  pause for several minutes inside one ramp) with no reading in
   between are segmented independently, read from the file's `Time Stamp (sec)` / `Time`
   column. Before, nothing looked at time: rows recorded hours apart (a second series, a re-mounted
   sample, rows logged before the contacts settled) could be stitched into one sweep or block, which
@@ -62,7 +63,7 @@
   pause are now classified with their own side of it, which can move a few rows between neighbouring
   blocks (and a Curie-Weiss θ slightly) and adds 16
   grid temperatures to the `hall-tdep` reconstruction of the decimated
-  `examples/hall_mixed_sweeps.dat` (146 instead of 130; 73 still publish).
+  `examples/hall_mixed_sweeps.dat` (146 instead of 130; 76 publish instead of 73).
 - **Hall field-sweep analysis gives one point per loop instance, not per temperature.**
   Loops repeated at one temperature (a second series, another excitation, a repeat after a
   pause) used to be one antisymmetrisation: merging loops measured under different conditions can

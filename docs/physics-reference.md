@@ -183,7 +183,7 @@ is the point: it is what the fitted parameters imply there.
   nothing guarantees that. Two rules enforce it:
   1. **Time-gap guard** (all probes that segment: `segment_sweeps`, the VSM block
      classifier). Two consecutive timed rows more than `StabilityCfg.max_gap_s` apart
-     (default 600 s, `--max-gap-s`, 0 = off; `Time Stamp (sec)` or `Time` column; a
+     (default 1800 s, `--max-gap-s`, 0 = off; `Time Stamp (sec)` or `Time` column; a
      backwards jump counts) are never in one sweep or block. A file without timing is never
      split. Example: if a few rows logged before the contacts settled end
      mid-sweep and the next loop, hours later, continues in the same direction, the sweep

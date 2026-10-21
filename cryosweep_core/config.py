@@ -116,13 +116,14 @@ class StabilityCfg(BaseModel):
     # part of one sweep, one VSM block, or one Hall loop instance (detect/gaps.py). None or
     # <= 0 switches the guard off. Read from the file's time column ("Time Stamp (sec)" /
     # "Time"); a file without one, or with a constant one, is never split.
-    # 600 s: a file can hold runs hours apart (a second measurement series, a re-mounted
+    # 1800 s: a file can hold runs hours apart (a second measurement series, a re-mounted
     # sample, rows logged before the contacts settled); without the guard such rows can be
-    # stitched to a later loop. PPMS cadence inside a sweep is typically seconds to minutes;
-    # the longest pauses under the threshold are slow temperature ramps (VSM M(T)) -- a
-    # protocol that pauses longer inside one sweep needs a larger --max-gap-s. Pauses between loops at different
-    # temperatures are split too, which changes nothing there: the temperature changes anyway.
-    max_gap_s: float | None = 600.0
+    # stitched to a later loop. PPMS cadence inside a sweep is typically seconds to minutes,
+    # but slow temperature ramps can pause for several minutes inside one VSM M(T) ramp.
+    # 1800 s leaves a wide margin over that and still splits gaps of hours. Shorter pauses
+    # between loops at different temperatures are no longer split, which changes nothing:
+    # the temperature changes anyway.
+    max_gap_s: float | None = 1800.0
 
 class QualityCfg(BaseModel):
     exclude_outliers: bool = False     # opt-in: drop robust outliers from curves+fits+CSV

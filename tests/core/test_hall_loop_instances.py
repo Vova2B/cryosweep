@@ -204,5 +204,5 @@ def test_time_gaps_are_reported(tmp_path):
     p = tmp_path / "repeat.dat"
     write_hall_repeat_loops(p, series_temps=((200.0,), (200.0,)))
     d = _analyze(p).data
-    assert d["max_gap_s"] == 600.0
+    assert d["max_gap_s"] == 1800.0
     assert any(g["gap_h"] == pytest.approx(12.0, abs=0.2) for g in d["time_gaps"]), d["time_gaps"]

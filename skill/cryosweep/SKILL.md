@@ -95,7 +95,7 @@ never substitute a plausible one.
   the hall-tdep current-density-J capability; Hall's R_H still takes `--thickness`.)
 - Probe override: `--probe KEY` (e.g. force `hall` on a resistivity-format file with `export`/`plot`)
 - Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning), `--combine-repeat-loops` (opt-in, see below)
-- `--max-gap-s S` (default 600; 0 = off): rows more than S seconds apart with no reading
+- `--max-gap-s S` (default 1800; 0 = off): rows more than S seconds apart with no reading
   between are never one sweep, VSM block or Hall loop. Read from the `Time Stamp (sec)` /
   `Time` column; a file without timing is never split. Hall results report it as
   `data.max_gap_s` and the gaps acted on as `data.time_gaps` (`{row, t_h, gap_h}`); VSM

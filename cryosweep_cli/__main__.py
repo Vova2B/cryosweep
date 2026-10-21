@@ -109,7 +109,7 @@ def main(argv=None):
                          "detection off; 0 drops none)")
     ap.add_argument("--max-gap-s", type=float, default=None, metavar="SECONDS",
                     help="never join sweeps, VSM blocks or Hall loops across a pause this "
-                         "long without a reading (StabilityCfg.max_gap_s; default 600; "
+                         "long without a reading (StabilityCfg.max_gap_s; default 1800;"
                          "0 switches the guard off)")
     ap.add_argument("--combine-repeat-loops", action="store_true", default=None,
                     help="Hall: combine loops repeated at one temperature into one point when "

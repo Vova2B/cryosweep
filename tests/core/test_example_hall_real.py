@@ -89,15 +89,15 @@ def test_single_pair_temperatures_fit_as_antisym_with_full_confidence():
     # accepted consequence). With no r2 on any point the fit ceiling is NOT a default 1.0
     # -- that scored the absence of fit evidence as a perfect fit -- it is absent, the
     # status is capped, and the envelope says so. The confidence itself is unchanged.
-    # Repinned again (0.8.0-dev, time-gap guard): this decimated file has six row-free
-    # pauses of 0.19-2.45 h. Segmenting each side of a pause on its own (the rolling activity
-    # window no longer looks across it) keeps temperature-ramp rows next to the pauses that
-    # used to be labelled with the field sweep on the far side: the grid gains 16
-    # temperatures (5 K, 136-150 K), 146 instead of 130; 73 still publish.
+    # Repinned again (0.8.0-dev, time-gap guard at 1800 s): this decimated file has two
+    # row-free pauses longer than that (1.90 h, 2.45 h). Segmenting each side of a pause on
+    # its own (the rolling activity window no longer looks across it) keeps temperature-ramp
+    # rows next to the pauses that used to be labelled with the field sweep on the far side:
+    # the grid gains 16 temperatures (5 K, 136-150 K), 146 instead of 130, and 76 publish.
     assert r.status == "low_confidence"
     assert r.confidence_parts["fit"] is None
     assert "fit_quality_unavailable" in r.data["flags"]
-    assert r.confidence == pytest.approx(73 / 146)
+    assert r.confidence == pytest.approx(76 / 146)
     pts = r.data["points"]
     single = [p for p in pts if p["antisym_points"] == 1]
     assert len(single) >= 80, len(single)
