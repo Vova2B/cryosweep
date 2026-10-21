@@ -288,7 +288,7 @@ Hall has its own gate/decline vocabulary beyond the generic table above.
 
   **hall_tdep odd part.** Every point publishes the antisymmetric part per |B| whether or not
   n is derived: `odd_fields_T`, `odd_slopes_ohm_per_T` (R_asym/B), `rho_xy_odd_ohm_m`
-  (`<stem>.odd_part.csv`), plus `odd_linearity` (`linear` / `nonlinear` / `untested` — one
+  (`<stem>.odd_part.csv`, Ω·m and Ω·cm columns), plus `odd_linearity` (`linear` / `nonlinear` / `untested` — one
   |B| cannot test it, and an `untested` point publishes n only because nothing in the file
   says otherwise), `odd_slope_rel_spread`, `pair_flags` and `pair_checks` (per pair:
   `directions`, `excitation_uA`, `runs_pos`/`runs_neg`, `time_separation_h`). Result flags

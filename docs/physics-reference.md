@@ -290,7 +290,7 @@ material.
 temperature: R_asym(B, T) = [R(+B, T) − R(−B, T)]/2. The antisymmetric resistivity
 **ρ_xy,odd(B, T) = R_asym · d · geometry_sign** (Ω·m) is a measurement and is always published,
 per |B| (`point.odd_fields_T`, `point.rho_xy_odd_ohm_m`, `point.odd_slopes_ohm_per_T` =
-R_asym/B; CSV `<stem>.odd_part.csv`), together with R_H = slope × d. The **carrier density
+R_asym/B; CSV `<stem>.odd_part.csv`, ρ_xy,odd in Ω·m and, converted by `io.columns.rho_factor`, in Ω·cm), together with R_H = slope × d. The **carrier density
 n = 1/(e|R_H|) and the mobility are derived only when two further conditions hold**; otherwise
 they are withheld (kept under `point.withheld`) with a machine-readable reason in
 `point.derived_flags` (KNOWN-ISSUES 47).

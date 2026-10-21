@@ -2,6 +2,7 @@ from __future__ import annotations
 import csv, json, math, numbers, pathlib
 from cryosweep_core.fitting.transport import POWER_LAW_DECLINE_FLAGS, ARRHENIUS_DECLINE_FLAGS
 from cryosweep_core.fitting.heat_capacity import LOWT_LATTICE_KEYS
+from cryosweep_core.io.columns import rho_factor, UNIT_OHM_M, UNIT_OHM_CM
 
 
 #: First line of every Hall CSV comment block. MUST stay free of commas -- see
@@ -224,9 +225,15 @@ def _export_hall_tdep(result, stem) -> dict:
             w = csv.writer(f)
             w.writerow(["temperature (K)", "field (T)", "R_asym/B (Ohm/T)",
                         "rho_xy_odd (Ohm*m)", "odd_linearity", "pair_flags",
-                        "time_separation (h)"])
+                        "time_separation (h)",
+                        # stack integration: the same value in Ohm*cm, the unit of every
+                        # resistivity column the resistivity exports write, converted by
+                        # the one table (io.columns.rho_factor); appended last
+                        "rho_xy_odd (Ohm*cm)"])
+            to_cm = rho_factor(UNIT_OHM_M, UNIT_OHM_CM)
             for p_, i in odd_rows:
                 rho = p_.get("rho_xy_odd_ohm_m") or []
+                rho_i = rho[i] if i < len(rho) else None
                 chk = next((c for c in (p_.get("pair_checks") or [])
                             if abs(c.get("field_T", float("nan"))
                                    - p_["odd_fields_T"][i]) < 1e-9), {})
@@ -235,7 +242,8 @@ def _export_hall_tdep(result, stem) -> dict:
                             rho[i] if i < len(rho) else None,
                             p_.get("odd_linearity"),
                             ";".join(chk.get("flags") or []),
-                            chk.get("time_separation_h")])
+                            chk.get("time_separation_h"),
+                            None if rho_i is None else rho_i * to_cm])
         out["odd_part"] = str(op)
     cap = stem.with_suffix(".capabilities.csv")
     with cap.open("w", newline="", encoding="utf-8") as f:

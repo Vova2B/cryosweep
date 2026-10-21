@@ -55,7 +55,7 @@
   publishes the antisymmetric part itself per |B| (`odd_fields_T`, `odd_slopes_ohm_per_T`,
   `rho_xy_odd_ohm_m`), its verdicts (`odd_linearity`, `odd_slope_rel_spread`, `pair_flags`,
   `pair_checks` with directions, drives and the time between the ±B readings), and the
-  export gains `<stem>.odd_part.csv` and three points-CSV columns (appended). New capabilities
+  export gains `<stem>.odd_part.csv` (ρ_xy,odd in Ω·m and Ω·cm) and three points-CSV columns (appended). New capabilities
   `odd_part_linearity` and `anomalous_hall` (not applicable: needs M(B, T)); new result flags
   `odd_part_nonlinear` and `pair_mixes_runs`. `hall.tdep_require_linearity` withholds
   single-|B| points too. `dual_method.n_combined` is published only where every averaged
