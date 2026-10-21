@@ -95,7 +95,7 @@ never substitute a plausible one.
   the hall-tdep current-density-J capability; Hall's R_H still takes `--thickness`.)
 - Resistivity MR: `--no-mr-symmetrization` turns off the branch-paired odd/even separation. It is on by default; see DECLINE discipline below.
 - Probe override: `--probe KEY` (e.g. force `hall` on a resistivity-format file with `export`/`plot`)
-- Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning), `--combine-repeat-loops` (opt-in, see below)
+- Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning), `--combine-repeat-loops` (opt-in, see below), `--allow-mixed-pairs` (hall-tdep: publish n from ±B pairs that mix warming/cooling, drives or runs — the pair flags stay)
 - `--max-gap-s S` (default 1800; 0 = off): rows more than S seconds apart with no reading
   between are never one sweep, VSM block or Hall loop. Read from the `Time Stamp (sec)` /
   `Time` column; a file without timing is never split. Hall results report it as
@@ -259,8 +259,9 @@ Hall has its own gate/decline vocabulary beyond the generic table above.
 - **`carrier_n` / `carrier_type` / `mobility` reading `null` is not an error and not missing
   data** — read `derived_flags` on the point before concluding the tool failed:
 
-  The first four flags say why something was WITHHELD; the rest describe a reported
-  R_H and withhold nothing. Both live in `derived_flags`, so check which kind you have
+  The first four flags and the four hall_tdep odd-part flags at the end say why something
+  was WITHHELD; the ladder and loop-instance flags in between describe a reported R_H and
+  withhold nothing. Both live in `derived_flags`, so check which kind you have
   before concluding a value is missing.
 
   | flag | withholds? | meaning | what to do |
@@ -277,9 +278,21 @@ Hall has its own gate/decline vocabulary beyond the generic table above.
   | `one_sided_sweeps_joined` | no | two same-session pieces at one temperature, at least one reaching only one field sign, were joined so the loop could be antisymmetrised (never across a time gap) | normal for loops measured in halves; check `t_start_h`/`t_end_h` if the pieces were far apart |
   | `repeat_loops_offset_mismatch` | no | `--combine-repeat-loops` was asked for but the even parts differ beyond noise — instances kept apart | treat as separate measurements |
   | `repeat_loops_excitation_mismatch` | no | `--combine-repeat-loops` was asked for but the reported excitation differs by more than 10 % — instances kept apart | treat as separate measurements |
+  | `odd_part_nonlinear` | yes (hall_tdep) | R_asym/B differs between the \|B\| values at this T beyond `hall.tdep_linearity_rel_tol` (or 3× the per-field instrument σ): anomalous Hall (ferromagnet) or several carrier types — R_H is not R₀ | do not quote n; report `rho_xy_odd_ohm_m` per \|B\| instead. Separating R₀ from the anomalous term needs M(B, T) and is not done |
+  | `odd_part_nonlinear_in_file` | yes (hall_tdep) | this T is linear or untested, but the odd part is non-linear at another T of the file (a ferromagnet's paramagnetic odd part is linear with slope R₀ + R_s·χ) | only for a sample known to be non-magnetic: `--config` `{"hall": {"tdep_pointwise_linearity": true}}` |
+  | `odd_linearity_untested` | yes, opt-in (hall_tdep) | single \|B\| here and `hall.tdep_require_linearity` is set | measure more fixed fields |
+  | `pair_mixes_runs` | yes (hall_tdep) | a ±B pair at this T mixes warming and cooling, different drives, or several ramps merged into one field curve — see `point.pair_flags` / `pair_checks` | re-measure ±B in the same direction and drive, or accept explicitly with `--allow-mixed-pairs` (flags stay on the point) |
 
   `ladder_incomplete` and `ladder_thin` are mutually exclusive and say opposite things — "no
   answer" vs "a weakly-based answer" — never read one as the other.
+
+  **hall_tdep odd part.** Every point publishes the antisymmetric part per |B| whether or not
+  n is derived: `odd_fields_T`, `odd_slopes_ohm_per_T` (R_asym/B), `rho_xy_odd_ohm_m`
+  (`<stem>.odd_part.csv`), plus `odd_linearity` (`linear` / `nonlinear` / `untested` — one
+  |B| cannot test it, and an `untested` point publishes n only because nothing in the file
+  says otherwise), `odd_slope_rel_spread`, `pair_flags` and `pair_checks` (per pair:
+  `directions`, `excitation_uA`, `runs_pos`/`runs_neg`, `time_separation_h`). Result flags
+  `odd_part_nonlinear` and `pair_mixes_runs` say either happened anywhere.
 
 ## capabilities[]
 

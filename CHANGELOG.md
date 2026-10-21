@@ -40,6 +40,28 @@
   reader does not recognise now declines (mobility flagged `rho_xx_unit_unrecognized`) instead
   of being taken as Ω·m. The thermal-transport `Resistivity (<unit>)` column is read the same
   way (it used to be bound only when spelled `(Ohm-m)`).
+- **`hall-tdep` no longer derives a carrier density from an odd part that is not the ordinary
+  Hall term, or from ±B pairs that mix runs** (KNOWN-ISSUES 43). n = 1/(e|R_H|) and the
+  mobility are now withheld, kept under `point.withheld`, when R_asym/B differs between the
+  |B| values beyond `hall.tdep_linearity_rel_tol` (default 0.2, or 3× the per-field instrument
+  sigma) — `odd_part_nonlinear` — and, by default, at every other temperature of a file that
+  shows such a non-linear odd part (`odd_part_nonlinear_in_file`: above T_C a ferromagnet's
+  odd part is linear but its slope is R₀ + R_s·χ; opt out with
+  `hall.tdep_pointwise_linearity`). They are also withheld when a ±B pair compares a warming
+  with a cooling ramp, different drives, or a field curve merged from several ramps
+  (`pair_mixes_runs`; opt in with `--allow-mixed-pairs` / `hall.tdep_allow_mixed_pairs`).
+  Densities from a non-linear odd part or from mixed ±B pairs are no longer published. Each point
+  now also
+  publishes the antisymmetric part itself per |B| (`odd_fields_T`, `odd_slopes_ohm_per_T`,
+  `rho_xy_odd_ohm_m`), its verdicts (`odd_linearity`, `odd_slope_rel_spread`, `pair_flags`,
+  `pair_checks` with directions, drives and the time between the ±B readings), and the
+  export gains `<stem>.odd_part.csv` and three points-CSV columns (appended). New capabilities
+  `odd_part_linearity` and `anomalous_hall` (not applicable: needs M(B, T)); new result flags
+  `odd_part_nonlinear` and `pair_mixes_runs`. `hall.tdep_require_linearity` withholds
+  single-|B| points too. `dual_method.n_combined` is published only where every averaged
+  source published its own density (it used to re-publish withheld ones). **The shipped
+  `hall_mixed_sweeps.dat` now publishes no carrier density by default** (its ±9 T pair is
+  cooled at +9 T and warmed at −9 T); `--allow-mixed-pairs` gives the previous 73.
 - **Field loops measured on cooling no longer produce temperatures that were never measured.**
   The segmenter stitched consecutive same-direction sweeps whose held setpoints agreed within
   5 % *relative* (10 K at 200 K), so with loops a few K apart the return sweep of one temperature

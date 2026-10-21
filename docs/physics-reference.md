@@ -284,6 +284,73 @@ this sample stiffens at high field instead. Two temperatures, one sample, raw Br
 signal — an argument that the deferral loses nothing *here*, not a claim about the
 material.
 
+### Temperature-dependent Hall: when the odd part is not R₀·B
+
+`hall-tdep` builds R(T) curves at fixed fields and antisymmetrizes ±B pairs at each common
+temperature: R_asym(B, T) = [R(+B, T) − R(−B, T)]/2. The antisymmetric resistivity
+**ρ_xy,odd(B, T) = R_asym · d · geometry_sign** (Ω·m) is a measurement and is always published,
+per |B| (`point.odd_fields_T`, `point.rho_xy_odd_ohm_m`, `point.odd_slopes_ohm_per_T` =
+R_asym/B; CSV `<stem>.odd_part.csv`), together with R_H = slope × d. The **carrier density
+n = 1/(e|R_H|) and the mobility are derived only when two further conditions hold**; otherwise
+they are withheld (kept under `point.withheld`) with a machine-readable reason in
+`point.derived_flags` (KNOWN-ISSUES 43).
+
+**1. The odd part must be linear in B.** The ordinary Hall term gives R_asym = (R₀/d)·B
+exactly, so every per-field slope k_i = R_asym(B_i)/B_i equals the through-origin slope
+k₀ = Σ B_i R_asym,i / Σ B_i². The point is **linear** iff, for every i,
+
+**|k_i − k₀| ≤ max(tol · |k₀|, 3 · σ_asym,i / B_i)**
+
+with tol = `hall.tdep_linearity_rel_tol` (default 0.2) and σ_asym,i the instrument sigma of
+the antisymmetrized point where the file has a std-dev column (the residual sigma of the same
+fit would be circular). `point.odd_slope_rel_spread` = max_i |k_i − k₀| / |k₀| is reported
+either way. Fewer than two |B| values, or |B| values less than a factor 1.5 apart, cannot test
+linearity: **untested** (the 2point fallback is always untested — R(B) − R(0) keeps the even
+part). Decline reasons:
+
+- `odd_part_nonlinear` — this temperature's odd part is not linear in B. In a ferromagnet
+  ρ_xy = R₀B + R_s·μ₀M(B, T), and M saturates; in a multi-carrier conductor R_H depends on B.
+  Either way the slope is not R₀ and n = 1/(e|R_H|), a one-band formula, does not apply.
+- `odd_part_nonlinear_in_file` — this temperature is linear (or untested), but another
+  temperature of the same file is not. A sample with an anomalous term keeps it where its odd
+  part looks linear: above T_C, M = χ(T)·B, so ρ_xy = (R₀ + R_s·μ₀χ(T))·B is exactly linear
+  and its slope is still not R₀. Without M(B, T) the two cannot be separated (see the section
+  above), so the file's own evidence of an anomalous term withholds n everywhere.
+  `hall.tdep_pointwise_linearity = true` judges each temperature by its own test only (for a
+  sample known to be non-magnetic whose non-linearity is multi-band and confined to some
+  temperatures).
+- `odd_linearity_untested` — only with `hall.tdep_require_linearity = true`: a single |B|
+  is withheld even when nothing in the file shows a non-linear odd part. By default such a
+  point publishes (one ±B pair cancels the even part exactly, KNOWN-ISSUES 18) and says
+  `odd_linearity = "untested"`; the `odd_part_linearity` capability states that R_H is taken
+  as R₀ by assumption there.
+
+Multiple |B| values would in principle allow fitting R₀·B + R_s·μ₀M(B, T); that needs M of
+the same sample and is not attempted (`anomalous_hall` capability, `applicable: false`).
+
+**2. The ±B readings must be comparable.** Each ±B pair is checked at each temperature
+against the ramps its two field curves are built from (`point.pair_checks`, one entry per
+pair, and their union `point.pair_flags`):
+
+- `pair_mixes_direction` — one field was measured warming and the other cooling. The
+  thermometer lags the sample in opposite directions on the two ramps (a few K is common), so
+  R(+B) and R(−B) are compared at different true temperatures, and the even part
+  (misalignment pickup of ρ_xx, often ≫ the Hall signal) leaks into R_asym as
+  (dR_even/dT)·δT/2. A magnet's M also depends on whether it was field-cooled.
+- `pair_excitation_differs` — the instrument-reported drive differs by more than 2 % between
+  the ramps (self-heating, contact non-linearity and noise change with it).
+- `field_curve_merges_runs` — more than one ramp of the same field covers this temperature
+  and was merged into one curve (mean of the duplicates), so the curve is not one run.
+- `time_separation_h` — the time between the ±B readings at that temperature (from the file's
+  `Time Stamp` column) is reported, not judged: no threshold is generic.
+
+Any of the three flags withholds n with `pair_mixes_runs`, unless
+`hall.tdep_allow_mixed_pairs = true` (CLI `--allow-mixed-pairs`), which publishes n while the
+flags stay on the point and a warning says how many published densities rest on such pairs.
+
+The `dual_method` combination publishes `n_combined` only where every source it averages
+published its own carrier density.
+
 ### Fit vs instrument uncertainty
 
 Two σ families ride on Hall quantities, and they answer different questions — they are never

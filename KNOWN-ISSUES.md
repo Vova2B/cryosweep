@@ -776,6 +776,24 @@ may change). Conversely, two separate measurements less than 30 min apart at the
 with nothing measured in between, are not separated. **Workaround:** `--max-gap-s` (or the
 config key) on such files.
 
+## Temperature-dependent Hall integrity (0.8.0-dev)
+
+**43. `hall-tdep` published carrier densities from odd parts that are not R₀·B, and from ±B
+pairs that mix runs.** *FIXED 0.8.0-dev (fix/hall-tdep-carrier-density).* n = 1/(e|R_H|) was
+derived at every temperature with a resolved R_H, whatever the odd part looked like and
+wherever its ±B readings came from. On a ferromagnet measured as fixed-field temperature sweeps the
+odd part is R_s·M(T, B), not R₀·B, and the +B and −B ramps can come from different runs, so such a
+file could publish a carrier density at every temperature (`make_hall_tdep_magnetic.py` reproduces
+this); `dual_method.n_combined` re-published the same densities from R_H alone. Now the odd part is
+tested for linearity in B and every
+pair for direction, drive and single-run consistency; failing either withholds n and μ with
+`odd_part_nonlinear` / `odd_part_nonlinear_in_file` / `pair_mixes_runs`, while ρ_xy,odd per |B| is
+published at every temperature. `n_combined` now needs every source to publish. Criteria and
+opt-ins: docs/physics-reference.md, "Temperature-dependent Hall: when the odd part is not
+R₀·B". **Consequence on a shipped example:** `hall_mixed_sweeps.dat`'s ±9 T pair was measured
+cooling at +9 T and warming at −9 T, so by default it now publishes no carrier density (it
+published 73); `--allow-mixed-pairs` restores the 73, with the pair flag on each point.
+
 ## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)
 
 The suite had only ever run on Linux (CI) and macOS; on a Windows 11 checkout 34 tests failed,
