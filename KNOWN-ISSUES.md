@@ -765,8 +765,12 @@ reconstruction interpolates every ramp at a held field onto one R(T) curve; ramp
 runs (another excitation current, or warming and cooling) become one curve. The gap guard keeps each
 ramp intact but
 does not separate the runs. The dual-method table no longer pairs a temperature that has several
-field-loop instances (it warns instead). **Fix it points to:** carry a run key (gap chunk ×
-excitation) into `_interp_fixed_field_curves`.
+field-loop instances (it warns instead). *Mitigated by item 47 (stack integration):* where a
+field curve at a temperature is built from more than one ramp, or a ±B pair compares different
+runs, the carrier density there is now withheld (`field_curve_merges_runs` / `pair_mixes_runs`,
+opt-in `--allow-mixed-pairs`); the curve itself is still pooled and R_H is still reported from
+it. **Fix it points to:** carry a run key (gap chunk × excitation) into
+`_interp_fixed_field_curves`.
 
 **46. The gap threshold is a trade-off, not a constant.** *By design, configurable.* PPMS cadence
 inside a sweep is typically seconds to minutes, but slow temperature ramps can pause for several
@@ -793,7 +797,8 @@ published at every temperature. `n_combined` now needs every source to publish. 
 opt-ins: docs/physics-reference.md, "Temperature-dependent Hall: when the odd part is not
 R₀·B". **Consequence on a shipped example:** `hall_mixed_sweeps.dat`'s ±9 T pair was measured
 cooling at +9 T and warming at −9 T, so by default it now publishes no carrier density (it
-published 73); `--allow-mixed-pairs` restores the 73, with the pair flag on each point.
+published 76 of 146 after the time-gap guard of items 44–46, 73 of 130 before);
+`--allow-mixed-pairs` restores the 76, with the pair flag on each point.
 
 ## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)
 

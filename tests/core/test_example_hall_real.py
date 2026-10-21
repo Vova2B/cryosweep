@@ -154,17 +154,31 @@ def test_readme_quotes_the_counts_the_analysis_gives():
     # Stack integration (0.8.0-dev): the time-gap guard moved this file from 73 of 130 to
     # 76 of 146 published densities, and examples/README.md kept quoting the old pair. Pin
     # the README to the analysis so the next change to either cannot leave them apart.
+    # Adapted on stack/4 (hall-tdep pair check): by default this file publishes NO density
+    # (its +-9 T pair mixes cooling and warming); the README quotes the --allow-mixed-pairs
+    # count, which must equal the time-gap-guard count above, and says the default is 0.
     import re
     r = _analyze("hall_tdep")
     pts = r.data["points"]
-    published = sum(p.get("carrier_n") is not None for p in pts)
+    assert sum(p.get("carrier_n") is not None for p in pts) == 0
+    cfg = RunConfig.load(probe_override="hall_tdep")
+    cfg.hall.hall_channel = 1
+    cfg.hall.thickness_mm = 0.07
+    cfg.hall.longitudinal_channel = 2
+    cfg.hall.tdep_allow_mixed_pairs = True
+    ra = analyze_file(load_dat(str(EXAMPLE)), cfg, _REG)
+    published = sum(p.get("carrier_n") is not None for p in ra.data["points"])
     unresolved = sum("r_h_unresolved" in (p.get("derived_flags") or []) for p in pts)
+    assert ra.confidence == pytest.approx(r.confidence)       # the flag moves no confidence
     readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
-    assert f"{published} of its {len(pts)} temperatures publish a density" in readme
+    assert f"{published} of its {len(pts)} temperatures then publish a density" in readme
+    assert f"publishes **{published} of {len(pts)}** densities" in readme
+    assert "now publishes **0** carrier densities by default" in readme
     m = re.search(r"exits 11 at confidence (0\.\d+): (\d+) of its (\d+) points", readme)
     assert m, "README no longer states the hall_mixed_sweeps confidence line"
     assert float(m.group(1)) == pytest.approx(r.confidence, abs=0.005)
     assert (int(m.group(2)), int(m.group(3))) == (unresolved, len(pts))
+    assert f"By default the other {published} are withheld too" in readme
 
 
 # ---------------- the geometry-unset warning, first public reproducer ----------------
