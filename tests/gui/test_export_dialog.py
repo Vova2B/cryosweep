@@ -66,7 +66,8 @@ def test_assemble_returns_selection(qapp):
     assert args["formats"] == ["png", "pdf"]
     assert args["dpi"] == 600 and args["tight"] is True
     assert args["prefix"] == "mysample"
-    assert str(args["out_dir"]) == "/tmp"
+    # Compare paths, not strings: on Windows str(Path("/tmp")) is "\\tmp".
+    assert args["out_dir"] == pathlib.Path("/tmp")
 
 
 def test_tight_default_off(qapp):

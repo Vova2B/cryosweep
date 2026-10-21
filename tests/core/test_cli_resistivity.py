@@ -4,7 +4,7 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 
 def _run(args):
     p = subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], cwd=REPO,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     return p
 
 def test_cli_analyze_resistivity_ok(res_path):

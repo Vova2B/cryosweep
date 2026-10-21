@@ -47,7 +47,9 @@ def _xml(tmp_path, total=2368):
 
 def _run(tmp_path, body, *extra, head=HEAD):
     b = tmp_path / "body.md"
-    b.write_text(body, encoding="utf-8")
+    # newline="": write the body byte-for-byte. Text mode on Windows would turn every "\n"
+    # into "\r\n", so the CRLF body below became "\r\r\n" -- a blank line after every line.
+    b.write_text(body, encoding="utf-8", newline="")
     return subprocess.run([sys.executable, str(TOOL), str(b), "--head-sha", head, *extra],
                           capture_output=True, text=True)
 
@@ -173,13 +175,14 @@ def test_every_copy_of_the_command_uses_the_ceiling_ci_enforces():
     """CONTRIBUTING told contributors `--max-skipped 215` while CI enforced 231 and a public
     checkout really skips 225: the documented command failed for anyone who ran it."""
     root = TOOLS.parent
-    ci = (root / ".github/workflows/ci.yml").read_text()
+    ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     enforced = set(__import__("re").findall(r"--max-skipped (\d+)", ci))
     assert len(enforced) == 1, enforced
     check = _load("check_pr_verification")
-    for name, text in (("CONTRIBUTING.md", (root / "CONTRIBUTING.md").read_text()),
+    for name, text in (("CONTRIBUTING.md",
+                        (root / "CONTRIBUTING.md").read_text(encoding="utf-8")),
                        ("PULL_REQUEST_TEMPLATE.md",
-                        (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text()),
+                        (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")),
                        ("check_pr_verification.HOW", check.HOW)):
         found = set(__import__("re").findall(r"--max-skipped (\d+)", text))
         assert found == enforced, f"{name} says {found}, CI enforces {enforced}"

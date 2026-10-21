@@ -21,11 +21,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def _pyproject_version():
-    return tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
 def _citation():
-    t = (ROOT / "CITATION.cff").read_text()
+    t = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
     ver = re.search(r'^version:\s*"?([^"\s]+)"?\s*$', t, re.M)
     rel = re.search(r'^date-released:\s*"?(\d{4}-\d{2}-\d{2})"?\s*$', t, re.M)
     assert ver and rel, "CITATION.cff must carry both version and date-released"
@@ -33,12 +33,12 @@ def _citation():
 
 
 def _zenodo_version():
-    return json.loads((ROOT / ".zenodo.json").read_text())["version"]
+    return json.loads((ROOT / ".zenodo.json").read_text(encoding="utf-8"))["version"]
 
 
 def _changelog_top():
     """The newest CHANGELOG heading: `## <version> — <date>` (or `— unreleased`)."""
-    for ln in (ROOT / "CHANGELOG.md").read_text().splitlines():
+    for ln in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines():
         m = re.match(r"^##\s+(\S+)\s+—\s+(.+?)\s*$", ln)
         if m:
             return m.group(1), m.group(2)
@@ -82,6 +82,6 @@ def test_cli_reports_the_same_version():
     import sys
     import cryosweep_core
     r = subprocess.run([sys.executable, "-m", "cryosweep_cli", "--version"],
-                       cwd=ROOT, capture_output=True, text=True)
+                       cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, f"--version exited {r.returncode}: {r.stderr[:200]}"
     assert r.stdout.strip() == f"cryosweep {cryosweep_core.__version__}"

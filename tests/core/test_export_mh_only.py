@@ -72,7 +72,7 @@ def test_mh_only_export_json_points(tmp_path, mh_result):
 
 def test_cli_export_mh_only_exits_zero(tmp_path):
     r = subprocess.run([sys.executable, "-m", "cryosweep_cli", "export", str(FIX),
-                        "--out", str(tmp_path / "out")], capture_output=True, text=True, cwd=ROOT)
+                        "--out", str(tmp_path / "out")], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["data"]["exported"]["points"]
     assert len((tmp_path / "out.points.csv").read_text().splitlines()) > 1

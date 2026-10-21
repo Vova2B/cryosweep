@@ -364,7 +364,7 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
     res = _analyze(FIX / "vsm_synth.dat")
     # JSON minus new keys
     got = _strip_new(res.data)
-    want = json.loads((ORACLE / "vsm_synth.result.json").read_text())
+    want = json.loads((ORACLE / "vsm_synth.result.json").read_text(encoding="utf-8"))
     _assert_like_oracle(json.loads(json.dumps(got, sort_keys=True)), want)
     # new keys ARE present (additive)
     assert set(res.data) >= set(_NEW_KEYS)
@@ -373,7 +373,7 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
         _assert_csv_like_oracle(blob, ORACLE / f"vsm_synth.{kind}.golden", kind)
     # report
     from cryosweep_core.reports import build_report
-    assert build_report(res)["markdown"] == (ORACLE / "vsm_synth.report.md").read_text()
+    assert build_report(res)["markdown"] == (ORACLE / "vsm_synth.report.md").read_text(encoding="utf-8")
     # PNGs (default style) for all 4 existing kinds.
     # The PNG goldens are byte-pinned to the matplotlib THAT RENDERED THEM: 3.11.1 already
     # changes the bytes of inverse_chi (measured 2026-09-01; numpy 2.4.6->2.5.2,
@@ -400,7 +400,7 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
 def test_oracle_mpms_json_csv(tmp_path, mpms_real_path):
     res = _analyze(mpms_real_path, 500.0, 10.0)
     got = json.loads(json.dumps(_strip_new(res.data), sort_keys=True))
-    _assert_like_oracle(got, json.loads((ORACLE / "mpms.result.json").read_text()))
+    _assert_like_oracle(got, json.loads((ORACLE / "mpms.result.json").read_text(encoding="utf-8")))
     for kind, blob in _export_csvs(res, tmp_path).items():
         _assert_csv_like_oracle(blob, ORACLE / f"mpms.{kind}.golden", kind)
 
