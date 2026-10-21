@@ -172,6 +172,17 @@ deliberate, not a parse error; the flags column carries the machine-readable rea
   carries the reason; in JSON `residual_rho` and `power_law_n_spread` are null while the
   `power_law` object keeps `r2`/`quality_flags` for transparency.
   `rho0_unresolved` is NOT a decline: n is still real, only ρ₀ and the fit line are withheld.
+- **Resistivity magnetoresistance**: `rho_h_curves[].mr_percent_at_max_field` is the legacy
+  one-branch MR and includes any Hall pickup of the voltage contacts. Read
+  `mr_odd_contaminated` first: `true` ⇒ quote `symmetrization.mr_percent_at_max_field`
+  instead (branch-paired even part, drift removed, ρ(0) = measured zero-field value;
+  `symmetrization.max_abs_field_oe` is its field). `null` ⇒ the loop could not be separated
+  (`symmetrization.applicable: false`, reason + flags `unipolar` / `no_return_branch` /
+  `multiple_loops_in_group`; always with `odd_not_removed`) — the legacy value is then of
+  unknown contamination, not clean. Flags `rho0_interpolated` (no reading at |B| ≤ 500 Oe on
+  both branches), `drift_not_estimable` and `virgin_branch_paired` qualify the even value;
+  `rho0_unavailable` withholds it. Capability `mr_field_symmetrization` summarises the run.
+  CSV: appended columns in `<stem>.mr_percent.csv`, curves in `<stem>.mr_even.csv`.
 - **TTO κ_ph power fit**: declines on `n_at_bound` or `degenerate_window` (or r² ≤ 0);
   `kappa_e_dominant` and `window_sensitive` describe a real fit and do NOT decline.
 - Verified demo: `export examples/resistivity_superconductor.dat` → channel 1 (the

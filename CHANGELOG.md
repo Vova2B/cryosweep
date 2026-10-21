@@ -137,6 +137,26 @@
   `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`.
 - `HallData.max_gap_s` and `HallData.time_gaps` (`{row, t_h, gap_h}`) report the guard and the
   gaps it acted on; VSM `loops[].t_start_h` says when each M(H) branch started.
+- **Resistivity: branch-paired odd/even separation of field loops (MR without Hall pickup).**
+  Voltage contacts that pick up part of the Hall voltage give a one-branch MR that contains an
+  odd-in-(B, M) part; in a ferromagnet it is hysteretic and can reverse the sign of the one-branch
+  MR (`rho_mr_fm_synth.dat` is built that way). Every ρ(H) loop now carries
+  `symmetrization`: the even part E(B) = [R_main(B) + R_return(−B)]/2 after linear drift
+  removal from repeated saturated readings, ρ(0) from the measured zero-field readings of
+  opposite remanent state, MR(B) = E/ρ(0) − 1 and its value at the largest field reached on
+  both signs, plus the odd part (`odd_max_abs`, `odd_fraction`, `noise_fraction`) as a
+  diagnostic. Unipolar sweeps, loops without a return sweep and groups holding repeated loops
+  are declined with a reason; a missing 0 T reading falls back to a per-branch interpolation
+  and is flagged. New capability `mr_field_symmetrization`; config
+  `resistivity.mr_drift_bmin_oe` (1 T) and `resistivity.mr_zero_field_tol_oe` (500 Oe).
+  Formulas in `docs/physics-reference.md`.
+- **`mr_odd_contaminated` on the legacy MR.** `mr_percent_at_max_field` is unchanged, but is
+  now flagged `true` when the loop's odd part is resolved above noise (`null` when the loop
+  cannot be separated). `<stem>.mr_percent.csv` gains appended columns
+  (`mr_odd_contaminated`, `mr_even_percent_at_max_field`, `mr_even_max_abs_field_oe`,
+  `rho0_even`, `rho0_source`, `odd_fraction`, `noise_fraction`, `drift_per_hour`,
+  `drift_sigma_per_hour`, `symmetrization_flags`); a new `<stem>.mr_even.csv` holds the even
+  and odd curves. The Markdown report and the GUI output panel show both values.
 - **`heatcapacity.full_curve_max_k`** — upper end of the drawn and exported Debye-Einstein
   curve (default: the highest data temperature), with a "Curve to" box in the GUI's
   full-range fit group. It never cuts into the fitted window, and a value that is not a
