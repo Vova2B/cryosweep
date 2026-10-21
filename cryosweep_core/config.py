@@ -94,13 +94,14 @@ class ResistivityCfg(BaseModel):
     hall_channel_override: int | None = None  # force-exclude this channel (user override)
     # Branch-paired odd/even MR (field_symmetrization): the linear time drift is fitted on
     # repeated readings at |B| >= this (M saturated, no hysteresis); a "measured" rho(0) needs
-    # a reading at |B| <= mr_zero_field_tol_oe on both the main and the return branch. 500 Oe:
-    # swept-field loops land at random offsets (a few hundred Oe
-    # on coarse loops); keep it below the coercive field so the two readings stay in opposite
-    # remanent states. The |B| actually used is reported (rho_zero_field_max_abs_oe).
+    # a reading at |B| <= the zero-field tolerance on both the main and the return branch.
+    # None (default) = per loop, half the main-branch field step near 0 T capped at 500 Oe
+    # (coarse swept loops land a few hundred Oe from 0 T and get the cap; a 10 Oe-step loop
+    # gets 5 Oe, so a reading past its coercive field cannot pass as zero-field). A number
+    # overrides it. The tolerance used is reported per loop (symmetrization.zero_field_tol_oe).
     mr_symmetrization: bool = True            # False: skip it (CLI --no-mr-symmetrization)
     mr_drift_bmin_oe: float = 10000.0
-    mr_zero_field_tol_oe: float = 500.0
+    mr_zero_field_tol_oe: float | None = None
 
 
 class StabilityCfg(BaseModel):

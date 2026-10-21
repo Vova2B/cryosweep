@@ -18,7 +18,8 @@ below the coercive field the virgin state is not the mirror of the main branch).
 rho(0) is the MEASURED zero-field even value [R_main(0) + R_return(0)]/2: the two readings are
 in opposite remanent states, so the odd part cancels. Interpolating E(B) across the coarse
 low-field points would cut through the low-field cusp; it is used only when a branch has no
-reading at |B| <= zero_tol (flag `rho0_interpolated`).
+reading at |B| <= zero_tol (flag `rho0_interpolated`); zero_tol defaults to half the
+main-branch field step near 0 T, capped at 500 Oe.
 
 Linear time drift is fitted first from repeated saturated readings (|B| >= b_sat on a side
 visited by two branches): R = f_side(B) + k*(t - t_mean), f a per-side quadratic shared by the
@@ -34,7 +35,8 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict
 
 DEFAULT_B_SAT_OE = 10000.0      # repeated-point drift fit uses |B| >= 1 T
-DEFAULT_ZERO_TOL_OE = 500.0     # a "measured" zero-field reading: |B| <= 0.05 T (see below)
+DEFAULT_ZERO_TOL_OE = None      # auto: half the main-branch field step near 0 T, capped ...
+ZERO_TOL_CAP_OE = 500.0         # ... at 0.05 T (a "measured" zero-field reading)
 _MIRROR_TOL_FRAC = 1e-3         # mirror field may miss the comp range by 0.1 % of max|B|
 _RUN_FRAC = 0.05               # zig-zag threshold for counting sweep runs (fraction of span)
 _BIPOLAR_FRAC = 0.5             # each polarity must reach >= 50 % of max|B|
@@ -59,7 +61,9 @@ class FieldSymmetrization(BaseModel):
     drift_per_hour: float | None = None          # Ohm*cm per hour (removed before pairing)
     drift_sigma_per_hour: float | None = None
     b_sat_oe: float | None = None
-    field: list[float] = []                      # Oe, main-branch fields with a mirror reading
+    zero_field_tol_oe: float | None = None       # |B| tolerance a "measured" rho(0) used
+    zero_field_tol_source: str = ""              # "auto" (half the step near 0 T) | "config"
+    field: list[float] = []                     # Oe, main-branch fields with a mirror reading
     rho_even: list[float] = []
     rho_odd: list[float] = []
     mr_percent: list[float] = []
@@ -172,7 +176,7 @@ def _interp_bound(cB, cR, x):
 
 
 def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
-                          zero_tol_oe: float = DEFAULT_ZERO_TOL_OE) -> FieldSymmetrization:
+                          zero_tol_oe: float | None = DEFAULT_ZERO_TOL_OE) -> FieldSymmetrization:
     """Odd/even separation of one field loop. H (Oe), R (any resistance/resistivity unit;
     results carry the same unit), t (s) - all in acquisition order. Non-finite rows dropped."""
     H = np.asarray(H, float); R = np.asarray(R, float)
@@ -265,6 +269,19 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
     # a flagged fallback, interpolated) PER BRANCH and only then averaged. E(B) itself is never
     # interpolated across B = 0: between the coarse low-field mirror readings it cuts through
     # the reversal and the low-field cusp.
+    # Tolerance: half the main-branch field step near 0 T (a reading within half a step IS the
+    # sweep's zero-field point), capped at ZERO_TOL_CAP_OE; an explicit zero_tol_oe overrides.
+    if zero_tol_oe is None:
+        hm = H[main]
+        j0 = int(np.argmin(np.abs(hm)))
+        steps = np.abs(np.diff(hm[max(0, j0 - 2): j0 + 3]))
+        steps = steps[steps > 0]
+        step = float(np.median(steps)) if steps.size else float("nan")
+        zero_tol_oe = min(0.5 * step, ZERO_TOL_CAP_OE) if np.isfinite(step) else ZERO_TOL_CAP_OE
+        tol_src = "auto"
+    else:
+        zero_tol_oe, tol_src = float(zero_tol_oe), "config"
+
     def _zero(ix):
         """(value, how) at B = 0 on one branch: 'measured' (|B| <= zero_tol) | 'interpolated'
         (readings bracket 0) | (None, '')."""
@@ -311,6 +328,7 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
                   drift_per_hour=(None if k is None else k * 3600.0),
                   drift_sigma_per_hour=(None if sk is None else sk * 3600.0),
                   b_sat_oe=float(b_sat_oe),
+                  zero_field_tol_oe=float(zero_tol_oe), zero_field_tol_source=tol_src,
                   field=Bp.tolist(), rho_even=E.tolist(), rho_odd=O.tolist())
     if rho0 is None:
         # the separation itself stands (odd diagnostic, contamination verdict); the MR does not

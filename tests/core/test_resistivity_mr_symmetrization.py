@@ -198,6 +198,8 @@ def test_mr_csv_carries_even_columns(tmp_path):
     assert r1["mr_odd_contaminated"] == "True"
     assert float(r1["mr_even_percent_at_max_field"]) < 0 < float(r1["mr_percent_at_max_field"])
     assert r1["rho0_source"] == "measured"
+    assert float(r1["rho0_zero_field_tol_oe"]) == pytest.approx(500.0)
+    assert r1["rho0_zero_field_tol_source"] == "auto"
     sym = list(csv.DictReader(open(out["mr_even"], encoding="utf-8")))
     assert {"channel", "held_temp_k", "field_oe", "rho_even", "rho_odd", "mr_even_percent"} <= set(sym[0])
     assert len([r for r in sym if r["channel"] == "1"]) >= 40

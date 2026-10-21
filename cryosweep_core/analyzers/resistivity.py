@@ -464,7 +464,7 @@ def _symmetrize_group(H, rho, keep, cfg=None, t=None) -> FieldSymmetrization:
             applicable=False, flags=["disabled_by_user", "odd_not_removed"],
             reason=_SYM_DISABLED_REASON)
     b_sat = getattr(rcfg, "mr_drift_bmin_oe", DEFAULT_B_SAT_OE)
-    ztol = getattr(rcfg, "mr_zero_field_tol_oe", DEFAULT_ZERO_TOL_OE)
+    ztol = getattr(rcfg, "mr_zero_field_tol_oe", DEFAULT_ZERO_TOL_OE)   # None = auto per loop
     order = np.sort(keep)
     return symmetrize_field_loop(H[order], rho[order], None if t is None else t[order],
                                  b_sat_oe=b_sat, zero_tol_oe=ztol)

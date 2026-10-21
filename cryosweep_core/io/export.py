@@ -331,7 +331,8 @@ def _export_resistivity(result, stem) -> dict:
                     "mr_odd_contaminated", "mr_even_percent_at_max_field",
                     "mr_even_max_abs_field_oe", "rho0_even", "rho0_source", "odd_fraction",
                     "noise_fraction", "drift_per_hour", "drift_sigma_per_hour",
-                    "symmetrization_flags"])
+                    "symmetrization_flags", "rho0_zero_field_tol_oe",
+                    "rho0_zero_field_tol_source"])
         for b in d.get("bridges", []):
             for c in b.get("rho_h_curves", []):
                 if c.get("mr_percent_at_max_field") is None:
@@ -347,7 +348,9 @@ def _export_resistivity(result, stem) -> dict:
                             s.get("rho_zero_field_source", ""), _blank(s.get("odd_fraction")),
                             _blank(s.get("noise_fraction")), _blank(s.get("drift_per_hour")),
                             _blank(s.get("drift_sigma_per_hour")),
-                            ";".join(s.get("flags") or [])])
+                            ";".join(s.get("flags") or []),
+                            _blank(s.get("zero_field_tol_oe")),
+                            s.get("zero_field_tol_source", "")])
     out["mr_percent"] = str(mrp)
     # 6) branch-paired even/odd curves: one row per main-branch field with a mirror reading
     mep = stem.with_suffix(".mr_even.csv")
