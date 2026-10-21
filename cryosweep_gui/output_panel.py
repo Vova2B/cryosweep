@@ -1,5 +1,5 @@
 from __future__ import annotations
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QScrollArea,
                              QTableWidget, QTableWidgetItem, QLabel, QFrame,
                              QPushButton, QButtonGroup, QGridLayout, QSizePolicy,
@@ -447,7 +447,35 @@ class _WrapTable(QTableWidget):
 
     Not recursive: `resizeRowsToContents` changes row heights only. It can add or remove the
     vertical scrollbar, which resizes the viewport once more; that second pass computes the
-    same heights and stops."""
+    same heights and stops.
+
+    `sectionResized` is emitted while the header is still mid-update: `columnWidth()` inside
+    the handler returns the OLD width (measured: signal 856 -> 756, `columnWidth(1)` 856).
+    Recomputing synchronously there therefore sized every row for the width the column just
+    LEFT. It bites when only the viewport changes -- the vertical scrollbar appearing after a
+    repopulate shrinks the stretch column with no view resize at all -- and on Windows at the
+    default 1100 px window that left the κ_ph row one line tall where it needs two, clipping
+    the caveat. So that path QUEUES the recompute (coalesced: one pass per burst of resizes),
+    which runs once the header has settled."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._rows_stale = False
+        hh = self.horizontalHeader()
+        hh.sectionResized.connect(self._mark_rows_stale)
+        # Queued, not direct: by delivery time columnWidth() reports the new width. A queued
+        # call to a QObject's slot is dropped if the table is deleted first.
+        hh.sectionResized.connect(self._refit_rows, Qt.ConnectionType.QueuedConnection)
+
+    @Slot(int, int, int)
+    def _mark_rows_stale(self, *_):
+        self._rows_stale = True
+
+    @Slot(int, int, int)
+    def _refit_rows(self, *_):
+        if self._rows_stale:
+            self._rows_stale = False
+            self.resizeRowsToContents()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -645,7 +673,7 @@ class OutputPanel(QWidget):
         # ElideNone belongs WITH the wrap: eliding is what silently drops the tail of a value,
         # and with correct row heights (see _WrapTable) there is nothing left to elide.
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
-        hh.sectionResized.connect(lambda *_: self.table.resizeRowsToContents())
+        # (row heights on column resize: deferred inside _WrapTable -- see its docstring)
         root.addWidget(self.table)
 
         # test/back-compat hooks
