@@ -148,6 +148,12 @@ class HallData(BaseModel):
     # the whole result rather than to one point (e.g. FIT_QUALITY_UNAVAILABLE). Same field,
     # same meaning on HallTempDepData.
     flags: list[str] = []
+    # 0.8.0-dev (append-only): where rho_xx came from -- "instrument_column" (the
+    # longitudinal resistivity column, in its header's unit) or "geometry" (R*A/L from
+    # RunConfig.geometry, echoed in rho_xx_geometry; flags then carries
+    # rho_xx_from_resistance_and_geometry). None when no rho_xx source resolved.
+    rho_xx_source: str | None = None
+    rho_xx_geometry: dict | None = None
 
 
 def _sha256(path):
@@ -676,17 +682,13 @@ def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
     if long_channel is None:
         return None, None
     src_df, src_cmap = (long_df, long_cmap) if long_df is not None else (df, cmap)
-    rk = f"resistivity_ch{long_channel}"
-    if (rk not in src_cmap.logical or "temperature" not in src_cmap.logical
-            or "field" not in src_cmap.logical):
+    if "temperature" not in src_cmap.logical or "field" not in src_cmap.logical:
         return None, _RHO_XX_CHANNEL_MISSING
-    # rho_xx is carried in Ohm*m; the column is in whatever unit its header names.
-    to_ohm_m = rho_factor(src_cmap.unit.get(rk), UNIT_OHM_M)
-    if to_ohm_m is None:
-        return None, _RHO_XX_UNIT_UNKNOWN
+    rho, source, reason = _long_rho_array(src_df, src_cmap, long_channel, cfg)
+    if rho is None:
+        return None, reason
     T = pd.to_numeric(src_df[src_cmap.logical["temperature"]], errors="coerce").to_numpy(float)
     H = pd.to_numeric(src_df[src_cmap.logical["field"]], errors="coerce").to_numpy(float)
-    rho = pd.to_numeric(src_df[src_cmap.logical[rk]], errors="coerce").to_numpy(float) * to_ohm_m
     m = (np.isfinite(T) & np.isfinite(rho) & (rho > 0)
          & np.isfinite(H) & (np.abs(H) < _ZERO_FIELD_OE))
     if m.sum() < 1:
@@ -705,7 +707,38 @@ def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
         if abs(nearest - temp) > tol:
             return None, None     # DECLINE: no zero-field row within temp_interval of this setpoint
         return float(np.interp(temp, uT, uR)), float(np.interp(temp, uT, uH))
+    rho_and_field_at.source = source          # "geometry" | "instrument_column"
     return rho_and_field_at, None
+
+
+def _long_rho_array(src_df, src_cmap, long_channel, cfg):
+    """(rho_xx[Ohm*m] per row | None, source, decline reason) for the longitudinal channel.
+
+    Same precedence as the resistivity probe (resistivity._bridge_rho_ex): complete user
+    geometry (RunConfig.geometry) + the channel's resistance column -> R*A/L ("geometry");
+    else its resistivity column in the unit its header names ("instrument_column"); else
+    decline -- _RHO_XX_UNIT_UNKNOWN for a column whose unit is unknown, otherwise
+    _RHO_XX_CHANNEL_MISSING. Never a guessed geometry, never an assumed Ohm-m."""
+    rk, Rk = f"resistivity_ch{long_channel}", f"resistance_ch{long_channel}"
+    a_over_l = cfg.geometry.a_over_l_m()
+    if a_over_l is not None and Rk in src_cmap.logical:
+        R = pd.to_numeric(src_df[src_cmap.logical[Rk]], errors="coerce").to_numpy(float)
+        return R * a_over_l, "geometry", None
+    if rk not in src_cmap.logical:
+        return None, None, _RHO_XX_CHANNEL_MISSING
+    to_ohm_m = rho_factor(src_cmap.unit.get(rk), UNIT_OHM_M)
+    if to_ohm_m is None:
+        return None, None, _RHO_XX_UNIT_UNKNOWN
+    rho = pd.to_numeric(src_df[src_cmap.logical[rk]], errors="coerce").to_numpy(float)
+    return rho * to_ohm_m, "instrument_column", None
+
+
+def rho_xx_provenance(rho_fn, cfg):
+    """(rho_xx_source, rho_xx_geometry echo | None, result flags) for both Hall analyzers."""
+    source = getattr(rho_fn, "source", None)
+    if source == "geometry":
+        return source, cfg.geometry.echo(), ["rho_xx_from_resistance_and_geometry"]
+    return source, None, []
 
 
 # Review round 1, Important #2: the mobility capability's decline reason must name the
@@ -738,10 +771,12 @@ def _mobility_gap_reason(long_source, rho_reason, points=None):
     if not long_source:
         return "no longitudinal channel/file supplied for rho_xx"
     if rho_reason == _RHO_XX_CHANNEL_MISSING:
-        return f"{long_source}: longitudinal resistivity/temperature/field column not found"
+        return (f"{long_source}: longitudinal resistivity/temperature/field column not found "
+                f"(with a resistance column, --area-mm2 and --length-mm give rho_xx = R*A/L)")
     if rho_reason == _RHO_XX_UNIT_UNKNOWN:
         return (f"{long_source}: longitudinal resistivity column's unit is not a recognised "
-                f"resistivity unit (Ohm-m, Ohm-cm, mOhm-cm, uOhm-cm)")
+                f"resistivity unit (Ohm-m, Ohm-cm, mOhm-cm, uOhm-cm); --area-mm2 and "
+                f"--length-mm give rho_xx = R*A/L from its resistance column instead")
     if rho_reason == _RHO_XX_NO_ZERO_FIELD:
         return f"{long_source} carries no |H| < {_ZERO_FIELD_OE:.0f} Oe row for rho_xx"
     # rho_reason is None: the file-level check succeeded -- rho_fn resolves somewhere in
@@ -1095,9 +1130,11 @@ class HallAnalyzer:
                           warnings=lead_warns + ["no field loops found to fit"],
                           data={"probe": "hall", "reason": "no field loops"}, provenance=prov)
         caps = _capabilities(points, thickness_m is not None, long_source, rho_reason)
+        rx_src, rx_geom, rx_flags = rho_xx_provenance(rho_fn, cfg)
         hd = HallData(probe="hall", hall_channel=hc.hall_channel, thickness_m=thickness_m,
                       geometry_sign=hc.geometry_sign, longitudinal_source=long_source,
-                      points=points, capabilities=caps, skipped_rows=n_skip)
+                      points=points, capabilities=caps, skipped_rows=n_skip,
+                      flags=rx_flags, rho_xx_source=rx_src, rho_xx_geometry=rx_geom)
         # Gated branch (below): every FINITE r2 -- nothing can publish without a thickness,
         # and this `fit` is a diagnostic there, not a confidence input. Main branch: the
         # published basis (published_r2s), which is what the `fit` ceiling is a claim about.

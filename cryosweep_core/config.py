@@ -1,15 +1,53 @@
 from __future__ import annotations
 from typing import Literal
-from pydantic import BaseModel, Field, NonNegativeInt
+from pydantic import BaseModel, Field, NonNegativeInt, model_validator
 
 class SampleGeometry(BaseModel):
+    """The sample's transport geometry, shared by every probe that turns a resistance into a
+    resistivity: rho = R * A / L, with A the current-carrying cross-section and L the
+    voltage-contact distance. A is `cross_section_mm2` when given, else width x thickness.
+    All lengths in mm, the area in mm^2 (the same units a QD header's `SampleN Cross Section`
+    / `SampleN Length` use). Hall's R_H thickness is HallCfg.thickness_mm, deliberately
+    separate: it is the extent along B, which need not be this thickness."""
     width_mm: float | None = None
     thickness_mm: float | None = None
     length_mm: float | None = None
+    cross_section_mm2: float | None = None
+
+    @model_validator(mode="after")
+    def _area_not_contradictory(self):
+        a, w, t = self.cross_section_mm2, self.width_mm, self.thickness_mm
+        if a is not None and w is not None and t is not None and a > 0 and w > 0 and t > 0:
+            if abs(a - w * t) > 1e-3 * a:
+                raise ValueError(
+                    f"geometry: cross_section_mm2 = {a} contradicts width_mm x thickness_mm = "
+                    f"{w * t:g}; give one or the other")
+        return self
+
+    def area_mm2(self) -> float | None:
+        if self.cross_section_mm2 is not None:
+            return self.cross_section_mm2 if self.cross_section_mm2 > 0 else None
+        if self.width_mm and self.thickness_mm and self.width_mm > 0 and self.thickness_mm > 0:
+            return self.width_mm * self.thickness_mm
+        return None
 
     def complete(self) -> bool:
-        vals = (self.width_mm, self.thickness_mm, self.length_mm)
-        return all(v is not None and v > 0 for v in vals)
+        a = self.area_mm2()
+        return a is not None and self.length_mm is not None and self.length_mm > 0
+
+    def a_over_l_m(self) -> float | None:
+        """A/L in metres (rho[Ohm*m] = R * A/L), or None when incomplete."""
+        if not self.complete():
+            return None
+        return self.area_mm2() * 1e-6 / (self.length_mm * 1e-3)
+
+    def echo(self) -> dict:
+        """The geometry as used, for the output (what rho was computed with)."""
+        return {"width_mm": self.width_mm, "thickness_mm": self.thickness_mm,
+                "cross_section_mm2": self.cross_section_mm2, "area_mm2": self.area_mm2(),
+                "length_mm": self.length_mm,
+                "area_source": ("cross_section_mm2" if self.cross_section_mm2 is not None
+                                else "width_mm*thickness_mm")}
 
 
 class HallCfg(BaseModel):

@@ -13,7 +13,7 @@ from cryosweep_core.fitting.uncertainty import rrr_sigma
 
 _HONESTY_FLAGS = {"window_sensitive", "ladder_incomplete"}   # closed O7: annotations
                                        # that do not revoke capability
-from cryosweep_core.result import Result, FitResult, Provenance, Diagnostic
+from cryosweep_core.result import Result, FitResult, Provenance, Diagnostic, Gate
 from cryosweep_core.robust import outlier_stats, outlier_mask, is_log_space
 from cryosweep_core.registry import Need
 from cryosweep_core.grouping import group_segments_by_setpoint
@@ -94,6 +94,13 @@ class BridgeResult(BaseModel):
     arrhenius_ladder: list[dict] | None = None
     arrhenius_ea_spread_mev: float | None = None
     arrhenius_alt_models: dict | None = None
+    # --- 0.8.0-dev (append-only): how rho was obtained. rho_flags carries
+    # rho_from_resistance_and_geometry (rho = R*A/L from the user's geometry, echoed in
+    # `geometry`) and rho_column_geometry_mismatch (rho_column_consistency = median of
+    # rho_column / (R*A/L) is off by more than RHO_CONSISTENCY_TOL). ---
+    rho_flags: list[str] = []
+    geometry: dict | None = None
+    rho_column_consistency: float | None = None
 
 class Capability(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -312,30 +319,75 @@ def _routing_reason(ch, source, det):
             f"excluded from resistivity; analyze it in the Hall tab")
 
 
-def _bridge_rho(df, cmap, cfg, ch):
-    """Return (rho_ohm_cm ndarray | None, source). Prefer geometry recompute; else
-    fall back to the instrument's pre-computed resistivity column, converted to Ohm*cm
-    from the unit its header names (Ohm-m, Ohm-cm, ...); an unrecognised unit declines."""
-    res_key = f"resistance_ch{ch}"
+#: |rho_column / (R*A/L) - 1| above this flags rho_column_geometry_mismatch: the user's
+#: geometry, or the header's unit/geometry, is wrong. The instrument computes its column
+#: from the SAME resistance (ratio constant to ~1e-12 on real files), so any honest
+#: disagreement is a geometry/unit disagreement, never noise; 3 % leaves room for a
+#: geometry typed to two significant figures.
+RHO_CONSISTENCY_TOL = 0.03
+
+
+def _column_rho(df, cmap, ch):
+    """(rho_ohm_cm | None, why_not). The instrument resistivity column converted to Ohm*cm
+    from the unit its header names; `why_not` says why it is unusable."""
     rty_key = f"resistivity_ch{ch}"
+    if rty_key not in cmap.logical:
+        return None, "no resistivity column"
+    unit = cmap.unit.get(rty_key)
+    factor = rho_factor(unit, UNIT_OHM_CM)
+    if factor is None:
+        return None, f"resistivity column unit '{unit}' is not recognised"
+    col = pd.to_numeric(df[cmap.logical[rty_key]], errors="coerce").to_numpy(float) * factor
+    if not _physical_mask(col).any():
+        return None, "resistivity column is empty"
+    return col, ""
+
+
+def _bridge_rho_ex(df, cmap, cfg, ch):
+    """Return (rho_ohm_cm | None, source, info) for bridge `ch`.
+
+    Precedence (docs/physics-reference.md, "rho source"):
+      1. complete USER geometry + a resistance column -> rho = R*A/L ("geometry"). The user's
+         geometry wins over the instrument column because that column is R times the
+         HEADER's geometry, which is often unset (1/1) and then scale-arbitrary.
+      2. else the instrument resistivity column, in the unit its header names.
+      3. else None -- the caller gates on `info["needs_geometry"]` when a resistance column
+         carries data, naming the geometry flags. A geometry is never guessed.
+    `info`: flags, the geometry echo, the column/geometry consistency ratio, and why the
+    column was not usable."""
+    res_key = f"resistance_ch{ch}"
     geom = cfg.geometry
-    if geom.complete() and res_key in cmap.logical:
-        R = pd.to_numeric(df[cmap.logical[res_key]], errors="coerce").to_numpy(float)
-        # rho[Ohm*m] = R * A/L ; A = w*t (mm^2 -> m^2), L (mm -> m); then *100 -> Ohm*cm
-        A_m2 = geom.width_mm * geom.thickness_mm * 1e-6
-        L_m = geom.length_mm * 1e-3
-        rho_ohm_cm = R * A_m2 / L_m * 100.0
-        if _physical_mask(rho_ohm_cm).any():
-            return rho_ohm_cm, "geometry"
-    if rty_key in cmap.logical:
-        col = pd.to_numeric(df[cmap.logical[rty_key]], errors="coerce").to_numpy(float)
-        # The column's own unit (Ohm-m, Ohm-cm, ...); unrecognised -> no factor -> decline.
-        factor = rho_factor(cmap.unit.get(rty_key), UNIT_OHM_CM)
-        if factor is not None:
-            rho = col * factor
-            if _physical_mask(rho).any():
-                return rho, "instrument_column"
-    return None, ""
+    info = {"flags": [], "geometry": None, "consistency": None,
+            "needs_geometry": False, "why_not": ""}
+    col, why_not = _column_rho(df, cmap, ch)
+    R = (pd.to_numeric(df[cmap.logical[res_key]], errors="coerce").to_numpy(float)
+         if res_key in cmap.logical else None)
+    a_over_l = geom.a_over_l_m()
+    if a_over_l is not None and R is not None:
+        rho_geo = R * a_over_l * 100.0            # rho[Ohm*m] = R*A/L; x100 -> Ohm*cm
+        m = _physical_mask(rho_geo)
+        if m.any():
+            info["flags"].append("rho_from_resistance_and_geometry")
+            info["geometry"] = geom.echo()
+            if col is not None:
+                both = m & _physical_mask(col)
+                if both.any():
+                    ratio = float(np.median(col[both] / rho_geo[both]))
+                    info["consistency"] = ratio
+                    if abs(ratio - 1.0) > RHO_CONSISTENCY_TOL:
+                        info["flags"].append("rho_column_geometry_mismatch")
+            return rho_geo, "geometry", info
+    if col is not None:
+        return col, "instrument_column", info
+    info["why_not"] = why_not
+    info["needs_geometry"] = R is not None and _physical_mask(R).any()
+    return None, "", info
+
+
+def _bridge_rho(df, cmap, cfg, ch):
+    """(rho_ohm_cm | None, source) -- _bridge_rho_ex without the provenance info."""
+    rho, source, _ = _bridge_rho_ex(df, cmap, cfg, ch)
+    return rho, source
 
 
 def _bridge_rho_std(df, cmap, ch):
@@ -412,15 +464,19 @@ def _widest_zero_field_ramp(T, tsegs):
     return max(zf, key=lambda s: float(np.ptp(T[s.idx])) if s.idx.size else 0.0)
 
 
-def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups) -> BridgeResult | None:
-    rho, source = _bridge_rho(df, cmap, cfg, ch)
+def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None):
+    rho, source, info = _bridge_rho_ex(df, cmap, cfg, ch)
     if rho is None:
+        if info["needs_geometry"] and needs_geometry is not None:
+            needs_geometry.append((ch, info["why_not"]))
         return None
     t_curves = [_build_t_curve(T, rho, s, cfg) for s in tsegs]
     t_curves = [c for c in t_curves if c.n_points >= 2]
     h_curves = [_build_h_curve_grouped(H, rho, segs, key, cfg) for key, segs in fgroups]
     h_curves = [c for c in h_curves if c.n_points >= 3]
-    br = BridgeResult(channel=ch, rho_source=source, rho_t_curves=t_curves, rho_h_curves=h_curves)
+    br = BridgeResult(channel=ch, rho_source=source, rho_t_curves=t_curves, rho_h_curves=h_curves,
+                      rho_flags=info["flags"], geometry=info["geometry"],
+                      rho_column_consistency=info["consistency"])
     ramp = _widest_zero_field_ramp(T, tsegs)
     if ramp is not None:
         idx = ramp.idx
@@ -590,6 +646,39 @@ def _geometry_unset_warnings(bridges, header) -> list[str]:
     return warns
 
 
+_GEOMETRY_FLAGS = "--area-mm2 (or --width-mm and --thickness-mm) and --length-mm"
+_GEOMETRY_EXAMPLE = "--area-mm2 0.25 --length-mm 1.5"
+
+
+def _geometry_gate(needs_geometry) -> Gate:
+    what = "; ".join(f"ch{ch}: {why}" for ch, why in needs_geometry)
+    return Gate(need="sample_geometry",
+                reason=(f"no usable resistivity column ({what}); rho = R*A/L from the "
+                        f"resistance column needs the sample cross-section A and the "
+                        f"voltage-contact distance L"),
+                remedy={"flag": _GEOMETRY_FLAGS, "example": _GEOMETRY_EXAMPLE})
+
+
+def _skipped_bridge_warnings(needs_geometry, bridges) -> list[str]:
+    """A bridge left out for want of geometry, while others were analysed, must be said."""
+    if not bridges:
+        return []
+    return [f"ch{ch}: not analysed — {why}; supply {_GEOMETRY_FLAGS} to compute rho = R*A/L "
+            f"from its resistance column" for ch, why in needs_geometry]
+
+
+def _geometry_consistency_warnings(bridges) -> list[str]:
+    warns = []
+    for b in bridges:
+        if "rho_column_geometry_mismatch" in b.rho_flags:
+            warns.append(
+                f"ch{b.channel}: the instrument resistivity column is "
+                f"{b.rho_column_consistency:.3g}× ρ = R·A/L from the supplied geometry "
+                f"(tolerance ±{RHO_CONSISTENCY_TOL:.0%}). ρ is reported from the supplied "
+                f"geometry; check it, and the header's SampleN Cross Section/Length/Units.")
+    return warns
+
+
 class ResistivityAnalyzer:
     probe = "resistivity"
     needs = (Need("sample_width_mm", scope="sample", required=False),
@@ -618,10 +707,16 @@ class ResistivityAnalyzer:
         fsegs = [s for s in segs if s.swept.name == "field"]
         fgroups = group_segments_by_setpoint(fsegs, "temperature", cfg.quality.setpoint_threshold_k)
         bridges = []
+        needs_geometry: list = []        # (ch, why the column was unusable) with R data present
         for ch in _BRIDGES:
-            br = _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups)
+            br = _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry)
             if br is not None:
                 bridges.append(br)
+        if not bridges and needs_geometry:
+            # A measured resistance without a usable resistivity column is a missing USER
+            # INPUT (the geometry), not a broken file: gate with the remedy, never guess A/L.
+            return Result(status="gated", confidence=0.0, data={"probe": "resistivity"},
+                          gate=[_geometry_gate(needs_geometry)], provenance=prov)
         if not bridges:
             return Result(status="error", errors=["no populated resistivity bridge found"],
                           data={"probe": "resistivity"}, provenance=prov)
@@ -669,5 +764,7 @@ class ResistivityAnalyzer:
                       confidence_parts={"detector": 1.0, "segmentation": 1.0,
                                         "fit": (float(np.mean(clean_r2s)) if clean_r2s else None)},
                       data=rdata.model_dump(mode="json"), provenance=prov,
-                      warnings=_geometry_unset_warnings(bridges, header),
+                      warnings=(_geometry_unset_warnings(bridges, header)
+                                + _geometry_consistency_warnings(bridges)
+                                + _skipped_bridge_warnings(needs_geometry, bridges)),
                       diagnostics=diags)

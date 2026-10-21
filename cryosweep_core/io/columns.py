@@ -151,12 +151,23 @@ def canonicalize_columns(df, header):
             logical["seebeck"], unit["seebeck"] = real, "uV/K"
         if key == "seebeck std.dev.":
             logical["seebeck_std"], unit["seebeck_std"] = real, "uV/K"
-        if key == "resistivity (ohm-m)":
-            logical["rho_tto"], unit["rho_tto"] = real, UNIT_OHM_M
+        # TTO writes `Resistivity (<unit>)` in its configured unit too (KNOWN-ISSUES 43): the
+        # unit is read from the raw label; an unrecognised one leaves rho_tto unmapped (the
+        # analyzer then reports rho as absent rather than in an assumed unit).
+        if re.fullmatch(r"resistivity \([^()]*\)", key):
+            u_tto = resistivity_unit(real)
+            if rho_factor(u_tto) is not None:
+                logical["rho_tto"], unit["rho_tto"] = real, u_tto
         if key == "resist std.dev.":
-            logical["rho_tto_std"], unit["rho_tto_std"] = real, UNIT_OHM_M
+            # unit-less label: it is the std of the column beside it (set after the loop)
+            logical["rho_tto_std"] = real
         if key == "figure of merit zt":
             logical["zt"], unit["zt"] = real, "1"
         if key == "merit std.dev.":
             logical["zt_std"], unit["zt_std"] = real, "1"
+    if "rho_tto_std" in logical:
+        if "rho_tto" in logical:
+            unit["rho_tto_std"] = unit["rho_tto"]
+        else:
+            del logical["rho_tto_std"]       # a std of a column whose unit is unknown
     return df, ColumnMap(logical=logical, unit=unit)

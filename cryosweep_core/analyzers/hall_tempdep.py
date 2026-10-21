@@ -14,7 +14,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.analyzers.hall import (_carrier_n, _mobility,
-                                      _long_rho_xx, field_sweep_points,
+                                      _long_rho_xx, rho_xx_provenance, field_sweep_points,
                                       _mobility_gap_reason, _RHO_XX_NO_ZERO_FIELD,
                                       WithheldDerived, decline_unresolved, is_resolved,
                                       hall_confidence, degenerate_residual_sigma,
@@ -169,6 +169,10 @@ class HallTempDepData(BaseModel):
     # 2026-09-14 (append-only): result-level machine-readable flags, same field and meaning
     # as HallData.flags (e.g. fit_quality_unavailable).
     flags: list[str] = []
+    # 0.8.0-dev (append-only): same fields and meaning as HallData.rho_xx_source /
+    # rho_xx_geometry -- one rho_xx rule across both Hall analyzers.
+    rho_xx_source: str | None = None
+    rho_xx_geometry: dict | None = None
 
 
 #: Result-level flag: every published carrier density came from the 2point fallback.
@@ -803,6 +807,7 @@ class HallTempDepAnalyzer:
                              hc.tdep_min_antisym_points, rho_reason)
         interp = [InterpCurve(field_oe=float(f), temperature=Tg.tolist(), R=Rg.tolist())
                   for f, (Tg, Rg) in sorted(curves.items())]
+        rx_src, rx_geom, rx_flags = rho_xx_provenance(rho_fn, cfg)
         data = HallTempDepData(
             probe="hall_tdep",
             hall_channel=hc.hall_channel,
@@ -817,6 +822,9 @@ class HallTempDepAnalyzer:
             capabilities=caps,
             sample_width_m=width_m,
             skipped_rows=n_skip,
+            flags=rx_flags,
+            rho_xx_source=rx_src,
+            rho_xx_geometry=rx_geom,
         )
 
         # thickness omitted -> R_H is unscaled (all None); a missing thickness is a missing

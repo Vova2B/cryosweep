@@ -82,9 +82,17 @@ def main(argv=None):
                          "explicit flags override it per key")
     ap.add_argument("--molar-mass", type=float, default=None)
     ap.add_argument("--mass-mg", type=float, default=None)
-    ap.add_argument("--width-mm", type=float, default=None)
-    ap.add_argument("--thickness-mm", type=float, default=None)
-    ap.add_argument("--length-mm", type=float, default=None)
+    # Sample geometry (RunConfig.geometry), one model for every probe: rho = R*A/L with
+    # A = --area-mm2 or --width-mm x --thickness-mm, L = --length-mm (voltage-contact
+    # distance). Complete geometry takes precedence over the file's resistivity column.
+    ap.add_argument("--width-mm", type=float, default=None,
+                    help="sample width (mm); A = width x thickness")
+    ap.add_argument("--thickness-mm", type=float, default=None,
+                    help="sample thickness (mm) for rho = R*A/L (Hall's R_H uses --thickness)")
+    ap.add_argument("--length-mm", type=float, default=None,
+                    help="voltage-contact distance L (mm) for rho = R*A/L")
+    ap.add_argument("--area-mm2", type=float, default=None,
+                    help="current-carrying cross-section A (mm^2), instead of width x thickness")
     ap.add_argument("--probe", default=None, help="override detected probe (e.g. hall)")
     ap.add_argument("--hall-channel", type=int, default=None)
     ap.add_argument("--long-channel", type=int, default=None)
@@ -120,7 +128,8 @@ def main(argv=None):
         ap.error("--all and --plot-kind are mutually exclusive")
     geom = {k: v for k, v in (("width_mm", a.width_mm),
                                ("thickness_mm", a.thickness_mm),
-                               ("length_mm", a.length_mm)) if v is not None}
+                               ("length_mm", a.length_mm),
+                               ("cross_section_mm2", a.area_mm2)) if v is not None}
     _UNIT_MM = {"mm": 1.0, "um": 1e-3, "nm": 1e-6}
     hall = {}
     if a.hall_channel is not None: hall["hall_channel"] = a.hall_channel
