@@ -52,6 +52,15 @@
   has at least `stability.short_ramp_min_len` (4) readings covering at least
   `stability.short_ramp_span_frac` (0.25) of its block's swept span — a 0 → 5 T virgin sweep in
   1 T steps. Turnaround overshoots and jitter inside a ramp still drop.
+- **`cryosweep export` on an M(H)-only VSM file no longer crashes.** It used to fail with
+  `AttributeError` on the missing Curie-Weiss fit after writing an empty `points.csv`. The
+  loops are now the points table (`loop_index`, `temperature (K)`, `field (Oe)`,
+  `moment_per_fu (mu_B/f.u.)`); `fit_params.csv` and `derived.csv` are header-only.
+- **The Curie-Weiss window ladder no longer reports a spread of 0.0 for a window that never
+  moved.** A rung selecting the same points as the full fit or a lower rung is dropped. Data
+  lying entirely above 200 K (e.g. 250–320 K) now gives an empty `cw_ladder`, `null`
+  `theta_spread_k`/`mu_eff_spread` and a new `ladder_incomplete` flag on the fit — which is
+  also set whenever fewer than two distinct rungs resolve.
 - **GUI: a wrapped row in the result table is no longer one line short after a repopulate**
   (KNOWN-ISSUES #48). Row heights were recomputed while the header still reported the column's
   previous width, so when only the viewport narrowed (the vertical scrollbar appearing) the
@@ -100,18 +109,6 @@
   full-range fit group. It never cuts into the fitted window, and a value that is not a
   positive finite temperature is ignored with a warning.
 - Every low-T fit, including the per-field ones, now reports its `fit_range`.
-
-### Fixed
-
-- **`cryosweep export` on an M(H)-only VSM file no longer crashes.** It used to fail with
-  `AttributeError` on the missing Curie-Weiss fit after writing an empty `points.csv`. The
-  loops are now the points table (`loop_index`, `temperature (K)`, `field (Oe)`,
-  `moment_per_fu (mu_B/f.u.)`); `fit_params.csv` and `derived.csv` are header-only.
-- **The Curie-Weiss window ladder no longer reports a spread of 0.0 for a window that never
-  moved.** A rung selecting the same points as the full fit or a lower rung is dropped. Data
-  lying entirely above 200 K (e.g. 250–320 K) now gives an empty `cw_ladder`, `null`
-  `theta_spread_k`/`mu_eff_spread` and a new `ladder_incomplete` flag on the fit — which is
-  also set whenever fewer than two distinct rungs resolve.
 
 ## 0.7.0 — 2026-09-25
 
