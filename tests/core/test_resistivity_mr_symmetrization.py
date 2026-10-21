@@ -372,3 +372,75 @@ def test_helper_without_time_column_does_not_invent_drift():
     assert s.applicable is True
     assert "drift_not_estimable" in s.flags
     assert s.drift_per_hour is None
+
+
+# ---- loop instances (stack integration: fix/segment-loop-instances underneath) ------------
+#
+# A file holding the same temperature measured twice (a second series after a pause) put both
+# loops into one setpoint group, and the separation declined them (multiple_loops_in_group).
+# With the time-gap guard and the Hall loop-instance key underneath, the symmetrisation runs
+# on ONE loop instance: the one holding the widest ramp, i.e. the loop the legacy MR is taken
+# from. Back-to-back loops with nothing between them are still one instance and still decline.
+
+def _two_series(tmp_path, gap_s, name="rho_mr_two_series.dat"):
+    """The FM protocol of rho_mr_fm_synth twice at 40 K; the second series starts gap_s after
+    the first ends, its contacts 2 % more resistive (a re-mount). Written to tmp_path only."""
+    rng = np.random.default_rng(31)
+    legs = [(G.VIRGIN, "virgin"), (G.DOWN, "down"), (G.RETURN, "up")]
+    rows, t0 = [], 0.0
+    for scale in (1.0, 1.02):
+        B = np.concatenate([np.asarray(f, float) for f, _ in legs])
+        br = np.concatenate([[b] * len(f) for f, b in legs])
+        t = t0 + np.arange(B.size) * G.DT_S
+        r = np.empty(B.size)
+        for b in ("virgin", "down", "up"):
+            m = br == b
+            r[m] = scale * G._fm(B[m], b, t[m] - t0, rng)
+        rows += list(zip(t, B, r))
+        t0 = t[-1] + G.DT_S + gap_s
+    lines = [G._HEADER.format(title=name)]
+    for ti, Bi, a in rows:
+        Ti = G.T_HELD + 0.01 * rng.standard_normal()
+        lines.append(f",{ti:.1f},0,{Ti:.4f},{Bi * 1e4:.4f},90.0,{a:.8e},{G.R0:.8e},25,"
+                     f"{a:.8e},{G.R0:.8e}\n")
+    p = tmp_path / name
+    p.write_text("".join(lines), encoding="utf-8")
+    return p
+
+
+def _analyze_path(path, **rcfg):
+    cfg = RunConfig.load(resistivity={"exclude_hall_channel": False, **rcfg})
+    return ResistivityAnalyzer().analyze(load_dat(path), cfg)
+
+
+def test_second_series_after_a_gap_is_separated_per_instance(tmp_path):
+    c = _loop(_analyze_path(_two_series(tmp_path, gap_s=12 * 3600.0)), 1)
+    s = c["symmetrization"]
+    assert s["applicable"] is True, s["reason"]
+    assert "multiple_loops_in_group" not in s["flags"]
+    assert "repeat_loop_at_temperature" in s["flags"]
+    assert c["n_loops_at_temperature"] == 2
+    assert c["mr_loop_index"] == 0           # the widest ramp (first down sweep) is series 1
+    b = s["max_abs_field_oe"] / 1e4
+    assert s["mr_percent_at_max_field"] == pytest.approx(100 * G.mr_even_fm(b), abs=0.03)
+    assert c["mr_odd_contaminated"] is True
+    # the drawn loop still holds both series (display grouping, KNOWN-ISSUES 44)
+    assert c["n_points"] > len(s["field"])
+
+
+def test_back_to_back_repeated_loops_still_decline(tmp_path):
+    c = _loop(_analyze_path(_two_series(tmp_path, gap_s=0.0)), 1)
+    s = c["symmetrization"]
+    assert s["applicable"] is False
+    assert "multiple_loops_in_group" in s["flags"]
+    assert c["n_loops_at_temperature"] == 1 and c["mr_loop_index"] == 0
+    assert c["mr_odd_contaminated"] is None
+
+
+def test_mr_csv_names_the_instance(tmp_path):
+    from cryosweep_core.io.export import export_result
+    res = _analyze_path(_two_series(tmp_path, gap_s=12 * 3600.0))
+    out = export_result(res, tmp_path / "out")
+    rows = list(csv.DictReader(open(out["mr_percent"], encoding="utf-8")))
+    r1 = next(r for r in rows if r["channel"] == "1")
+    assert (r1["mr_loop_index"], r1["n_loops_at_temperature"]) == ("0", "2")
