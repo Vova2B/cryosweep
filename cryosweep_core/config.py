@@ -148,6 +148,6 @@ class RunConfig(BaseModel):
         import json, pathlib
         base = {}
         if path:
-            base = json.loads(pathlib.Path(path).read_text())
+            base = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
         base.update(overrides)
         return cls(**base)

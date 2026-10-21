@@ -54,7 +54,7 @@ class PresetStore(BaseModel):
 def load_store(path) -> PresetStore:
     """Best-effort, element-wise tolerant load. Never raises; salvages valid entries."""
     try:
-        raw = json.loads(pathlib.Path(path).read_text())
+        raw = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return PresetStore()
     if not isinstance(raw, dict):
@@ -84,7 +84,7 @@ def save_store(store: PresetStore, path) -> bool:
     p = pathlib.Path(path)
     tmp = p.with_suffix(p.suffix + ".tmp")
     try:
-        tmp.write_text(store.model_dump_json(indent=2))
+        tmp.write_text(store.model_dump_json(indent=2), encoding="utf-8")
         os.replace(tmp, p)
         return True
     except OSError:

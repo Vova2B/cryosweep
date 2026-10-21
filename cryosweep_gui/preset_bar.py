@@ -111,14 +111,14 @@ class PresetBar(QWidget):
         layout = preset.layout if preset is not None else self._tab._layout_state
         if layout is None:
             return
-        p.write_text(layout.model_dump_json(indent=2))
-        p.with_suffix(".style.json").write_text(self._store.global_style.model_dump_json(indent=2))
+        p.write_text(layout.model_dump_json(indent=2), encoding="utf-8")
+        p.with_suffix(".style.json").write_text(self._store.global_style.model_dump_json(indent=2), encoding="utf-8")
 
     def import_from(self, path: str, name: str):
         if self._store is None:
             return
         try:
-            layout = PlotLayout.model_validate_json(pathlib.Path(path).read_text())
+            layout = PlotLayout.model_validate_json(pathlib.Path(path).read_text(encoding="utf-8"))
         except Exception:
             return False
         name = (name or "").strip()
@@ -131,7 +131,7 @@ class PresetBar(QWidget):
         style_path = pathlib.Path(path).with_suffix(".style.json")
         if style_path.exists():
             try:
-                style = GlobalStyle.model_validate_json(style_path.read_text())
+                style = GlobalStyle.model_validate_json(style_path.read_text(encoding="utf-8"))
             except Exception:
                 style = None
             if style is not None:
