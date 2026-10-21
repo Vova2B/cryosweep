@@ -27,6 +27,13 @@ Probes: `vsm`, `heatcapacity`, `resistivity`, `hall`, `hall_tdep`, `acms`, `tto`
 | `cryosweep schema <name>` | JSON Schema; names: `result`, `fit`, `config`, `analyze:vsm`, `analyze:hc`, `analyze:resistivity`, `analyze:hall`, `analyze:hall_tdep`. Bad/missing name → usage on stderr, exit 3 |
 | `cryosweep run pipeline.json` | `{"steps": [{"command": "analyze", "file": "a.dat"}, ...]}` → `{"results": [...], "exit": <worst step>}` — worst by SEVERITY (error > gated > low_confidence > ok), NOT by numeric code. ONLY `detect`/`analyze` are legal step commands (step `options`: `molar_mass`, `mass_mg`, `unit_system`); any other command fails validation and ABORTS the whole pipeline (`results: []`, exit 2). To batch export/plot, loop the shell over `cryosweep export`/`plot` instead |
 
+### VSM M(H)-only export
+
+A VSM file with field loops but no M(T) ramp analyzes `ok` with `data.fit = null`. Its
+`<stem>.points.csv` holds the loops — columns `loop_index`, `temperature (K)` (the loop
+setpoint), `field (Oe)`, `moment_per_fu (mu_B/f.u.)`, rows in measurement order — and
+`fit_params.csv` / `derived.csv` are header-only (no fit ran; do not read them as empty fits).
+
 ### Hall CSV exports carry a leading `#` comment block — read with `comment='#'`
 
 Whenever a Hall (`hall`/`hall_tdep`) export has run-level warnings, `<stem>.points.csv` opens
@@ -173,7 +180,11 @@ Fits are re-run across fit-window rungs; `spread = max−min` across rungs is re
 to the statistical σ and can dwarf it (channel 2 above: `power_law_n_spread` 0.59 vs
 σ_n 0.11). The spread is window sensitivity, not an uncertainty — quote both.
 
-- VSM Curie-Weiss: `cw_ladder` + `theta_spread_k` / `mu_eff_spread`
+- VSM Curie-Weiss: `cw_ladder` + `theta_spread_k` / `mu_eff_spread`. Rungs are fixed
+  T_min = 25/50/100/150/200 K; a rung selecting the same points as the full fit or a lower
+  rung is dropped, so data lying entirely above 200 K (e.g. 250–320 K) yields an empty
+  ladder, `null` spreads and `ladder_incomplete` in `fit.quality_flags` — **not** a stable
+  θ. Scan T_min yourself on such files.
 - Resistivity: `power_law_ladder` + `power_law_n_spread` (bound-pinned rungs stay listed with `at_bound: true` but are excluded from the spread)
 - TTO κ_ph: `kappa_ph_fit.ladder` + `n_spread`, plus `n_loglog`/`n_method_delta` (second method)
 - Hall: per point, `r_h_ladder` (rungs at |B| ≤ f·B_max, f = 1.00/0.75/0.50/0.25, each

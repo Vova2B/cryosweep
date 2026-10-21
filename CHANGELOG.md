@@ -51,6 +51,18 @@
   positive finite temperature is ignored with a warning.
 - Every low-T fit, including the per-field ones, now reports its `fit_range`.
 
+### Fixed
+
+- **`cryosweep export` on an M(H)-only VSM file no longer crashes.** It used to fail with
+  `AttributeError` on the missing Curie-Weiss fit after writing an empty `points.csv`. The
+  loops are now the points table (`loop_index`, `temperature (K)`, `field (Oe)`,
+  `moment_per_fu (mu_B/f.u.)`); `fit_params.csv` and `derived.csv` are header-only.
+- **The Curie-Weiss window ladder no longer reports a spread of 0.0 for a window that never
+  moved.** A rung selecting the same points as the full fit or a lower rung is dropped. Data
+  lying entirely above 200 K (e.g. 250–320 K) now gives an empty `cw_ladder`, `null`
+  `theta_spread_k`/`mu_eff_spread` and a new `ladder_incomplete` flag on the fit — which is
+  also set whenever fewer than two distinct rungs resolve.
+
 ## 0.7.0 — 2026-09-25
 
 Both Hall analyzers now ask whether a fit's own uncertainty makes its derived quantities

@@ -86,11 +86,20 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS):
     primary = CurieWeissModel().fit(T, inv_chi, unit_system=unit_system)
     tmax = float(np.nanmax(T))
     ladder: list[dict] = []
+    # Rung masks are nested (cutoffs ascending), so equal size == identical point set. A rung
+    # selecting the same points as the full fit or as the previous rung is not a new window:
+    # counting it made data lying entirely above every cutoff (e.g. a 250-320 K file) report
+    # five identical rungs and spread 0.0 — "window-stable" for a window that never moved.
+    prev_n = int((np.isfinite(T) & np.isfinite(inv_chi)).sum())
     for cutoff in sorted(rungs):
         if cutoff >= tmax - _CW_RUNG_MARGIN_K:
             continue
         m = np.isfinite(T) & np.isfinite(inv_chi) & (T >= cutoff)
-        if int(m.sum()) < _CW_MIN_RUNG_PTS:
+        n_rung = int(m.sum())
+        if n_rung == prev_n:
+            continue
+        prev_n = n_rung
+        if n_rung < _CW_MIN_RUNG_PTS:
             continue
         try:
             fr = CurieWeissModel().fit(T[m], inv_chi[m], unit_system=unit_system)
@@ -110,6 +119,8 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS):
     else:
         theta_spread = mu_spread = None       # U2: None, never 0.0
     flags = list(primary.quality_flags)
+    if theta_spread is None:
+        flags.append("ladder_incomplete")     # fewer than two DISTINCT rungs -> no spread claim
     if (theta_spread is not None
             and theta_spread > max(3.0 * float(primary.sigma["theta"]), _CW_SPREAD_FLOOR_K)):
         flags.append("window_sensitive")
