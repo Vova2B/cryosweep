@@ -3,7 +3,7 @@ import hashlib, pathlib
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
-from cryosweep_core.io.columns import canonicalize_columns, UNIT_OHM_M, UNIT_OHM_CM, UNIT_MICROOHM_CM
+from cryosweep_core.io.columns import canonicalize_columns, UNIT_OHM_CM, rho_factor
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.detect.hall_channel import detect_hall_channel
 from cryosweep_core.analyzers.resistive_tc import detect_resistive_tc
@@ -314,7 +314,8 @@ def _routing_reason(ch, source, det):
 
 def _bridge_rho(df, cmap, cfg, ch):
     """Return (rho_ohm_cm ndarray | None, source). Prefer geometry recompute; else
-    fall back to the instrument's pre-computed resistivity column (Ohm-m -> Ohm*cm)."""
+    fall back to the instrument's pre-computed resistivity column, converted to Ohm*cm
+    from the unit its header names (Ohm-m, Ohm-cm, ...); an unrecognised unit declines."""
     res_key = f"resistance_ch{ch}"
     rty_key = f"resistivity_ch{ch}"
     geom = cfg.geometry
@@ -328,10 +329,8 @@ def _bridge_rho(df, cmap, cfg, ch):
             return rho_ohm_cm, "geometry"
     if rty_key in cmap.logical:
         col = pd.to_numeric(df[cmap.logical[rty_key]], errors="coerce").to_numpy(float)
-        u = cmap.unit.get(rty_key, UNIT_OHM_M)
-        factor = (100.0 if u == UNIT_OHM_M else
-                  1.0 if u == UNIT_OHM_CM else
-                  1e-6 if u == UNIT_MICROOHM_CM else None)
+        # The column's own unit (Ohm-m, Ohm-cm, ...); unrecognised -> no factor -> decline.
+        factor = rho_factor(cmap.unit.get(rty_key), UNIT_OHM_CM)
         if factor is not None:
             rho = col * factor
             if _physical_mask(rho).any():
@@ -343,20 +342,17 @@ def _bridge_rho_std(df, cmap, ch):
     """(std_ohm_cm ndarray | None, rho_inst_ohm_cm ndarray | None) for channel ch.
 
     The std column rides the instrument's own resistivity scale, so it is paired with the
-    INSTRUMENT resistivity column (same unit factor as the rho path: Ohm-m x100 / Ohm-cm x1).
+    INSTRUMENT resistivity column (same rho_factor() conversion as the rho path,
+    each column by the unit its own header names).
     RRR is scale-invariant, so the relative sigmas from this self-consistent pair apply to
     the shipped RRR whichever rho_source (geometry / instrument_column) produced it."""
     std_key = f"rho_std_bridge{ch}" if f"rho_std_bridge{ch}" in cmap.logical else f"rho_std_ch{ch}"
     rty_key = f"resistivity_ch{ch}"
     if std_key not in cmap.logical or rty_key not in cmap.logical:
         return None, None
-    u_std = cmap.unit.get(std_key, UNIT_OHM_M)
-    f_std = 100.0 if u_std == UNIT_OHM_M else 1.0
-    u_rho = cmap.unit.get(rty_key, UNIT_OHM_M)
-    f_rho = (100.0 if u_rho == UNIT_OHM_M else
-             1.0 if u_rho == UNIT_OHM_CM else
-             1e-6 if u_rho == UNIT_MICROOHM_CM else None)
-    if f_rho is None:
+    f_std = rho_factor(cmap.unit.get(std_key), UNIT_OHM_CM)
+    f_rho = rho_factor(cmap.unit.get(rty_key), UNIT_OHM_CM)
+    if f_std is None or f_rho is None:
         return None, None
     std = pd.to_numeric(df[cmap.logical[std_key]], errors="coerce").to_numpy(float) * f_std
     rho = pd.to_numeric(df[cmap.logical[rty_key]], errors="coerce").to_numpy(float) * f_rho

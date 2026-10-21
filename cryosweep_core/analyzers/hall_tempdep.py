@@ -252,7 +252,8 @@ def _interp_fixed_field_curves(
 def _interp_fixed_field_sigma_curves(df, cmap, cfg, hall_channel: int, temp_interval: float):
     """Instrument sigma_R curves per held field, aligned with _interp_fixed_field_curves.
 
-    sigma_R (Ohm) = std_column (Ohm-m) * (Resistance/Resistivity) — the file's own exact
+    sigma_R (Ohm) = std_column * (Resistance/Resistivity), std brought into the
+    resistivity column's own unit (Ohm-m or Ohm-cm, row_sigma_R) — the file's own exact
     geometry factor. Measured 2026-08-10 on both real files: the per-row ratio is constant
     to ~1e-12 relative spread (1000 exactly); the header geometry fields are NOT a valid
     source (unset dummies predicting a 10x-wrong factor).

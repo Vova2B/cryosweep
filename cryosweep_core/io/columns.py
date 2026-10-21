@@ -5,7 +5,48 @@ from cryosweep_core.model import ColumnMap
 
 UNIT_OHM_M = "Ohm-m"
 UNIT_OHM_CM = "Ohm-cm"
+UNIT_MILLIOHM_CM = "mOhm-cm"
 UNIT_MICROOHM_CM = "uOhm-cm"        # micro-ohm-cm (Origin "dc rho" exports); ->Ohm-cm is x1e-6
+
+# Resistivity unit -> multiply by this to get Ohm*cm. Anything not in this table has NO
+# factor: a consumer declines rather than assuming Ohm-m (KNOWN-ISSUES 43).
+_TO_OHM_CM = {UNIT_OHM_M: 100.0, UNIT_OHM_CM: 1.0,
+              UNIT_MILLIOHM_CM: 1e-3, UNIT_MICROOHM_CM: 1e-6,
+              "mOhm-m": 1e-1, "uOhm-m": 1e-4}
+
+
+def rho_factor(unit, to: str = UNIT_OHM_CM):
+    """Factor converting a resistivity in `unit` to `to` (any unit of the table, usually
+    UNIT_OHM_CM or UNIT_OHM_M), or None when either is not a recognised resistivity unit."""
+    f = _TO_OHM_CM.get(unit)
+    if f is None or to not in _TO_OHM_CM:
+        return None
+    return f / _TO_OHM_CM[to]
+
+
+def resistivity_unit(name) -> str:
+    """The resistivity unit a column NAME declares in its last parenthesised group.
+
+    Read from the RAW name, never from `_norm`'s key: `_norm` drops non-ASCII, so 'µOhm-cm'
+    would become 'ohm-cm' (a silent 1e6 error) and 'Ohm·cm' 'ohmcm'. MultiVu writes the
+    sample's configured unit (`INFO, Ohm-cm, SampleN Units`), so Ohm-cm is as legitimate
+    as Ohm-m. Returns a key of the factor table, or the label as written when it is not a
+    recognised resistivity unit ('' when the name carries no unit) -- rho_factor() of
+    either is None, so the consumer declines instead of guessing.
+    """
+    groups = re.findall(r"\(([^()]*)\)", str(name))
+    if not groups:
+        return ""
+    label = groups[-1].strip()
+    s = label.replace("Ω", "Ohm").replace("Ω", "Ohm")     # Ohm sign, capital omega
+    s = re.sub(r"(?i)ohms?", "Ohm", s)
+    s = re.sub(r"[\s\-·⋅∙*.]", "", s)                 # - · ⋅ ∙ * . and spaces
+    m = re.fullmatch(r"(mikro|micro|u|µ|μ|m)?Ohm(cm|m)", s, re.I)
+    if not m or m.group(1) == "M":                               # 'M' would be mega, not milli
+        return label
+    pre = (m.group(1) or "").lower()
+    pre = "m" if pre == "m" else ("u" if pre else "")
+    return f"{pre}Ohm-{m.group(2).lower()}"
 
 def _norm(s: str) -> str:
     s = unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode()
@@ -30,9 +71,11 @@ def canonicalize_columns(df, header):
             logical["angle"], unit["angle"] = real, _ANGLE[key]
         m = re.match(r"bridge (\d+) resistivity", key)
         if m:
+            # The unit is whatever the header says (Ohm-m OR Ohm-cm, KNOWN-ISSUES 43);
+            # an unrecognised one is recorded as written and has no rho_factor().
             ch = m.group(1)
             logical[f"resistivity_ch{ch}"] = real
-            unit[f"resistivity_ch{ch}"] = UNIT_OHM_M
+            unit[f"resistivity_ch{ch}"] = resistivity_unit(real)
         ma = re.match(r"res\. ch(\d+) \(ohm-cm\)", key)
         if ma:
             ch = ma.group(1)
@@ -43,10 +86,11 @@ def canonicalize_columns(df, header):
         # No channel number in the name -> assign the next free channel (handles 1-2 columns;
         # wide-format multi-field exports are deferred). 'bridge N'/'res. chN' start with other
         # words, so the ^resistivity anchor keeps this from clobbering the QD/ACT paths above.
-        mg = re.match(r"resistivity\b.*\((mikro|micro|u)?ohm-(cm|m)\)", key)
-        if mg:
-            scale, length = mg.group(1), mg.group(2)
-            u = UNIT_OHM_M if length == "m" else (UNIT_MICROOHM_CM if scale else UNIT_OHM_CM)
+        # The unit is parsed from the RAW name (resistivity_unit), so 'µOhm-cm' / 'Ω·cm'
+        # spellings that _norm reduces to ASCII debris are still read correctly.
+        mg = re.match(r"resistivity\b.*\(", key) and "std" not in key
+        u = resistivity_unit(real) if mg else None
+        if mg and rho_factor(u) is not None:
             ch = 1
             while f"resistivity_ch{ch}" in logical:
                 ch += 1
@@ -66,12 +110,13 @@ def canonicalize_columns(df, header):
             logical[f"excitation_ch{ch}"] = real
             unit[f"excitation_ch{ch}"] = "uA"
         # Instrument per-row std-dev columns (2026-08-10 spec §4): unit recorded so the
-        # analyzer applies the SAME x100 (Ohm-m) / x1 (Ohm-cm) conversion as rho itself.
-        ms = re.match(r"bridge (\d+) std\. dev\. \(ohm-m\)", key)
+        # analyzer applies the SAME rho_factor() conversion as rho itself. MultiVu writes
+        # them in the sample's unit, Ohm-cm as readily as Ohm-m (KNOWN-ISSUES 43).
+        ms = re.match(r"bridge (\d+) std\.? ?dev\.?\s*\(", key)
         if ms:
             ch = ms.group(1)
             logical[f"rho_std_bridge{ch}"] = real
-            unit[f"rho_std_bridge{ch}"] = UNIT_OHM_M
+            unit[f"rho_std_bridge{ch}"] = resistivity_unit(real)
         msa = re.match(r"res\. std\.dev\. ch(\d+)", key)
         if msa:
             ch = msa.group(1)

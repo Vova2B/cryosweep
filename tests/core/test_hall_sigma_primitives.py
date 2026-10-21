@@ -1,9 +1,10 @@
 """The instrument-sigma primitives shared by both Hall analyzers.
 
-sigma_R (Ohm) = std_column (Ohm-m) * (Resistance/Resistivity), the file's own exact
-geometry factor. The ratio's constancy is a RUNTIME GATE, not an assumption: measured at
-1e-12 relative spread on the real files, and the header geometry fields are not a valid
-substitute (unset dummies predict a 10x-wrong factor). A shaky ratio must DECLINE.
+sigma_R (Ohm) = std_column * (Resistance/Resistivity), the file's own exact geometry
+factor, with the std column first brought into the resistivity column's unit. The ratio's
+constancy is a RUNTIME GATE, not an assumption: measured at 1e-12 relative spread on the
+real files, and the header geometry fields are not a valid substitute (unset dummies
+predict a 10x-wrong factor). A shaky ratio must DECLINE.
 """
 import numpy as np
 import pandas as pd
@@ -12,15 +13,27 @@ from cryosweep_core.analyzers.hall_sigma import (row_sigma_R, slope_sigma_ols,
                                                  RATIO_CONSTANCY_TOL)
 
 class _CMap:
-    def __init__(self, logical): self.logical = logical
+    # A real ColumnMap always carries the unit of every column it maps (io/columns.py).
+    def __init__(self, logical, unit): self.logical, self.unit = logical, unit
 
-def _frame(ratio_jitter=0.0, n=50):
+def _frame(ratio_jitter=0.0, n=50, rho_unit="Ohm-m", std_unit="Ohm-m"):
     rng = np.random.default_rng(0)
     rho = np.full(n, 1e-6)
     ratio = 1000.0 * (1.0 + ratio_jitter * rng.standard_normal(n))
     return (pd.DataFrame({"R": rho * ratio, "RHO": rho, "SD": np.full(n, 2e-9)}),
             _CMap({"resistance_ch1": "R", "resistivity_ch1": "RHO",
-                   "rho_std_bridge1": "SD"}))
+                   "rho_std_bridge1": "SD"},
+                  {"resistance_ch1": "Ohm", "resistivity_ch1": rho_unit,
+                   "rho_std_bridge1": std_unit}))
+
+def test_row_sigma_brings_the_std_into_the_resistivity_columns_unit():
+    """KNOWN-ISSUES 43: a std in Ohm-m beside a resistivity in Ohm-cm is 100x the cell."""
+    df, cmap = _frame(rho_unit="Ohm-cm", std_unit="Ohm-m")
+    assert np.allclose(row_sigma_R(df, cmap, 1), 2e-9 * 100.0 * 1000.0)
+
+def test_row_sigma_declines_on_an_unrecognised_unit():
+    df, cmap = _frame(std_unit="furlong-ohm")
+    assert row_sigma_R(df, cmap, 1) is None
 
 def test_row_sigma_is_std_times_the_files_own_ratio():
     df, cmap = _frame()

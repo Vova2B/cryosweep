@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
-from cryosweep_core.io.columns import canonicalize_columns
+from cryosweep_core.io.columns import canonicalize_columns, rho_factor, UNIT_OHM_M
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.fitting.transport import LinearFitModel
 from cryosweep_core.result import Result, Provenance, Gate
@@ -617,6 +617,9 @@ def _r_h_ladder(Hp, R_asym, S_asym, thickness_m, geometry_sign):
 # field" means the data exists but never sat near H=0.
 _RHO_XX_CHANNEL_MISSING = "rho_xx_channel_missing"
 _RHO_XX_NO_ZERO_FIELD = "rho_xx_no_zero_field"
+# KNOWN-ISSUES 43: the column exists but its header unit is not a recognised resistivity
+# unit -- decline rather than assume Ohm-m (an Ohm-cm column read as Ohm-m is 100x off).
+_RHO_XX_UNIT_UNKNOWN = "rho_xx_unit_unrecognized"
 
 def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
     """Return (T -> (rho_xx, field_oe) | (None, None) callable, decline reason), or
@@ -661,8 +664,11 @@ def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
 
     `reason` is None on success (a callable was returned), else one of
     _RHO_XX_CHANNEL_MISSING (the resistivity/temperature/field column isn't present at
-    all -- e.g. --long-channel points at a bridge with no data) or _RHO_XX_NO_ZERO_FIELD
-    (the columns exist but not one row anywhere satisfies the mask). Important #3: keep
+    all -- e.g. --long-channel points at a bridge with no data), _RHO_XX_UNIT_UNKNOWN (the
+    column's header unit is not a recognised resistivity unit; the returned rho_xx is
+    always Ohm*m, converted from Ohm-m / Ohm-cm / ... by io.columns.rho_factor), or
+    _RHO_XX_NO_ZERO_FIELD (the columns exist but not one row anywhere satisfies the mask).
+    Important #3: keep
     these apart, so a wrong --long-channel doesn't get diagnosed as a physics finding. A
     per-setpoint decline (file-wide success, but THIS temperature isn't covered) is
     signalled by the callable's own (None, None) return, not by this reason.
@@ -674,9 +680,13 @@ def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
     if (rk not in src_cmap.logical or "temperature" not in src_cmap.logical
             or "field" not in src_cmap.logical):
         return None, _RHO_XX_CHANNEL_MISSING
+    # rho_xx is carried in Ohm*m; the column is in whatever unit its header names.
+    to_ohm_m = rho_factor(src_cmap.unit.get(rk), UNIT_OHM_M)
+    if to_ohm_m is None:
+        return None, _RHO_XX_UNIT_UNKNOWN
     T = pd.to_numeric(src_df[src_cmap.logical["temperature"]], errors="coerce").to_numpy(float)
     H = pd.to_numeric(src_df[src_cmap.logical["field"]], errors="coerce").to_numpy(float)
-    rho = pd.to_numeric(src_df[src_cmap.logical[rk]], errors="coerce").to_numpy(float)
+    rho = pd.to_numeric(src_df[src_cmap.logical[rk]], errors="coerce").to_numpy(float) * to_ohm_m
     m = (np.isfinite(T) & np.isfinite(rho) & (rho > 0)
          & np.isfinite(H) & (np.abs(H) < _ZERO_FIELD_OE))
     if m.sum() < 1:
@@ -729,6 +739,9 @@ def _mobility_gap_reason(long_source, rho_reason, points=None):
         return "no longitudinal channel/file supplied for rho_xx"
     if rho_reason == _RHO_XX_CHANNEL_MISSING:
         return f"{long_source}: longitudinal resistivity/temperature/field column not found"
+    if rho_reason == _RHO_XX_UNIT_UNKNOWN:
+        return (f"{long_source}: longitudinal resistivity column's unit is not a recognised "
+                f"resistivity unit (Ohm-m, Ohm-cm, mOhm-cm, uOhm-cm)")
     if rho_reason == _RHO_XX_NO_ZERO_FIELD:
         return f"{long_source} carries no |H| < {_ZERO_FIELD_OE:.0f} Oe row for rho_xx"
     # rho_reason is None: the file-level check succeeded -- rho_fn resolves somewhere in
