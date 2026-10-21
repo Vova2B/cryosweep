@@ -7,6 +7,10 @@ from cryosweep_core.io.columns import canonicalize_columns, UNIT_OHM_CM, rho_fac
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.detect.hall_channel import detect_hall_channel
 from cryosweep_core.analyzers.resistive_tc import detect_resistive_tc
+from cryosweep_core.analyzers.field_symmetrization import (FieldSymmetrization,
+                                                           symmetrize_field_loop,
+                                                           DEFAULT_B_SAT_OE,
+                                                           DEFAULT_ZERO_TOL_OE)
 from cryosweep_core.fitting.transport import (LinearFitModel, PowerLawRhoModel,
                                          RhoT2FermiLiquidModel, fit_rho_powerlaw_ladder)
 from cryosweep_core.fitting.uncertainty import rrr_sigma
@@ -59,6 +63,12 @@ class RhoHCurve(BaseModel):
     rho: list[float] = []               # Ohm*cm
     # constituent-ramp sweep directions before DQ-B display grouping (PQ-4 arrow craft)
     directions: list[int] = []
+    # --- 0.8.0-dev branch-paired odd/even separation (appended last; additive-only). The
+    # legacy one-branch MR above is unchanged; mr_odd_contaminated says whether it carries a
+    # resolved odd-in-(B, M) part (Hall pickup) - None when the loop cannot be separated
+    # (unknown, not clean). The pickup-free MR is symmetrization.mr_percent_at_max_field. ---
+    mr_odd_contaminated: bool | None = None
+    symmetrization: FieldSymmetrization | None = None
 
 class BridgeResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -440,21 +450,37 @@ def _build_t_curve(T, rho, seg, cfg=None) -> RhoTCurve:
                      temperature=T[keep].tolist(), rho=rho[keep].tolist(), **(tc or {}))
 
 
-def _build_h_curve_grouped(H, rho, group_segs, key, cfg=None) -> RhoHCurve:
+def _symmetrize_group(H, rho, keep, cfg=None, t=None) -> FieldSymmetrization:
+    """Branch-paired odd/even separation over ALL the group's cleaned readings in acquisition
+    order (the pairing needs the virgin/down/return branches together, not the widest ramp)."""
+    rcfg = getattr(cfg, "resistivity", None)
+    b_sat = getattr(rcfg, "mr_drift_bmin_oe", DEFAULT_B_SAT_OE)
+    ztol = getattr(rcfg, "mr_zero_field_tol_oe", DEFAULT_ZERO_TOL_OE)
+    order = np.sort(keep)
+    return symmetrize_field_loop(H[order], rho[order], None if t is None else t[order],
+                                 b_sat_oe=b_sat, zero_tol_oe=ztol)
+
+
+def _build_h_curve_grouped(H, rho, group_segs, key, cfg=None, t=None) -> RhoHCurve:
     """One combined display loop per setpoint. Points = cleaned concatenation of the group's
     field segments (direction=0). MR%/rho0/etc. are computed on the WIDEST constituent ramp
     (largest field span = the full bidirectional sweep) so the numbers are byte-identical to
-    the pre-grouping per-ramp value (owner decision: grouping is display-only, MR stays per-ramp)."""
+    the pre-grouping per-ramp value (owner decision: grouping is display-only, MR stays per-ramp).
+    The branch-paired even part (pickup-free MR, measured rho(0)) is added alongside in
+    `symmetrization`; it never overwrites the legacy fields."""
     idx = np.concatenate([s.idx for s in group_segs])
     m = _clean_mask(rho[idx], cfg) & np.isfinite(H[idx])
     keep = idx[m]
     rep = max(group_segs, key=lambda s: float(np.ptp(H[s.idx])) if s.idx.size else 0.0)
     rho0, mr, hmax, low = _mr_percent(H[rep.idx], rho[rep.idx], cfg)
+    sym = _symmetrize_group(H, rho, keep, cfg, t)
+    contaminated = (sym.odd_significant if sym.applicable and mr is not None else None)
     return RhoHCurve(held_temp_k=float(key), direction=0,
                      n_points=int(keep.size), rho_zero_field=rho0,
                      mr_percent_at_max_field=mr, max_abs_field_oe=hmax, low_confidence=low,
                      field=H[keep].tolist(), rho=rho[keep].tolist(),
-                     directions=sorted({int(s.direction) for s in group_segs}))
+                     directions=sorted({int(s.direction) for s in group_segs}),
+                     mr_odd_contaminated=contaminated, symmetrization=sym)
 
 
 def _widest_zero_field_ramp(T, tsegs):
@@ -464,7 +490,17 @@ def _widest_zero_field_ramp(T, tsegs):
     return max(zf, key=lambda s: float(np.ptp(T[s.idx])) if s.idx.size else 0.0)
 
 
-def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None):
+def _time_seconds(df):
+    """Acquisition time (s) from the QD `Time Stamp (sec)` column, or None. Read here rather
+    than through canonicalize_columns: only the MR drift fit needs it."""
+    for c in df.columns:
+        if str(c).strip().lower() in ("time stamp (sec)", "time stamp (s)", "time (sec)"):
+            t = pd.to_numeric(df[c], errors="coerce").to_numpy(float)
+            return t if np.isfinite(t).any() else None
+    return None
+
+
+def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None, t=None):
     rho, source, info = _bridge_rho_ex(df, cmap, cfg, ch)
     if rho is None:
         if info["needs_geometry"] and needs_geometry is not None:
@@ -472,7 +508,7 @@ def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None)
         return None
     t_curves = [_build_t_curve(T, rho, s, cfg) for s in tsegs]
     t_curves = [c for c in t_curves if c.n_points >= 2]
-    h_curves = [_build_h_curve_grouped(H, rho, segs, key, cfg) for key, segs in fgroups]
+    h_curves = [_build_h_curve_grouped(H, rho, segs, key, cfg, t) for key, segs in fgroups]
     h_curves = [c for c in h_curves if c.n_points >= 3]
     br = BridgeResult(channel=ch, rho_source=source, rho_t_curves=t_curves, rho_h_curves=h_curves,
                       rho_flags=info["flags"], geometry=info["geometry"],
@@ -608,8 +644,37 @@ def _capabilities(bridges, tsegs, fsegs) -> list[Capability]:
         Capability(name="superconducting_transition", applicable=has_tc,
                    reason=("resistive drop detected" if has_tc
                            else "no resistive drop")),
+        _symmetrization_cap(bridges),
     ]
     return caps
+
+
+def _symmetrization_cap(bridges) -> Capability:
+    """Branch-paired odd/even separation of the field loops (pickup-free MR)."""
+    syms = [c.symmetrization for b in bridges for c in b.rho_h_curves
+            if c.symmetrization is not None]
+    if not syms:
+        return Capability(name="mr_field_symmetrization", applicable=False,
+                          reason="no field loop")
+    done = [s for s in syms if s.applicable]
+    declined = sorted({s.reason for s in syms if not s.applicable})
+    if not done:
+        return Capability(name="mr_field_symmetrization", applicable=False,
+                          reason="odd part (Hall pickup) not removed: " + "; ".join(declined))
+    n_odd = sum(1 for s in done if s.odd_significant)
+    n_interp = sum(1 for s in done if s.rho_zero_field_source == "interpolated")
+    n_nodrift = sum(1 for s in done if "drift_not_estimable" in s.flags)
+    parts = [f"branch-paired even part on {len(done)} of {len(syms)} loops "
+             f"(symmetrization.mr_percent_at_max_field)",
+             f"odd part resolved on {n_odd} - their legacy one-branch MR is flagged "
+             f"mr_odd_contaminated"]
+    if n_interp:
+        parts.append(f"rho(0) interpolated on {n_interp} (no 0 T reading on both branches)")
+    if n_nodrift:
+        parts.append(f"drift not estimable on {n_nodrift}")
+    if declined:
+        parts.append("not separated: " + "; ".join(declined))
+    return Capability(name="mr_field_symmetrization", applicable=True, reason="; ".join(parts))
 
 
 def _header_geometry_unset(header, ch: int) -> bool:
@@ -708,8 +773,9 @@ class ResistivityAnalyzer:
         fgroups = group_segments_by_setpoint(fsegs, "temperature", cfg.quality.setpoint_threshold_k)
         bridges = []
         needs_geometry: list = []        # (ch, why the column was unusable) with R data present
+        t_s = _time_seconds(df)
         for ch in _BRIDGES:
-            br = _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry)
+            br = _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry, t_s)
             if br is not None:
                 bridges.append(br)
         if not bridges and needs_geometry:

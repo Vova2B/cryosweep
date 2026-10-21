@@ -378,7 +378,15 @@ def flatten_rows(data: dict) -> list[tuple[str, str]]:
                 if mr is None or t is None:
                     continue
                 flag = " (low confidence)" if c.get("low_confidence") else ""
+                if c.get("mr_odd_contaminated"):
+                    flag += " (one branch, includes odd Hall pickup)"
                 rows.append((f"ch{b.get('channel')}.mr%@{t:.1f}K", f"{mr:.2f}%{flag}"))
+                s = c.get("symmetrization") or {}
+                mre = s.get("mr_percent_at_max_field")
+                if mre is not None:
+                    src = s.get("rho_zero_field_source")
+                    rows.append((f"ch{b.get('channel')}.mr% even@{t:.1f}K",
+                                 f"{mre:.2f}% (branch-paired, ρ(0) {src})"))
     if data.get("probe") == "heatcapacity":
         sug = data.get("entropy_rln_suggestion")
         if sug:

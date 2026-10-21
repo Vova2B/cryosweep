@@ -324,17 +324,52 @@ def _export_resistivity(result, stem) -> dict:
     mrp = stem.with_suffix(".mr_percent.csv")
     with mrp.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
+        # 0.8.0-dev: branch-paired even-part columns APPENDED (name-keyed readers unaffected).
+        # The legacy one-branch MR never travels without mr_odd_contaminated next to it.
         w.writerow(["channel", "held_temp_k", "max_abs_field_oe", "direction",
-                    "mr_percent_at_max_field", "low_confidence"])
+                    "mr_percent_at_max_field", "low_confidence",
+                    "mr_odd_contaminated", "mr_even_percent_at_max_field",
+                    "mr_even_max_abs_field_oe", "rho0_even", "rho0_source", "odd_fraction",
+                    "noise_fraction", "drift_per_hour", "drift_sigma_per_hour",
+                    "symmetrization_flags"])
         for b in d.get("bridges", []):
             for c in b.get("rho_h_curves", []):
                 if c.get("mr_percent_at_max_field") is None:
                     continue
+                s = c.get("symmetrization") or {}
                 w.writerow([b["channel"], c.get("held_temp_k"), c.get("max_abs_field_oe"),
                             c.get("direction"), c.get("mr_percent_at_max_field"),
-                            c.get("low_confidence")])
+                            c.get("low_confidence"),
+                            ("" if c.get("mr_odd_contaminated") is None
+                             else c.get("mr_odd_contaminated")),
+                            _blank(s.get("mr_percent_at_max_field")),
+                            _blank(s.get("max_abs_field_oe")), _blank(s.get("rho_zero_field")),
+                            s.get("rho_zero_field_source", ""), _blank(s.get("odd_fraction")),
+                            _blank(s.get("noise_fraction")), _blank(s.get("drift_per_hour")),
+                            _blank(s.get("drift_sigma_per_hour")),
+                            ";".join(s.get("flags") or [])])
     out["mr_percent"] = str(mrp)
+    # 6) branch-paired even/odd curves: one row per main-branch field with a mirror reading
+    mep = stem.with_suffix(".mr_even.csv")
+    with mep.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["channel", "held_temp_k", "field_oe", "rho_even", "rho_odd",
+                    "mr_even_percent", "rho0_even", "rho0_source"])
+        for b in d.get("bridges", []):
+            for c in b.get("rho_h_curves", []):
+                s = c.get("symmetrization") or {}
+                if not s.get("applicable"):
+                    continue
+                for x, e, o, m in zip(s.get("field", []), s.get("rho_even", []),
+                                      s.get("rho_odd", []), s.get("mr_percent", [])):
+                    w.writerow([b["channel"], c.get("held_temp_k"), x, e, o, m,
+                                s.get("rho_zero_field"), s.get("rho_zero_field_source")])
+    out["mr_even"] = str(mep)
     return out
+
+
+def _blank(v):
+    return "" if v is None else v
 
 
 def _export_heatcapacity(result, stem) -> dict:

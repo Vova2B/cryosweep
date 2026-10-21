@@ -92,6 +92,14 @@ class HallCfg(BaseModel):
 class ResistivityCfg(BaseModel):
     exclude_hall_channel: bool = True         # route clear odd-in-B winner out of resistivity
     hall_channel_override: int | None = None  # force-exclude this channel (user override)
+    # Branch-paired odd/even MR (field_symmetrization): the linear time drift is fitted on
+    # repeated readings at |B| >= this (M saturated, no hysteresis); a "measured" rho(0) needs
+    # a reading at |B| <= mr_zero_field_tol_oe on both the main and the return branch. 500 Oe:
+    # swept-field loops land at random offsets (a few hundred Oe
+    # on coarse loops); keep it below the coercive field so the two readings stay in opposite
+    # remanent states. The |B| actually used is reported (rho_zero_field_max_abs_oe).
+    mr_drift_bmin_oe: float = 10000.0
+    mr_zero_field_tol_oe: float = 500.0
 
 
 class StabilityCfg(BaseModel):
