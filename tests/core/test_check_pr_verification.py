@@ -171,6 +171,23 @@ def test_it_reads_what_suite_report_actually_emits(tmp_path):
     assert check.commit_state(b["commit"])[1] in ("clean", "dirty")
 
 
+def test_git_off_path_is_still_found_through_GIT(tmp_path, monkeypatch):
+    """Git for Windows can be installed without putting git on PATH; the commit line then
+    read "(not a git checkout)" in a perfectly good clone and the gate rejected the block."""
+    report = _load("suite_report")
+    fake = tmp_path / ("git.exe" if sys.platform == "win32" else "git")
+    fake.write_text("")
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+    monkeypatch.setenv("GIT", str(fake))
+    assert report._git_exe() == str(fake)
+
+
+def test_a_missing_git_is_named_as_such_not_as_a_missing_checkout(monkeypatch):
+    report = _load("suite_report")
+    monkeypatch.setattr(report, "_git_exe", lambda: None)
+    assert "git not found" in report._git_line()
+
+
 def test_every_copy_of_the_command_uses_the_ceiling_ci_enforces():
     """CONTRIBUTING told contributors `--max-skipped 215` while CI enforced 231 and a public
     checkout really skips 225: the documented command failed for anyone who ran it."""
