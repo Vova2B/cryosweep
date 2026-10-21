@@ -181,6 +181,11 @@ deliberate, not a parse error; the flags column carries the machine-readable rea
   (`symmetrization.applicable: false`, reason + flags `unipolar` / `no_return_branch` /
   `multiple_loops_in_group`; always with `odd_not_removed`) — the legacy value is then of
   unknown contamination, not clean.
+  - Repeated measurements: when `n_loops_at_temperature` > 1 the drawn loop holds every
+    instance at that setpoint, but the MR values and `symmetrization` describe ONE loop
+    instance, `mr_loop_index` (0, 1, … in time order; flag `repeat_loop_at_temperature`).
+    The other instances' MR is not reported (KNOWN-ISSUES 44) — do not read the row as an
+    average over them.
   - These flags qualify the even value:
     - `rho0_interpolated`: no reading within `symmetrization.zero_field_tol_oe` of 0 T on both branches. By default the tolerance is half the field step near 0 T, capped at 500 Oe; `zero_field_tol_source` is `auto` or `config`.
     - `drift_not_estimable`.

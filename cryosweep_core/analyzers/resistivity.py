@@ -21,6 +21,8 @@ from cryosweep_core.result import Result, FitResult, Provenance, Diagnostic, Gat
 from cryosweep_core.robust import outlier_stats, outlier_mask, is_log_space
 from cryosweep_core.registry import Need
 from cryosweep_core.grouping import group_segments_by_setpoint
+from cryosweep_core.detect.gaps import chunk_ids
+from cryosweep_core.analyzers.hall import _loop_instances, REPEAT_LOOP
 from cryosweep_core.fitting.transport import (NO_FIT_LINE_FLAGS,
                                               _RHO_LADDER_RUNGS,
                                               fit_arrhenius_ladder,
@@ -69,6 +71,13 @@ class RhoHCurve(BaseModel):
     # (unknown, not clean). The pickup-free MR is symmetrization.mr_percent_at_max_field. ---
     mr_odd_contaminated: bool | None = None
     symmetrization: FieldSymmetrization | None = None
+    # --- 0.8.0-dev loop instances (appended last; additive-only). The drawn loop above still
+    # groups every field segment at the setpoint (KNOWN-ISSUES 44). The MR fields and
+    # `symmetrization` describe ONE loop instance (hall._loop_instances: temperature cluster x
+    # contiguous run, split at time gaps), the one holding the widest ramp: mr_loop_index is
+    # its position in time order, n_loops_at_temperature how many instances the setpoint has.
+    mr_loop_index: int = 0
+    n_loops_at_temperature: int = 1
 
 class BridgeResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -470,26 +479,59 @@ def _symmetrize_group(H, rho, keep, cfg=None, t=None) -> FieldSymmetrization:
                                  b_sat_oe=b_sat, zero_tol_oe=ztol)
 
 
-def _build_h_curve_grouped(H, rho, group_segs, key, cfg=None, t=None) -> RhoHCurve:
+def _build_h_curve_grouped(H, rho, group_segs, key, cfg=None, t=None,
+                           instances=None) -> RhoHCurve:
     """One combined display loop per setpoint. Points = cleaned concatenation of the group's
     field segments (direction=0). MR%/rho0/etc. are computed on the WIDEST constituent ramp
     (largest field span = the full bidirectional sweep) so the numbers are byte-identical to
     the pre-grouping per-ramp value (owner decision: grouping is display-only, MR stays per-ramp).
     The branch-paired even part (pickup-free MR, measured rho(0)) is added alongside in
-    `symmetrization`; it never overwrites the legacy fields."""
+    `symmetrization`; it never overwrites the legacy fields.
+
+    `instances` (the group's loop instances in time order, _field_loop_instances): when the
+    setpoint was measured in more than one, the separation runs on the instance holding the
+    widest ramp only -- the loop the legacy MR comes from -- instead of declining the whole
+    group as repeated loops. Pairing branches of two series (another day, another mount) would
+    mix them; one instance is one measurement."""
     idx = np.concatenate([s.idx for s in group_segs])
     m = _clean_mask(rho[idx], cfg) & np.isfinite(H[idx])
     keep = idx[m]
     rep = max(group_segs, key=lambda s: float(np.ptp(H[s.idx])) if s.idx.size else 0.0)
     rho0, mr, hmax, low = _mr_percent(H[rep.idx], rho[rep.idx], cfg)
-    sym = _symmetrize_group(H, rho, keep, cfg, t)
+    loop_index, n_loops, sym_keep = 0, 1, keep
+    if instances and len(instances) > 1:
+        n_loops = len(instances)
+        loop_index = next(i for i, segs in enumerate(instances) if any(s is rep for s in segs))
+        sidx = np.concatenate([s.idx for s in instances[loop_index]])
+        sym_keep = sidx[_clean_mask(rho[sidx], cfg) & np.isfinite(H[sidx])]
+    sym = _symmetrize_group(H, rho, sym_keep, cfg, t)
+    if n_loops > 1:
+        sym.flags = [*sym.flags, REPEAT_LOOP]
     contaminated = (sym.odd_significant if sym.applicable and mr is not None else None)
     return RhoHCurve(held_temp_k=float(key), direction=0,
                      n_points=int(keep.size), rho_zero_field=rho0,
                      mr_percent_at_max_field=mr, max_abs_field_oe=hmax, low_confidence=low,
                      field=H[keep].tolist(), rho=rho[keep].tolist(),
                      directions=sorted({int(s.direction) for s in group_segs}),
-                     mr_odd_contaminated=contaminated, symmetrization=sym)
+                     mr_odd_contaminated=contaminated, symmetrization=sym,
+                     mr_loop_index=loop_index, n_loops_at_temperature=n_loops)
+
+
+def _field_loop_instances(df, cmap, cfg, T, H, fgroups) -> dict:
+    """{group key: [[segments of one loop instance], ...] in time order} -- the field-sweep Hall
+    analyzer's loop-instance rule (hall._loop_instances; temperature excursion tolerance
+    hall.temp_interval, time gaps from stability.max_gap_s), applied to the resistivity
+    setpoint groups so one rule decides what a "repeated loop" is for both probes."""
+    withT = sorted(((s, key) for key, segs in fgroups for s in segs if s.idx.size),
+                   key=lambda sk: int(sk[0].idx.min()))
+    if not withT:
+        return {}
+    labels = [float(k) for _s, k in withT]
+    out: dict = {}
+    for lab, segs, _joined in _loop_instances(withT, labels, T, H, chunk_ids(df, cmap, cfg),
+                                              cfg.hall.temp_interval):
+        out.setdefault(lab, []).append(segs)
+    return out
 
 
 def _widest_zero_field_ramp(T, tsegs):
@@ -509,7 +551,8 @@ def _time_seconds(df):
     return None
 
 
-def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None, t=None):
+def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None, t=None,
+                   instances=None):
     rho, source, info = _bridge_rho_ex(df, cmap, cfg, ch)
     if rho is None:
         if info["needs_geometry"] and needs_geometry is not None:
@@ -517,7 +560,8 @@ def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None,
         return None
     t_curves = [_build_t_curve(T, rho, s, cfg) for s in tsegs]
     t_curves = [c for c in t_curves if c.n_points >= 2]
-    h_curves = [_build_h_curve_grouped(H, rho, segs, key, cfg, t) for key, segs in fgroups]
+    h_curves = [_build_h_curve_grouped(H, rho, segs, key, cfg, t, (instances or {}).get(float(key)))
+                for key, segs in fgroups]
     h_curves = [c for c in h_curves if c.n_points >= 3]
     br = BridgeResult(channel=ch, rho_source=source, rho_t_curves=t_curves, rho_h_curves=h_curves,
                       rho_flags=info["flags"], geometry=info["geometry"],
@@ -786,8 +830,10 @@ class ResistivityAnalyzer:
         bridges = []
         needs_geometry: list = []        # (ch, why the column was unusable) with R data present
         t_s = _time_seconds(df)
+        instances = _field_loop_instances(df, cmap, cfg, T, H, fgroups)
         for ch in _BRIDGES:
-            br = _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry, t_s)
+            br = _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry, t_s,
+                                instances)
             if br is not None:
                 bridges.append(br)
         if not bridges and needs_geometry:

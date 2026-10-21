@@ -145,9 +145,14 @@
   removal from repeated saturated readings, ρ(0) from the measured zero-field readings of
   opposite remanent state, MR(B) = E/ρ(0) − 1 and its value at the largest field reached on
   both signs, plus the odd part (`odd_max_abs`, `odd_fraction`, `noise_fraction`) as a
-  diagnostic. Unipolar sweeps, loops without a return sweep and groups holding repeated loops
-  are declined with a reason; a missing 0 T reading falls back to a per-branch interpolation
-  and is flagged.
+  diagnostic. Unipolar sweeps, loops without a return sweep and repeated loops back to back
+  in one loop instance are declined with a reason; a missing 0 T reading falls back to a
+  per-branch interpolation and is flagged. Where a setpoint was measured in several loop
+  instances (the Hall rule: a time gap, a loop at another temperature or a temperature
+  excursion between them), the separation runs on the instance holding the widest ramp —
+  the loop the legacy MR is taken from — flagged `repeat_loop_at_temperature`, and the curve
+  says which (`mr_loop_index`, `n_loops_at_temperature`; also appended to
+  `<stem>.mr_percent.csv`).
   - New capability: `mr_field_symmetrization`.
   - Config `resistivity.mr_drift_bmin_oe` (1 T).
   - Config `resistivity.mr_zero_field_tol_oe`. Default: per loop, half the field step near 0 T, capped at 500 Oe. A number overrides it. The tolerance used is reported as `zero_field_tol_oe` / `zero_field_tol_source`.

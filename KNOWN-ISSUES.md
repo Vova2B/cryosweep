@@ -749,10 +749,15 @@ resistivity probe's `rho_h_curves` concatenate all field segments at a held temp
 display loop (`_build_h_curve_grouped`), and MR% is taken from the widest of them, whichever
 series it belongs to. On a file holding two series at the same temperatures the drawn ρ(H) loop
 mixes both and the MR% row does not say which series it came from. Segments no longer straddle a
-time gap, so no single sweep is corrupted. **Workaround:** split the file by row range, or read
-the per-instance Hall analysis for the transverse channel. **Fix it points to:** group by the
-same loop-instance key the Hall analyzer uses (`_loop_instances`) and add `loop_index` to
-`mr_percent.csv`.
+time gap, so no single sweep is corrupted. *Narrowed 0.8.0-dev (stack integration with the
+MR odd/even separation):* the MR values and their branch-paired `symmetrization` now come from
+one loop instance, the one holding the widest ramp, named by `mr_loop_index` of
+`n_loops_at_temperature` (flag `repeat_loop_at_temperature`; both also in `mr_percent.csv`), so
+the MR row no longer pairs branches of two series and says which series it describes. Still
+open: the drawn loop mixes the instances, and the other instances' MR is not reported.
+**Workaround:** split the file by row range, or read the per-instance Hall analysis for the
+transverse channel. **Fix it points to:** one `rho_h_curves` entry per loop instance (the
+instance key is already computed, `_field_loop_instances`).
 
 **45. `hall-tdep` pools ramps of one field from different runs.** *OPEN.* The temperature-dependent
 reconstruction interpolates every ramp at a held field onto one R(T) curve; ramps from different
