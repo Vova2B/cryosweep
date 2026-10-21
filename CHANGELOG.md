@@ -28,6 +28,21 @@
   step short and could join samples from either side of a pole with a straight segment. No
   example or reference figure reaches the cap, so none changes.
 
+### Fixed
+
+- **Field loops measured on cooling no longer produce temperatures that were never measured.**
+  The segmenter stitched consecutive same-direction sweeps whose held setpoints agreed within
+  5 % *relative* (10 K at 200 K), so with loops a few K apart the return sweep of one temperature
+  and the virgin sweep of the next became one segment at a temperature between the two. Setpoints
+  must now also
+  agree within the axis' hold drift (`stability.drift_max`, 0.25 K for temperature); a settle
+  gap inside one physical ramp still merges. A same-direction run that holds two setpoints
+  (no settle rows between loops) is split where the setpoint steps instead of being dropped.
+- **Short coarse sweeps are kept.** A run shorter than `min_segment_len` is now a sweep when it
+  has at least `stability.short_ramp_min_len` (4) readings covering at least
+  `stability.short_ramp_span_frac` (0.25) of its block's swept span — a 0 → 5 T virgin sweep in
+  1 T steps. Turnaround overshoots and jitter inside a ramp still drop.
+
 ### Added
 
 - **`heatcapacity.full_curve_max_k`** — upper end of the drawn and exported Debye-Einstein

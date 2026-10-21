@@ -59,6 +59,13 @@ class StabilityCfg(BaseModel):
     monotone_fraction_min: float = 0.8
     span_drift_ratio_min: float = 5.0
     min_segment_len: int = 8
+    # A direction run shorter than min_segment_len is still a sweep when it is a real ramp:
+    # at least short_ramp_min_len readings covering >= short_ramp_span_frac of its block's
+    # swept span (a coarse -5 -> 0 T return of a +-5 T loop in 1 T steps keeps 5 readings
+    # spanning 0.4: the turnaround reading belongs to the down run).
+    # Turnaround overshoots and ramp jitter cover a negligible fraction and stay dropped.
+    short_ramp_min_len: int = 4
+    short_ramp_span_frac: float = 0.25
     activity_min: float = 1.0
 
 class QualityCfg(BaseModel):

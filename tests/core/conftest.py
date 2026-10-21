@@ -89,6 +89,7 @@ def require_real(key):
 
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
 HALL_SYNTH = FIX / "hall_synth.dat"
+HALL_COOLING_LOOPS_SYNTH = FIX / "hall_cooling_loops_synth.dat"
 HC_SYNTH = FIX / "hc_synth.dat"
 HALL_LONG_SYNTH = FIX / "hall_long_synth.dat"
 ACT_SYNTH = FIX / "act_synth.dat"
@@ -158,6 +159,11 @@ def hc_lowt_path():
 def hall_synth_path():
     assert HALL_SYNTH.exists(), HALL_SYNTH
     return HALL_SYNTH
+
+@pytest.fixture
+def hall_cooling_loops_synth_path():
+    assert HALL_COOLING_LOOPS_SYNTH.exists(), HALL_COOLING_LOOPS_SYNTH
+    return HALL_COOLING_LOOPS_SYNTH
 
 @pytest.fixture
 def hall_long_synth_path():
