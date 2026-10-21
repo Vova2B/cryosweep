@@ -52,6 +52,10 @@
   installed for Git Bash only; any other git through `$GIT`) and runs it in the checkout the tool belongs
   to. With no git at all the commit line now says `git not found` instead of the misleading
   `(not a git checkout)`.
+- **`suite_report.py` and `check_pr_verification.py` write UTF-8 whatever the locale.** On
+  Windows `--verify-block > block.md` wrote the heading's em dash in cp1252, so the block pasted
+  into GitHub no longer matched and the gate reported no block; a skip reason outside cp1252
+  crashed the report.
 - **The test suite passes on Windows**, with or without `PYTHONUTF8=1` (it failed 34 tests
   without it, 13 with it). The failures were test-environment assumptions: `HOME` (Windows
   reads `USERPROFILE` for `~`), `str(Path("/tmp"))`, text-mode writes turning LF into CRLF, the
