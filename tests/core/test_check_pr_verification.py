@@ -51,7 +51,7 @@ def _run(tmp_path, body, *extra, head=HEAD):
     # into "\r\n", so the CRLF body below became "\r\r\n" -- a blank line after every line.
     b.write_text(body, encoding="utf-8", newline="")
     return subprocess.run([sys.executable, str(TOOL), str(b), "--head-sha", head, *extra],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
 
 
 def test_a_block_for_the_head_commit_passes(tmp_path):

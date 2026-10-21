@@ -117,7 +117,20 @@ def check(body, head_sha, require_real_data=False, junit_total=None):
     return [] if any(not r for r in results) else results[-1]
 
 
+def _utf8_stdio():
+    # Same as suite_report.utf8_stdio (tools/ are standalone scripts; kept local): the
+    # messages quote block text, which is UTF-8, and a cp1252 stderr cannot carry all of it.
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if enc != "utf8" and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
+
 def main():
+    _utf8_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("body", nargs="?",
                     help="file holding the pull request description ('-' for stdin)")

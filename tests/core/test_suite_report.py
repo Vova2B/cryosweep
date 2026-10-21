@@ -17,14 +17,14 @@ def _xml(tmp_path, passed, skipped, reason="requires real measurement data"):
     body += "".join(f'<testcase name="s{i}"><skipped message="{reason}"/></testcase>'
                     for i in range(skipped))
     p = tmp_path / "r.xml"
-    p.write_text(f"<testsuites><testsuite>{body}</testsuite></testsuites>")
+    p.write_text(f"<testsuites><testsuite>{body}</testsuite></testsuites>", encoding="utf-8")
     return p
 
 
 def _run(xml, max_skipped=215, min_total=2000):
     return subprocess.run([sys.executable, str(TOOL), str(xml),
                            "--max-skipped", str(max_skipped), "--min-total", str(min_total)],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
 
 
 def test_the_shape_ci_actually_has_passes(tmp_path):
@@ -64,7 +64,8 @@ def _run_block(xml, *extra, max_skipped=215, min_total=2000):
     return subprocess.run([sys.executable, str(TOOL), str(xml),
                            "--max-skipped", str(max_skipped), "--min-total", str(min_total),
                            "--verify-block", *extra],
-                          capture_output=True, text=True, cwd=TOOL.parent.parent)
+                          capture_output=True, text=True, encoding="utf-8",
+                          cwd=TOOL.parent.parent)
 
 
 def test_verify_block_is_emitted_and_traceable(tmp_path):
@@ -82,6 +83,22 @@ def test_verify_block_is_emitted_and_traceable(tmp_path):
     digest = hashlib.sha256(xml.read_bytes()).hexdigest()
     assert digest[:12] in out, "the block must carry the junit digest it was derived from"
     assert "gates: PASS" in out
+
+
+def test_verify_block_is_utf8_under_a_cp1252_locale(tmp_path):
+    """A Windows contributor runs `... --verify-block > block.md` and pastes block.md into
+    GitHub. Redirected stdout used the ANSI code page, so the heading's em dash was byte 0x97,
+    the pasted heading no longer matched, and the gate said there was no block. A skip reason
+    outside cp1252 crashed the report outright. Forced here so it reproduces on any OS."""
+    import os
+    xml = _xml(tmp_path, 1908, 209, reason="needs ρ(T) from the local-only file")
+    env = {**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}
+    r = subprocess.run([sys.executable, str(TOOL), str(xml), "--max-skipped", "215",
+                        "--min-total", "2000", "--verify-block"],
+                       capture_output=True, env=env, cwd=TOOL.parent.parent)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert "### Verification — cryosweep test suite".encode("utf-8") in r.stdout
+    assert "ρ(T)".encode("utf-8") in r.stdout
 
 
 def test_verify_block_says_real_data_did_not_run(tmp_path):

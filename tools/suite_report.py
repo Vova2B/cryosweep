@@ -117,7 +117,23 @@ def emit_verify_block(stats, xml_path, gates_ok):
     print(f"- gates: {'PASS' if gates_ok else 'FAIL (details on stderr)'}")
 
 
+def utf8_stdio():
+    """Write UTF-8 whatever the locale. The block's heading carries an em dash and is matched
+    byte-for-byte by check_pr_verification; on Windows a redirected stdout defaults to the ANSI
+    code page, so the block saved to a file and pasted into GitHub (UTF-8) lost its heading
+    and the gate saw "no verification block". A skip reason outside cp1252 crashed the report.
+    The same reconfiguration the CLI does (cryosweep_cli._utf8_stdio); a no-op on Linux/macOS."""
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if enc != "utf8" and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
+
 def main():
+    utf8_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("junit_xml")
     ap.add_argument("--max-skipped", type=int, required=True,
