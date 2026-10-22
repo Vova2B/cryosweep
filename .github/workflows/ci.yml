@@ -116,7 +116,13 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: "0"
-        run: pytest -p no:warnings --junitxml=pytest-results.xml
+        # The process exit code is the gate, not the summary line: a run whose every test
+        # passed once still died at interpreter exit with 0xC0000409 (Qt widgets torn down
+        # during finalization). pwsh would propagate it anyway; this says so explicitly.
+        shell: pwsh
+        run: |
+          pytest -p no:warnings --junitxml=pytest-results.xml
+          if ($LASTEXITCODE -ne 0) { Write-Error "pytest exited with $LASTEXITCODE"; exit $LASTEXITCODE }
 
       - name: Suite completeness
         run: python tools/suite_report.py pytest-results.xml --max-skipped 231 --min-total 2000
