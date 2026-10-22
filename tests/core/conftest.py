@@ -87,6 +87,80 @@ def require_real(key):
     return p
 
 
+def require_real_keyed(request, key):
+    """`require_real` for a keyed test (`tests/core/test_realdata_fm_*.py`); call it first.
+
+    It records the key as the junit property `real_data_key` BEFORE it can skip, so
+    `tools/suite_report.py` knows which keyed tests ran: `--require-real-data-keys "fm_*"`
+    proves this phase's real-data tests ran without the legacy corpus, and a keyed skip for
+    an absent local-only file never counts toward `--max-skipped` (CI has no data, ever)."""
+    request.node.user_properties.append(("real_data_key", key))
+    return require_real(key)
+
+
+def assert_within_sigma(actual, expected, sigma, k=1.0, label=""):
+    """Assert |actual - expected| <= k*sigma, reporting only the sigma-delta.
+
+    Keyed tests compare against numbers from real measurements, which must not reach test
+    output, CI logs or a pasted PR: the message carries the label and Δ/σ, never a value.
+    A missing or non-finite `actual`, or a sigma that is not positive, is not comparable."""
+    __tracebackhide__ = True
+    import math
+    try:
+        comparable = (actual is not None and math.isfinite(actual)
+                      and math.isfinite(expected) and math.isfinite(sigma) and sigma > 0)
+    except TypeError:
+        comparable = False
+    if not comparable:
+        raise AssertionError(f"{label}: not comparable")
+    if abs(actual - expected) > k * sigma:
+        raise AssertionError(f"{label}: Δ = {(actual - expected) / sigma:+.2f} σ (limit {k})")
+
+
+# --- the foreign-import guard ----------------------------------------------------------------
+# With several worktrees sharing one virtual environment, `cryosweep_core` can resolve to a
+# sibling tree (its editable install, a stray PYTHONPATH). The suite would then be green for
+# code that is not the code under review while the verification block names this checkout's
+# commit. Duplicated in tests/gui/conftest.py on purpose (the two suites share no helpers).
+
+#: The checkout these tests belong to (tests/core/conftest.py -> parents[2]).
+APP_ROOT = pathlib.Path(__file__).resolve().parents[2]
+ALLOW_FOREIGN_IMPORT = "CRYOSWEEP_ALLOW_FOREIGN_IMPORT"
+
+
+def foreign_import_problem(core_file, app_root, env):
+    """Why the imported `cryosweep_core` (its `__file__`) is not under `app_root`, or None.
+    `env[CRYOSWEEP_ALLOW_FOREIGN_IMPORT] == "1"` admits any location."""
+    if env.get(ALLOW_FOREIGN_IMPORT) == "1":
+        return None
+    root = pathlib.Path(app_root).resolve()
+    if core_file is None:
+        return (f"cryosweep_core has no __file__ (a namespace package?); this checkout is "
+                f"{root}. Set {ALLOW_FOREIGN_IMPORT}=1 to run anyway.")
+    core = pathlib.Path(core_file).resolve()
+    if core.is_relative_to(root):
+        return None
+    return (f"the imported cryosweep_core is {core}, outside this checkout {root}: the suite "
+            f"would test another tree. Run pytest from the checkout root with its own "
+            f"install, or set {ALLOW_FOREIGN_IMPORT}=1 to run anyway.")
+
+
+def pytest_report_header(config):
+    import cryosweep_core
+    return f"cryosweep_core: {cryosweep_core.__file__}"
+
+
+def pytest_collection_modifyitems(session, config, items):
+    # Here and not at import time: pytest.exit from a conftest import is reported as a
+    # usage error (exit 2); from this hook it ends the session with the code given.
+    import os
+    import cryosweep_core
+    msg = foreign_import_problem(getattr(cryosweep_core, "__file__", None), APP_ROOT,
+                                 os.environ)
+    if msg:
+        pytest.exit(msg, returncode=4)
+
+
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
 HALL_SYNTH = FIX / "hall_synth.dat"
 HALL_COOLING_LOOPS_SYNTH = FIX / "hall_cooling_loops_synth.dat"

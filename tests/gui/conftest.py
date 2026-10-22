@@ -90,6 +90,42 @@ def require_real(key):
     return f
 
 
+# --- the foreign-import guard: same as tests/core/conftest.py, duplicated on purpose (the
+# two suites share no helpers). A `pytest tests/gui` run never loads the core conftest.
+APP_ROOT = pathlib.Path(__file__).resolve().parents[2]
+_ALLOW_FOREIGN_IMPORT = "CRYOSWEEP_ALLOW_FOREIGN_IMPORT"
+
+
+def foreign_import_problem(core_file, app_root, env):
+    """Why the imported `cryosweep_core` (its `__file__`) is not under `app_root`, or None."""
+    if env.get(_ALLOW_FOREIGN_IMPORT) == "1":
+        return None
+    root = pathlib.Path(app_root).resolve()
+    if core_file is None:
+        return (f"cryosweep_core has no __file__ (a namespace package?); this checkout is "
+                f"{root}. Set {_ALLOW_FOREIGN_IMPORT}=1 to run anyway.")
+    core = pathlib.Path(core_file).resolve()
+    if core.is_relative_to(root):
+        return None
+    return (f"the imported cryosweep_core is {core}, outside this checkout {root}: the suite "
+            f"would test another tree. Run pytest from the checkout root with its own "
+            f"install, or set {_ALLOW_FOREIGN_IMPORT}=1 to run anyway.")
+
+
+def pytest_report_header(config):
+    import cryosweep_core
+    return f"cryosweep_core: {cryosweep_core.__file__}"
+
+
+def pytest_collection_modifyitems(session, config, items):
+    # Not at import time: pytest.exit from a conftest import becomes exit 2.
+    import cryosweep_core
+    msg = foreign_import_problem(getattr(cryosweep_core, "__file__", None), APP_ROOT,
+                                 os.environ)
+    if msg:
+        pytest.exit(msg, returncode=4)
+
+
 @pytest.fixture
 def hall_real_path():
     return require_real("hall")

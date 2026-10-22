@@ -38,9 +38,11 @@ def _problems(src):
     return out
 
 
-@pytest.mark.parametrize("path", KEYED, ids=[p.name for p in KEYED])
-def test_keyed_module_follows_the_convention(path):
-    assert not _problems(path.read_text(encoding="utf-8"))
+def test_every_keyed_module_follows_the_convention():
+    # One test over all modules, not a parametrisation: an empty parameter set is a SKIP,
+    # and the CI skip count must not move while no keyed module exists yet.
+    bad = {p.name: _problems(p.read_text(encoding="utf-8")) for p in KEYED}
+    assert not {k: v for k, v in bad.items() if v}
 
 
 def test_the_checker_flags_each_violation():
