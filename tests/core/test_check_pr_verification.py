@@ -203,3 +203,76 @@ def test_every_copy_of_the_command_uses_the_ceiling_ci_enforces():
                        ("check_pr_verification.HOW", check.HOW)):
         found = set(__import__("re").findall(r"--max-skipped (\d+)", text))
         assert found == enforced, f"{name} says {found}, CI enforces {enforced}"
+
+
+# ---- the release rule with keyed real-data runs (--require-real-data-keys) ---------------
+
+KEYED_RAN = "RAN (keyed fm_*) — 12 keyed ran, 0 keyed skipped; 230 other local-only skips"
+
+
+def test_a_release_accepts_the_full_real_data_run(tmp_path):
+    r = _run(tmp_path, _block(real="RAN — 0 local-only skips"), "--head-ref", "release-0.8.0")
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_release_accepts_a_keyed_run_covering_the_required_keys(tmp_path):
+    """Q1: a release proves THIS phase's keyed tests ran; the legacy corpus may skip."""
+    r = _run(tmp_path, _block(real=KEYED_RAN), "--head-ref", "release-0.8.0")
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_keyed_run_narrower_than_the_required_keys_fails_a_release(tmp_path):
+    narrow = KEYED_RAN.replace("(keyed fm_*)", "(keyed fm_alpha_*)")
+    r = _run(tmp_path, _block(real=narrow), "--head-ref", "release-0.8.0")
+    assert r.returncode == 1
+    assert "fm_*" in r.stderr
+
+
+def test_a_keyed_run_with_zero_keyed_tests_fails_a_release(tmp_path):
+    zero = "RAN (keyed fm_*) — 0 keyed ran, 0 keyed skipped; 230 other local-only skips"
+    r = _run(tmp_path, _block(real=zero), "--head-ref", "release-0.8.0")
+    assert r.returncode == 1
+
+
+def test_a_keyed_NOT_RUN_fails_a_release(tmp_path):
+    r = _run(tmp_path, _block(real="NOT RUN (keyed fm_*) — no keyed tests collected"),
+             "--head-ref", "release-0.8.0")
+    assert r.returncode == 1
+
+
+def test_a_line_merely_starting_with_RAN_is_not_a_real_data_run(tmp_path):
+    """The bare startswith("RAN") accepted anything; the rule now reads the emitted format."""
+    for real in ("RANDOM text", "RAN", "RAN (keyed fm_*)"):
+        r = _run(tmp_path, _block(real=real), "--head-ref", "release-0.8.0")
+        assert r.returncode == 1, real
+
+
+def test_keyed_lines_do_not_affect_an_ordinary_branch(tmp_path):
+    for real in (KEYED_RAN, "NOT RUN (keyed fm_*) — no keyed tests collected"):
+        r = _run(tmp_path, _block(real=real), "--head-ref", "feat/some-feature")
+        assert r.returncode == 0, r.stderr
+
+
+def test_the_release_rule_reads_the_required_keys_of_this_checkout():
+    check = _load("check_pr_verification")
+    assert check.required_keys() == ("fm_*",)
+    assert check.REQUIRED == ("commit", "suite", "real-data tests", "junit sha256", "gates")
+    assert check.HEADING == "### Verification — cryosweep test suite"
+
+
+def test_it_reads_the_keyed_line_suite_report_emits(tmp_path):
+    """Two tools, one format, for the keyed line too."""
+    report, check = _load("suite_report"), _load("check_pr_verification")
+    p = tmp_path / "k.xml"
+    case = ('<testcase classname="tests.core.test_realdata_fm_x" name="k{}"><properties>'
+            '<property name="real_data_key" value="fm_alpha_a"/></properties></testcase>')
+    p.write_text("<testsuites><testsuite>" + "".join(case.format(i) for i in range(3))
+                 + "</testsuite></testsuites>", encoding="utf-8")
+    stats = report.parse_junit(p)
+    keyed = report.keyed_summary(stats, ["fm_*"])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report.emit_verify_block(stats, p, gates_ok=True, keyed=keyed)
+    (b,) = check.parse_blocks(out.getvalue())
+    assert b["real-data tests"].startswith("RAN (keyed fm_*) — 3 keyed ran, 0 keyed skipped")
+    assert check.real_data_problem(b["real-data tests"], ("fm_*",)) is None
