@@ -3,8 +3,9 @@
 ## Added
 
 - `tools/suite_report.py --require-real-data-keys PATTERNS` (comma-separated fnmatch
-  patterns, e.g. `"fm_*"`). Fails unless every pattern has keyed tests and none of them
-  skipped; the block's real-data line then reads
+  patterns, e.g. `"fm_*"`). Fails on any keyed skip, and on a pattern with no keyed tests
+  once the checkout has a keyed module (`tests/**/test_realdata_*.py`; before that, zero
+  keyed tests is a note and the gates pass); the block's real-data line then reads
   `RAN (keyed fm_*) — N keyed ran, 0 keyed skipped; M other local-only skips` or
   `NOT RUN (keyed fm_*) — <reason>`. Without the flag the block is byte-identical to before.
 - Keyed tests: `require_real_keyed(request, key)` in `tests/core/conftest.py` records the key
@@ -35,4 +36,6 @@
 ## Known issues
 
 - No keyed test exists yet: until the anonymised `fm_*` fixtures and their keyed module land,
-  `--require-real-data-keys "fm_*"` reports `NOT RUN (keyed fm_*) — no keyed tests collected`.
+  `--require-real-data-keys "fm_*"` reports `NOT RUN (keyed fm_*) — no keyed tests collected`
+  as a note (gates PASS). The first keyed module switches that state to a failure by itself;
+  a release needs a RAN in both states.

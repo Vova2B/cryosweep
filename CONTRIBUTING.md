@@ -92,7 +92,11 @@ python tools/suite_report.py pytest-results.xml --max-skipped 241 --min-total 20
 
 Its real-data line reads `RAN (keyed fm_*) — N keyed ran, 0 keyed skipped; M other
 local-only skips`, or `NOT RUN (keyed fm_*) — <reason>` (no keyed test collected, or one
-skipped). Rules for keyed tests:
+skipped). A keyed skip always fails the gate. Zero keyed tests fails it only once the
+checkout has a keyed module (`tests/**/test_realdata_*.py`); before the first one lands,
+`NOT RUN (keyed fm_*) — no keyed tests collected` is a note, the gates pass, and the block can
+be pasted into an ordinary pull request. A `release*` branch always needs a RAN. Rules for
+keyed tests:
 
 - the first statement is `require_real_keyed(request, "<key>")` (it records the key in the
   junit file before it can skip); assertions go through `assert_within_sigma`, never `approx`;
