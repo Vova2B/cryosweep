@@ -184,6 +184,14 @@
 
 ### Added
 
+- **Keyed real-data gate** (`tools/suite_report.py --require-real-data-keys "fm_*"`): keyed
+  tests record their key as a junit property (`require_real_keyed`), and a release block can
+  read `RAN (keyed fm_*) — N keyed ran, 0 keyed skipped; …` without the legacy corpus. Keyed
+  local-only skips never count toward `--max-skipped`; a keyed skip for another reason fails.
+  `check_pr_verification.py` accepts on `release*` a full `RAN — …` or a keyed RAN covering
+  `tools/real_data_required_keys.txt` (no longer any line starting with `RAN`). The test suite
+  stops with exit code 4 when `cryosweep_core` is imported from outside the checkout
+  (`CRYOSWEEP_ALLOW_FOREIGN_IMPORT=1` overrides). Details: `docs/changes/tools-keyed-real-data-gate.md`.
 - **Curie-Weiss fit windows.** `vsm.cw_fit_min_k` / `cw_fit_max_k` (CLI `--cw-tmin` /
   `--cw-tmax`) bound the points the Curie-Weiss fit and its window ladder use;
   `vsm.cw_mod_fit_min_k` / `cw_mod_fit_max_k` (`--cw-mod-tmin` / `--cw-mod-tmax`) do the same,

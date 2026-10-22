@@ -78,6 +78,32 @@ is the expected shape (those tests need measurement files that are not distribut
 Maintainers running in the data-bearing tree add `--require-real-data`, which turns that
 line into a failure instead of a note.
 
+**Keyed real-data tests.** The tests of the current phase that need real files are *keyed*:
+they live in `tests/core/test_realdata_fm_*.py` and the patterns they use are listed in
+`tools/real_data_required_keys.txt`. In a public checkout and in CI they skip, and those skips
+**do not count toward `--max-skipped`** (the summary prints them separately as `keyed: N
+skipped (local-only; …)`), so adding keyed tests never moves the ceiling. A keyed test that
+skips for any other reason fails the gate, everywhere. The maintainer produces **one** block,
+in the data-bearing tree:
+
+```bash
+python tools/suite_report.py pytest-results.xml --max-skipped 241 --min-total 2000 --require-real-data-keys "fm_*" --verify-block
+```
+
+Its real-data line reads `RAN (keyed fm_*) — N keyed ran, 0 keyed skipped; M other
+local-only skips`, or `NOT RUN (keyed fm_*) — <reason>` (no keyed test collected, or one
+skipped). Rules for keyed tests:
+
+- the first statement is `require_real_keyed(request, "<key>")` (it records the key in the
+  junit file before it can skip); assertions go through `assert_within_sigma`, never `approx`;
+- their output is pass/fail and σ-deltas only — never a value from a real file;
+- parametrize ids are neutral oracle keys; no measurement, project or table file name appears
+  in the code (`tests/core/test_keyed_real_data_convention.py` checks this in CI).
+
+The suite also refuses to test another tree: if `cryosweep_core` is imported from outside the
+checkout (a sibling worktree's install, a stray `PYTHONPATH`), pytest stops with exit code 4
+and names both paths. `CRYOSWEEP_ALLOW_FOREIGN_IMPORT=1` overrides it.
+
 **CI checks the block** (`tools/check_pr_verification.py`). It must name the newest commit
 on the pull request — so commit first, then run, then paste, and paste again after any
 later push — from a clean working tree, with nothing failed and no line removed, and its
@@ -85,8 +111,9 @@ collected count must equal CI's own for the same change. CI counts the tests on 
 merged into `main`, so once `main` has moved, merge it into your branch before you run.
 To re-run the check, edit the description; GitHub's "Re-run jobs" button replays the
 description as it was, so it keeps failing. A `release*` branch additionally needs the
-real-data line to say `RAN`, because CI has no measurement files and that block is the only
-record those tests ran.
+real-data line to say `RAN — …`, or `RAN (keyed …) — N keyed ran, 0 keyed skipped` with N > 0
+and patterns covering `tools/real_data_required_keys.txt`, because CI has no measurement files
+and that block is the only record those tests ran.
 
 **Don't commit measurement data.** `*.dat` is gitignored except for the committed fixtures and
 examples. If you add an example derived from a real measurement, it must go through the
