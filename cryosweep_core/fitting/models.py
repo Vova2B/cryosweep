@@ -137,8 +137,9 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False
     full fit: its displacement from the rungs is the signal.
     `windowed=True` (the points ARE a user fit window): a rung at or below their lower edge
     would refit exactly the primary's points, so it is skipped, and one surviving rung
-    already gives a spread (primary + rung = two fits). Without a user window the ladder is
-    exactly the original one: no skip, a spread from >= 2 rungs.
+    already gives a spread (primary + rung = two fits). Without a user window a spread needs
+    >= 2 rungs. In both modes a rung selecting the same points as the full fit or a lower rung
+    is dropped (below), so data starting above a cutoff lose that rung.
     Raises only what the primary CurieWeissModel().fit raises; rung failures are omitted."""
     T = np.asarray(T, float); inv_chi = np.asarray(inv_chi, float)
     primary = CurieWeissModel().fit(T, inv_chi, unit_system=unit_system)
@@ -182,7 +183,9 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False
         theta_spread = mu_spread = None       # U2: None, never 0.0
     flags = list(primary.quality_flags)
     if theta_spread is None:
-        flags.append("ladder_incomplete")     # fewer than two DISTINCT rungs -> no spread claim
+        # no spread claim: fewer than two distinct fits -- no surviving rung inside a user
+        # window, fewer than two distinct rungs without one
+        flags.append("ladder_incomplete")
     if (theta_spread is not None
             and theta_spread > max(3.0 * float(primary.sigma["theta"]), _CW_SPREAD_FLOOR_K)):
         flags.append("window_sensitive")

@@ -896,7 +896,7 @@ def export_result(result, stem, fmt="csv") -> dict:
         # from 1/chi = 0 at its own theta to the top of the data; in_fit_window = 1 on the
         # rows the fit was judged on. Always written (header-only when no fit produced one).
         mc = stem.with_suffix(".model_curves.csv")
-        with mc.open("w", newline="") as f:
+        with mc.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f); w.writerow(["model", "x", "y", "in_fit_window"])
             for tag, key in (("curie_weiss", "fit_curve"),
                              ("curie_weiss_modified", "fit_modified_curve")):

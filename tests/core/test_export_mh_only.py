@@ -60,7 +60,11 @@ def test_mh_only_fit_tables_say_no_fit_rather_than_invent_one(tmp_path, mh_resul
     assert derived == [["quantity", "value", "sigma", "unit", "model"]]
     meta = json.loads(pathlib.Path(out["meta"]).read_text())
     assert meta["units"] == {"temperature": "K", "field": "Oe",
-                             "moment_per_fu": "mu_B/f.u."}
+                             "moment_per_fu": "mu_B/f.u.",
+                             # every VSM export writes model_curves.csv; header-only here
+                             "model_curves.x": "K", "model_curves.y": "mol*Oe/emu"}
+    curves = list(csv.reader(pathlib.Path(out["model_curves"]).open()))
+    assert curves == [["model", "x", "y", "in_fit_window"]]
 
 
 def test_mh_only_export_json_points(tmp_path, mh_result):

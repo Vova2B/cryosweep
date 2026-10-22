@@ -167,14 +167,18 @@ def test_ladder_without_a_window_keeps_every_rung():
 
 @pytest.mark.parametrize("tmin", [40.0, 160.0])
 def test_ladder_without_a_window_is_unchanged_on_data_starting_high(tmin):
-    """No user window = the previous ladder exactly, even when the data start above some
-    rungs (those rungs refit the full data; the spread needs >= 2 rungs, as before)."""
+    """No user window = main's ladder: a rung at or below the lowest data temperature refits
+    the full data, so it is dropped as a duplicate; the spread needs >= 2 rungs, and
+    `ladder_incomplete` says when there are fewer."""
     T, inv = _cw(tmin=tmin)
     inv = inv * (1 + 0.01 * np.sin(T / 7.0))     # some window dependence
-    _, ladder, spread, _ = fit_cw_ladder(T, inv)
-    cut = [c for c in (25.0, 50.0, 100.0, 150.0, 200.0) if c < T.max() - 20.0]
+    primary, ladder, spread, _ = fit_cw_ladder(T, inv)
+    cut = [c for c in (25.0, 50.0, 100.0, 150.0, 200.0) if T.min() < c < T.max() - 20.0]
     assert [e["tmin_k"] for e in ladder] == cut
-    assert spread is not None
+    if len(cut) >= 2:
+        assert spread is not None and "ladder_incomplete" not in primary.quality_flags
+    else:
+        assert spread is None and "ladder_incomplete" in primary.quality_flags
 
 
 # ------------------------------------------------------------------ modified fit unit invariance
@@ -691,8 +695,11 @@ def test_plain_fit_flags_reach_derived_and_fit_params_without_a_ladder(tmp_path)
 
 
 def test_fit_params_layout_unchanged_without_flags(tmp_path):
-    r = _an({"cw_fit_min_k": 250.0})                      # no ladder, clean fit
-    assert not r.data["cw_ladder"] and not r.data["fit"]["quality_flags"]
+    r = _an({"cw_fit_min_k": 250.0})                      # no ladder, otherwise clean fit
+    # Without a ladder the fit always carries `ladder_incomplete` (no spread claim), so an
+    # unflagged ladder-less fit is built by hand to pin the export layout rule.
+    assert not r.data["cw_ladder"] and r.data["fit"]["quality_flags"] == ["ladder_incomplete"]
+    r.data["fit"]["quality_flags"] = []
     out = export_result(r, str(tmp_path / "e"))
     assert _rows(out["fit_params"])[0] == ["param", "value", "sigma", "unit"]
     assert not [x for x in _rows(out["derived"]) if x[4:] == ["curie_weiss"] and x[0] == "quality_flags"]
