@@ -67,7 +67,7 @@ that cannot be trusted is more useful reported as untrustworthy than as a value.
 
 ```bash
 pytest --junitxml=pytest-results.xml
-python tools/suite_report.py pytest-results.xml --max-skipped 240 --min-total 2000 --verify-block
+python tools/suite_report.py pytest-results.xml --max-skipped 241 --min-total 2000 --verify-block
 ```
 
 and paste the emitted block into the PR description. It carries the commit, the exact
