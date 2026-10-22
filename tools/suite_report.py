@@ -31,6 +31,9 @@ tests never moves the ceiling; a keyed skip for any other reason, or a test in a
 `test_realdata_*` module without a key, is a failure. `--require-real-data-keys "fm_*"` is
 the release-grade gate for this phase: every pattern must have keyed tests, none skipped,
 and the block's real-data line reads `RAN (keyed fm_*) — …` (the legacy corpus may skip).
+Zero keyed tests for a pattern fails only once the checkout has a keyed module
+(`tests/**/test_realdata_*.py`); before that the line reads `NOT RUN (keyed fm_*) — no keyed
+tests collected` as a note and the gates pass. A release still needs a RAN either way.
 The patterns the ceiling exemption covers are `tools/real_data_required_keys.txt`.
 """
 import argparse
@@ -150,6 +153,35 @@ def keyed_summary(stats, patterns):
                 row["skipped_other"] += 1
         out[p] = row
     return out
+
+
+def keyed_modules_present(repo=None):
+    """Whether this checkout has any keyed module (tests/**/test_realdata_*.py).
+
+    The switch between the two states of the keyed gate, read from the tree itself so no flag
+    or marker has to be flipped by hand: before the first keyed module lands, zero keyed
+    tests is the expected state and only a note; from then on it means the map or the
+    collection is wrong, and the gate would be vacuous."""
+    root = pathlib.Path(repo) if repo is not None else REPO
+    return any((root / "tests").glob("**/test_realdata_*.py"))
+
+
+def keyed_gate_problems(keyed):
+    """Problems under --require-real-data-keys: any keyed skip, and zero keyed tests for a
+    pattern once the checkout has keyed modules (before that, a NOT RUN note only)."""
+    problems = []
+    vacuous_is_failure = keyed_modules_present()
+    for p, row in keyed.items():
+        if row["collected"] == 0 and vacuous_is_failure:
+            problems.append(
+                f"no keyed tests collected for {p!r}: the gate would be vacuous. Run in "
+                f"the tree whose map has those keys, with the keyed modules present.")
+        n_skip = row["skipped_local_only"] + row["skipped_other"]
+        if n_skip:
+            problems.append(
+                f"{n_skip} keyed tests for {p!r} skipped but --require-real-data-keys was "
+                f"given: those real-data tests did not run.")
+    return problems
 
 
 def keyed_ceiling(stats, required=None):
@@ -304,16 +336,7 @@ def main():
     if a.require_real_data_keys is not None:
         pats = [p.strip() for p in a.require_real_data_keys.split(",") if p.strip()]
         keyed = keyed_summary(s, pats)
-        for p, row in keyed.items():
-            if row["collected"] == 0:
-                problems.append(
-                    f"no keyed tests collected for {p!r}: the gate would be vacuous. Run in "
-                    f"the tree whose map has those keys, with the keyed modules present.")
-            n_skip = row["skipped_local_only"] + row["skipped_other"]
-            if n_skip:
-                problems.append(
-                    f"{n_skip} keyed tests for {p!r} skipped but --require-real-data-keys was "
-                    f"given: those real-data tests did not run.")
+        problems += keyed_gate_problems(keyed)
     if s["total"] < a.min_total:
         problems.append(
             f"only {s['total']} tests collected, floor is {a.min_total}. Collection shrank; "
