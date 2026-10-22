@@ -728,4 +728,5 @@ after a repopulate — because no view resize followed to correct it. On Windows
 at the default 1100 px window, the thermal-transport κ_ph row stayed one line tall (24 px) where
 its text needed two (35 px), so the "fit scatter only, not the uncertainty on n" caveat was cut
 off; the tooltip still carried it. Any platform and font can hit it — it depends only on where
-the line breaks fall. The recompute is now queued until the header has settled.
+the line breaks fall. Row heights are now refitted from the table's own geometry update, which
+Qt runs after the header has settled.

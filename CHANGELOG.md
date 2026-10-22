@@ -46,8 +46,14 @@
   (KNOWN-ISSUES #48). Row heights were recomputed while the header still reported the column's
   previous width, so when only the viewport narrowed (the vertical scrollbar appearing) the
   κ_ph row kept one line where it needed two and its "fit scatter only" caveat was clipped —
-  seen on Windows at the default window size. The recompute is now queued until the header
-  has settled.
+  seen on Windows at the default window size. Row heights are now refitted from the table's
+  own geometry update, after the header has settled.
+- **GUI: an OutputPanel is freed when nothing uses it.** The Focus-mode prev/next buttons were
+  connected through lambdas closing over the panel, a reference cycle through Qt that Python's
+  garbage collector cannot see, so every panel lived until interpreter exit and was destroyed
+  during finalization. In the test suite that aborted the process (0xC0000409) after a fully
+  passing run. The buttons now connect bound methods; a test pins that a dropped panel is
+  collected and that a GUI test run exits with status 0.
 - **`tools/suite_report.py --verify-block` finds git when it is not on PATH** (Git for Windows
   installed for Git Bash only; any other git through `$GIT`) and runs it in the checkout the tool belongs
   to. With no git at all the commit line now says `git not found` instead of the misleading
