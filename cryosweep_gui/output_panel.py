@@ -1,5 +1,5 @@
 from __future__ import annotations
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QScrollArea,
                              QTableWidget, QTableWidgetItem, QLabel, QFrame,
                              QPushButton, QButtonGroup, QGridLayout, QSizePolicy,
@@ -455,27 +455,27 @@ class _WrapTable(QTableWidget):
     LEFT. It bites when only the viewport changes -- the vertical scrollbar appearing after a
     repopulate shrinks the stretch column with no view resize at all -- and on Windows at the
     default 1100 px window that left the κ_ph row one line tall where it needs two, clipping
-    the caveat. So that path QUEUES the recompute (coalesced: one pass per burst of resizes),
-    which runs once the header has settled."""
+    the caveat. So the recompute hangs off `updateGeometries()` instead: QTableView runs it
+    from its own column-resize timer, i.e. after the header has settled, and it fires only
+    when a column width actually changed. (A first version queued a Python slot on
+    `sectionResized`; it worked, but posted Python callbacks are one more thing that can be
+    pending when widgets are torn down, so this needs neither a signal nor a posted call.)"""
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
-        self._rows_stale = False
-        hh = self.horizontalHeader()
-        hh.sectionResized.connect(self._mark_rows_stale)
-        # Queued, not direct: by delivery time columnWidth() reports the new width. A queued
-        # call to a QObject's slot is dropped if the table is deleted first.
-        hh.sectionResized.connect(self._refit_rows, Qt.ConnectionType.QueuedConnection)
+        self._fitted_widths = None
+        self._fitting = False
 
-    @Slot(int, int, int)
-    def _mark_rows_stale(self, *_):
-        self._rows_stale = True
-
-    @Slot(int, int, int)
-    def _refit_rows(self, *_):
-        if self._rows_stale:
-            self._rows_stale = False
-            self.resizeRowsToContents()
+    def updateGeometries(self):
+        super().updateGeometries()
+        widths = tuple(self.columnWidth(c) for c in range(self.columnCount()))
+        if widths != self._fitted_widths and not self._fitting:
+            self._fitting = True
+            try:
+                self.resizeRowsToContents()
+            finally:
+                self._fitting = False
+            self._fitted_widths = widths
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -683,8 +683,12 @@ class OutputPanel(QWidget):
         # connect toggle + navigation buttons
         self._grid_btn.clicked.connect(self._on_grid_mode)
         self._focus_btn.clicked.connect(self._on_focus_mode)
-        self._focus_prev_btn.clicked.connect(lambda: self._step_focus(-1))
-        self._focus_next_btn.clicked.connect(lambda: self._step_focus(+1))
+        # Bound methods, not `lambda: self._step_focus(...)`: a lambda closing over `self` that
+        # is stored in a child's connection is a cycle through C++ that Python's gc cannot see,
+        # so every OutputPanel ever built lived until interpreter exit and was torn down during
+        # finalization -- which aborted the process (0xC0000409) after a passing test run.
+        self._focus_prev_btn.clicked.connect(self._focus_prev)
+        self._focus_next_btn.clicked.connect(self._focus_next)
         self._update_nav()
 
     # ── mode handlers ─────────────────────────────────────────────────────────
@@ -711,6 +715,12 @@ class OutputPanel(QWidget):
         if self._mode == "focus":
             return self._cards[max(0, min(self._focus_index, n - 1))].figure
         return next((c.figure for c in self._cards if c.figure is not None), None)
+
+    def _focus_prev(self):
+        self._step_focus(-1)
+
+    def _focus_next(self):
+        self._step_focus(+1)
 
     def _step_focus(self, delta: int):
         """Move the focused card by delta (wraps); only acts in Focus mode."""
