@@ -219,12 +219,48 @@ def test_one_keyed_local_only_skip_fails_the_keyed_gate(tmp_path):
     assert "fm_*" in r.stderr
 
 
-def test_zero_keyed_tests_make_the_gate_vacuous_and_fail(tmp_path):
-    """Done-when of the plan: an fm_*-only map before any keyed module exists."""
+def test_zero_keyed_tests_before_any_keyed_module_exists_are_a_note(tmp_path):
+    """Before the first keyed module lands (this checkout has no tests/**/test_realdata_*.py)
+    zero keyed tests is the expected state: NOT RUN (keyed ...) as a note, gates PASS, so a
+    PR can paste the data-tree block. Releases stay strict (check_pr_verification)."""
+    assert not list(TOOL.parent.parent.glob("tests/**/test_realdata_*.py"))
     r = _keyed(tmp_path, _legacy_skips(3), "--require-real-data-keys", "fm_*")
+    assert r.returncode == 0, r.stderr
+    assert "- real-data tests: NOT RUN (keyed fm_*) — no keyed tests collected" in r.stdout
+    assert "- gates: PASS" in r.stdout
+
+
+def _checkout_with_a_keyed_module(tmp_path):
+    """A copy of the tool in a checkout that HAS a keyed module (the state after F0)."""
+    import shutil
+    root = tmp_path / "checkout"
+    (root / "tools").mkdir(parents=True)
+    (root / "tests" / "core").mkdir(parents=True)
+    for f in ("suite_report.py", "real_data_required_keys.txt"):
+        shutil.copy(TOOL.parent / f, root / "tools" / f)
+    (root / "tests" / "core" / "test_realdata_fm_demo.py").write_text(
+        "def test_k(request):\n    pass\n", encoding="utf-8")
+    return root / "tools" / "suite_report.py"
+
+
+def test_zero_keyed_tests_once_a_keyed_module_exists_make_the_gate_vacuous_and_fail(tmp_path):
+    """After F0: keyed modules exist, so collecting none of their tests means the data tree's
+    map or the collection is wrong — the gate would be vacuous, and it fails."""
+    tool = _checkout_with_a_keyed_module(tmp_path)
+    xml = _keyed_xml(tmp_path, _legacy_skips(3))
+    r = subprocess.run([sys.executable, str(tool), str(xml), "--max-skipped", "215",
+                        "--min-total", "2000", "--verify-block",
+                        "--require-real-data-keys", "fm_*"],
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 1
     assert "- real-data tests: NOT RUN (keyed fm_*) — no keyed tests collected" in r.stdout
-    assert "vacuous" in r.stderr
+    assert "gates: FAIL" in r.stdout and "vacuous" in r.stderr
+    ok = subprocess.run([sys.executable, str(tool),
+                         str(_keyed_xml(tmp_path, _ran(2), fname="ok.xml")),
+                         "--max-skipped", "215", "--min-total", "2000", "--verify-block",
+                         "--require-real-data-keys", "fm_*"],
+                        capture_output=True, text=True, encoding="utf-8")
+    assert ok.returncode == 0, ok.stderr
 
 
 def test_a_keyed_module_test_without_a_key_fails_even_without_the_flag(tmp_path):

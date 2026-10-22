@@ -247,6 +247,29 @@ def test_a_line_merely_starting_with_RAN_is_not_a_real_data_run(tmp_path):
         assert r.returncode == 1, real
 
 
+def test_the_pre_F0_keyed_note_passes_a_PR_but_never_a_release(tmp_path, monkeypatch):
+    """What suite_report emits in the data tree while no keyed module exists: a note, gates
+    PASS. An ordinary PR accepts it; a release still needs a RAN."""
+    report, check = _load("suite_report"), _load("check_pr_verification")
+    monkeypatch.setattr(report, "keyed_modules_present", lambda: False)
+    xml = tmp_path / "r.xml"
+    xml.write_text("<testsuites><testsuite>" + '<testcase name="t"/>' * 5
+                   + "</testsuite></testsuites>", encoding="utf-8")
+    stats = report.parse_junit(xml)
+    keyed = report.keyed_summary(stats, ["fm_*"])
+    assert report.keyed_gate_problems(keyed) == []
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report.emit_verify_block(stats, xml, gates_ok=True, keyed=keyed)
+    import re
+    body = re.sub(r"(?m)^- commit: .*$", f"- commit: {HEAD[:7]} (clean working tree)",
+                  out.getvalue())
+    assert "NOT RUN (keyed fm_*) — no keyed tests collected" in body
+    assert _run(tmp_path, body, "--head-ref", "feat/x", "--junit", str(xml)).returncode == 0
+    rel = _run(tmp_path, body, "--head-ref", "release-0.8.0", "--junit", str(xml))
+    assert rel.returncode == 1 and "real-data" in rel.stderr
+
+
 def test_keyed_lines_do_not_affect_an_ordinary_branch(tmp_path):
     for real in (KEYED_RAN, "NOT RUN (keyed fm_*) — no keyed tests collected"):
         r = _run(tmp_path, _block(real=real), "--head-ref", "feat/some-feature")
