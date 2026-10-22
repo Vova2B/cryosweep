@@ -3,7 +3,7 @@ FIX = str(pathlib.Path(__file__).parent / "fixtures" / "vsm_synth.dat")
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 def _run(*args):
-    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], capture_output=True, text=True, cwd=ROOT)
+    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 def test_cli_analyze_emits_result_json():
     r = _run("analyze", FIX)

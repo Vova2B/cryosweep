@@ -47,9 +47,11 @@ def _xml(tmp_path, total=2368):
 
 def _run(tmp_path, body, *extra, head=HEAD):
     b = tmp_path / "body.md"
-    b.write_text(body, encoding="utf-8")
+    # newline="": write the body byte-for-byte. Text mode on Windows would turn every "\n"
+    # into "\r\n", so the CRLF body below became "\r\r\n" -- a blank line after every line.
+    b.write_text(body, encoding="utf-8", newline="")
     return subprocess.run([sys.executable, str(TOOL), str(b), "--head-sha", head, *extra],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
 
 
 def test_a_block_for_the_head_commit_passes(tmp_path):
@@ -169,17 +171,35 @@ def test_it_reads_what_suite_report_actually_emits(tmp_path):
     assert check.commit_state(b["commit"])[1] in ("clean", "dirty")
 
 
+def test_git_off_path_is_still_found_through_GIT(tmp_path, monkeypatch):
+    """Git for Windows can be installed without putting git on PATH; the commit line then
+    read "(not a git checkout)" in a perfectly good clone and the gate rejected the block."""
+    report = _load("suite_report")
+    fake = tmp_path / ("git.exe" if sys.platform == "win32" else "git")
+    fake.write_text("")
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+    monkeypatch.setenv("GIT", str(fake))
+    assert report._git_exe() == str(fake)
+
+
+def test_a_missing_git_is_named_as_such_not_as_a_missing_checkout(monkeypatch):
+    report = _load("suite_report")
+    monkeypatch.setattr(report, "_git_exe", lambda: None)
+    assert "git not found" in report._git_line()
+
+
 def test_every_copy_of_the_command_uses_the_ceiling_ci_enforces():
     """CONTRIBUTING told contributors `--max-skipped 215` while CI enforced 231 and a public
     checkout really skips 225: the documented command failed for anyone who ran it."""
     root = TOOLS.parent
-    ci = (root / ".github/workflows/ci.yml").read_text()
+    ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     enforced = set(__import__("re").findall(r"--max-skipped (\d+)", ci))
     assert len(enforced) == 1, enforced
     check = _load("check_pr_verification")
-    for name, text in (("CONTRIBUTING.md", (root / "CONTRIBUTING.md").read_text()),
+    for name, text in (("CONTRIBUTING.md",
+                        (root / "CONTRIBUTING.md").read_text(encoding="utf-8")),
                        ("PULL_REQUEST_TEMPLATE.md",
-                        (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text()),
+                        (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")),
                        ("check_pr_verification.HOW", check.HOW)):
         found = set(__import__("re").findall(r"--max-skipped (\d+)", text))
         assert found == enforced, f"{name} says {found}, CI enforces {enforced}"

@@ -49,7 +49,20 @@ def _analyze(rt, cfg):
     from cryosweep_core.analyzers.dispatch import analyze_file
     return analyze_file(rt, cfg, build_default_registry())
 
+def _utf8_stdio() -> None:
+    # The envelope is JSON (RFC 8259: UTF-8) and carries sigma/rho/... unescaped. On Windows
+    # a piped stdout/stderr defaults to the ANSI codepage (cp1252), which cannot encode them
+    # and turned whole runs into status "error". A no-op where stdio is already UTF-8.
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if enc != "utf8" and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
 def main(argv=None):
+    _utf8_stdio()
     ap = argparse.ArgumentParser(prog="cryosweep")
     # --version fires during parsing, before the required `command` positional is checked,
     # so `cryosweep --version` works with no subcommand. Single-sourced from the package:
@@ -69,9 +82,17 @@ def main(argv=None):
                          "explicit flags override it per key")
     ap.add_argument("--molar-mass", type=float, default=None)
     ap.add_argument("--mass-mg", type=float, default=None)
-    ap.add_argument("--width-mm", type=float, default=None)
-    ap.add_argument("--thickness-mm", type=float, default=None)
-    ap.add_argument("--length-mm", type=float, default=None)
+    # Sample geometry (RunConfig.geometry), one model for every probe: rho = R*A/L with
+    # A = --area-mm2 or --width-mm x --thickness-mm, L = --length-mm (voltage-contact
+    # distance). Complete geometry takes precedence over the file's resistivity column.
+    ap.add_argument("--width-mm", type=float, default=None,
+                    help="sample width (mm); A = width x thickness")
+    ap.add_argument("--thickness-mm", type=float, default=None,
+                    help="sample thickness (mm) for rho = R*A/L (Hall's R_H uses --thickness)")
+    ap.add_argument("--length-mm", type=float, default=None,
+                    help="voltage-contact distance L (mm) for rho = R*A/L")
+    ap.add_argument("--area-mm2", type=float, default=None,
+                    help="current-carrying cross-section A (mm^2), instead of width x thickness")
     ap.add_argument("--probe", default=None, help="override detected probe (e.g. hall)")
     ap.add_argument("--hall-channel", type=int, default=None)
     ap.add_argument("--long-channel", type=int, default=None)
@@ -99,6 +120,22 @@ def main(argv=None):
                     help="upper end of the drawn/exported Curie-Weiss curves (K; "
                          "default: highest data temperature; a value below a fit "
                          "window's top is raised to it, with a warning)")
+    ap.add_argument("--max-gap-s", type=float, default=None, metavar="SECONDS",
+                    help="never join sweeps, VSM blocks or Hall loops across a pause this "
+                         "long without a reading (StabilityCfg.max_gap_s; default 1800;"
+                         "0 switches the guard off)")
+    ap.add_argument("--combine-repeat-loops", action="store_true", default=None,
+                    help="Hall: combine loops repeated at one temperature into one point when "
+                         "the excitation matches and their even parts agree within noise "
+                         "(flagged); default keeps every loop instance separate")
+    ap.add_argument("--no-mr-symmetrization", action="store_true",
+                    help="resistivity: skip the branch-paired odd/even separation of field "
+                         "loops (ResistivityCfg.mr_symmetrization = false); the one-branch MR "
+                         "is then reported with mr_odd_contaminated = null")
+    ap.add_argument("--allow-mixed-pairs", action="store_true", default=None,
+                    help="hall-tdep: publish carrier densities from +/-B pairs that mix "
+                         "runs (warming vs cooling, a changed drive, merged ramps); the "
+                         "pair flags are still reported (HallCfg.tdep_allow_mixed_pairs)")
     ap.add_argument("--plot-kind", default=None, help="plot kind key (default: probe's default kind)")
     ap.add_argument("--style-file", default=None, help="GlobalStyle JSON (deterministic styling)")
     ap.add_argument("--layout-file", default=None, help="PlotLayout JSON (per-plot specs; reconciled)")
@@ -120,7 +157,8 @@ def main(argv=None):
         ap.error("--all and --plot-kind are mutually exclusive")
     geom = {k: v for k, v in (("width_mm", a.width_mm),
                                ("thickness_mm", a.thickness_mm),
-                               ("length_mm", a.length_mm)) if v is not None}
+                               ("length_mm", a.length_mm),
+                               ("cross_section_mm2", a.area_mm2)) if v is not None}
     _UNIT_MM = {"mm": 1.0, "um": 1e-3, "nm": 1e-6}
     hall = {}
     if a.hall_channel is not None: hall["hall_channel"] = a.hall_channel
@@ -134,18 +172,23 @@ def main(argv=None):
                              ("cw_mod_fit_min_k", a.cw_mod_tmin),
                              ("cw_mod_fit_max_k", a.cw_mod_tmax),
                              ("cw_curve_max_k", a.cw_curve_max)) if v is not None}
+    if a.combine_repeat_loops: hall["combine_repeat_loops"] = True
+    if a.allow_mixed_pairs: hall["tdep_allow_mixed_pairs"] = True
     overrides = {}
+    if a.max_gap_s is not None:
+        overrides["stability"] = {"max_gap_s": (a.max_gap_s if a.max_gap_s > 0 else None)}
     if a.unit_system is not None: overrides["unit_system"] = a.unit_system
     if vsm: overrides["vsm"] = vsm
     if geom: overrides["geometry"] = geom
     if hall: overrides["hall"] = hall
+    if a.no_mr_symmetrization: overrides["resistivity"] = {"mr_symmetrization": False}
     probe_override = a.probe or ("hall" if a.command == "hall" else ("hall_tdep" if a.command == "hall-tdep" else None))
     if probe_override: overrides["probe_override"] = probe_override
     from pydantic import ValidationError
     cfg_warnings: list = []
     try:
         if a.config:
-            base = json.loads(pathlib.Path(a.config).read_text())
+            base = json.loads(pathlib.Path(a.config).read_text(encoding="utf-8"))
             if not isinstance(base, dict):
                 raise ValueError("--config must hold a JSON object (RunConfig; "
                                  "see `cryosweep schema config`)")
@@ -238,7 +281,7 @@ def main(argv=None):
             # reject — presets/sidecars written against other versions must keep loading.
             _optfile_warnings = []
             if a.style_file:
-                _style_raw = json.loads(_pl.Path(a.style_file).read_text())
+                _style_raw = json.loads(_pl.Path(a.style_file).read_text(encoding="utf-8"))
                 style = GlobalStyle.model_validate(_style_raw)
                 _unk = unknown_keys(GlobalStyle, _style_raw)
                 if _unk:
@@ -255,7 +298,7 @@ def main(argv=None):
             probe = (res.data or {}).get("probe")
             lay = None
             if a.layout_file:
-                _lay_raw = json.loads(_pl.Path(a.layout_file).read_text())
+                _lay_raw = json.loads(_pl.Path(a.layout_file).read_text(encoding="utf-8"))
                 raw_lay = PlotLayout.model_validate(_lay_raw)
                 _unk = unknown_keys(PlotLayout, _lay_raw)
                 if _unk:

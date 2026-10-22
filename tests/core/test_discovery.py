@@ -96,7 +96,7 @@ def test_cli_plots_with_file_differs_from_global_dump():
     root = pathlib.Path(__file__).resolve().parents[2]
     def run(*args):
         return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args],
-                              capture_output=True, text=True, cwd=root)
+                              capture_output=True, text=True, encoding="utf-8", cwd=root)
     bare = run("plots")
     with_file = run("plots", "examples/resistivity_semiconductor.dat")
     assert bare.returncode == 0 and with_file.returncode == 0

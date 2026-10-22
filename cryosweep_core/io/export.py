@@ -2,6 +2,7 @@ from __future__ import annotations
 import csv, json, math, numbers, pathlib
 from cryosweep_core.fitting.transport import POWER_LAW_DECLINE_FLAGS, ARRHENIUS_DECLINE_FLAGS
 from cryosweep_core.fitting.heat_capacity import LOWT_LATTICE_KEYS
+from cryosweep_core.io.columns import rho_factor, UNIT_OHM_M, UNIT_OHM_CM
 
 
 #: First line of every Hall CSV comment block. MUST stay free of commas -- see
@@ -35,9 +36,9 @@ def _write_warning_block(stem, csv_path, warnings):
         return None
     body = f"# {_READ_HINT}\n" + "".join(f"# {w}\n" for w in warnings)
     p = pathlib.Path(csv_path)
-    p.write_text(body + p.read_text())
+    p.write_text(body + p.read_text(encoding="utf-8"), encoding="utf-8")
     wp = stem.with_suffix(".warnings.txt")
-    wp.write_text("\n".join(warnings) + "\n")
+    wp.write_text("\n".join(warnings) + "\n", encoding="utf-8")
     return str(wp)
 
 
@@ -72,8 +73,11 @@ def _export_hall(result, stem) -> dict:
               # 2026-09-14: sign confidence Phi(|R_H|/sigma) and the EXACT +-1 sigma
               # interval on n (a transform of the reciprocal, not a propagation) -- the
               # linearized carrier_n_sigma columns above are valid only for sigma << |R_H|
-              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)"]
-    with pp.open("w", newline="") as f:
+              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)",
+              # loop instance identity (appended, name-keyed safe): two loops measured at one
+              # temperature are two rows, told apart by these -- never by temperature alone
+              "loop_index", "n_loops_at_temperature", "t_start_h", "t_end_h"]
+    with pp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
         for p in pts:
             withheld = p.get("withheld") or {}
@@ -100,26 +104,30 @@ def _export_hall(result, stem) -> dict:
                         "sigma_degenerate": p.get("sigma_degenerate"),
                         "carrier_sign_confidence": p.get("carrier_sign_confidence"),
                         "carrier_n_ci_low (1/m^3)": p.get("carrier_n_ci_low"),
-                        "carrier_n_ci_high (1/m^3)": p.get("carrier_n_ci_high")})
+                        "carrier_n_ci_high (1/m^3)": p.get("carrier_n_ci_high"),
+                        "loop_index": p.get("loop_index"),
+                        "n_loops_at_temperature": p.get("n_loops_at_temperature"),
+                        "t_start_h": p.get("t_start_h"), "t_end_h": p.get("t_end_h")})
     out["points"] = str(pp)
     # Controller audit (d): the ladder RUNGS, not only their spread, one row per
     # (temperature, rung) -- a lone spread number says the window moved R_H by some
     # amount but not which window did it or how many rungs were excluded as unresolved.
     # A file/point with no ladder produces no sibling at all (`_export_mag`'s `if ladder:`
     # idiom), so nothing changes for a gated run or for hall_tdep (no ladder concept).
-    ladder_rows = [(p.get("temperature"), r) for p in pts for r in (p.get("r_h_ladder") or [])]
+    ladder_rows = [(p.get("temperature"), p.get("loop_index"), r)
+                   for p in pts for r in (p.get("r_h_ladder") or [])]
     if ladder_rows:
         lp = stem.with_suffix(".hall_ladder.csv")
-        with lp.open("w", newline="") as f:
+        with lp.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["temperature (K)", "f", "R_H (m^3/C)", "sigma (m^3/C)",
-                        "sigma_kind", "r2", "n_points", "unresolved"])
-            for T, r in ladder_rows:
+                        "sigma_kind", "r2", "n_points", "unresolved", "loop_index"])
+            for T, li, r in ladder_rows:
                 w.writerow([T, r.get("f"), r.get("R_H"), r.get("sigma"), r.get("sigma_kind"),
-                            r.get("r2"), r.get("n_points"), r.get("unresolved")])
+                            r.get("r2"), r.get("n_points"), r.get("unresolved"), li])
         out["hall_ladder"] = str(lp)
     cap = stem.with_suffix(".capabilities.csv")
-    with cap.open("w", newline="") as f:
+    with cap.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f); w.writerow(["name", "applicable", "reason"])
         for c in d.get("capabilities", []):
             w.writerow([c["name"], c["applicable"], c["reason"]])
@@ -127,7 +135,7 @@ def _export_hall(result, stem) -> dict:
     meta = {"source": result.provenance.file, "sha256": result.provenance.sha256,
             "hall_channel": d.get("hall_channel"), "thickness_m": d.get("thickness_m"),
             "longitudinal_source": d.get("longitudinal_source"), "config": result.provenance.config}
-    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
     out["meta"] = str(mp)
     wp = _write_warning_block(stem, pp, result.warnings)
     if wp:
@@ -166,8 +174,11 @@ def _export_hall_tdep(result, stem) -> dict:
               # 2026-09-14: sign confidence Phi(|R_H|/sigma) and the EXACT +-1 sigma
               # interval on n (a transform of the reciprocal, not a propagation) -- the
               # linearized carrier_n_sigma columns above are valid only for sigma << |R_H|
-              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)"]
-    with pp.open("w", newline="") as f:
+              "carrier_sign_confidence", "carrier_n_ci_low (1/m^3)", "carrier_n_ci_high (1/m^3)",
+              # 0.8.0-dev (KNOWN-ISSUES 47): the odd-part verdicts n rests on; the odd
+              # part itself, per |B|, is in the <stem>.odd_part.csv sibling
+              "odd_linearity", "odd_slope_rel_spread", "pair_flags"]
+    with pp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
         for p_ in pts:
             withheld = p_.get("withheld") or {}
@@ -199,10 +210,43 @@ def _export_hall_tdep(result, stem) -> dict:
                         "sigma_degenerate": p_.get("sigma_degenerate"),
                         "carrier_sign_confidence": p_.get("carrier_sign_confidence"),
                         "carrier_n_ci_low (1/m^3)": p_.get("carrier_n_ci_low"),
-                        "carrier_n_ci_high (1/m^3)": p_.get("carrier_n_ci_high")})
+                        "carrier_n_ci_high (1/m^3)": p_.get("carrier_n_ci_high"),
+                        "odd_linearity": p_.get("odd_linearity"),
+                        "odd_slope_rel_spread": p_.get("odd_slope_rel_spread"),
+                        "pair_flags": ";".join(p_.get("pair_flags") or [])})
     out["points"] = str(pp)
+    # KNOWN-ISSUES 47: the antisymmetric part is a measurement whether or not a carrier
+    # density is derived from it -- one row per (temperature, |B|), long format. Written only
+    # when some point has one (same idiom as the hall ladder sibling).
+    odd_rows = [(p_, i) for p_ in pts for i in range(len(p_.get("odd_fields_T") or []))]
+    if odd_rows:
+        op = stem.with_suffix(".odd_part.csv")
+        with op.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["temperature (K)", "field (T)", "R_asym/B (Ohm/T)",
+                        "rho_xy_odd (Ohm*m)", "odd_linearity", "pair_flags",
+                        "time_separation (h)",
+                        # stack integration: the same value in Ohm*cm, the unit of every
+                        # resistivity column the resistivity exports write, converted by
+                        # the one table (io.columns.rho_factor); appended last
+                        "rho_xy_odd (Ohm*cm)"])
+            to_cm = rho_factor(UNIT_OHM_M, UNIT_OHM_CM)
+            for p_, i in odd_rows:
+                rho = p_.get("rho_xy_odd_ohm_m") or []
+                rho_i = rho[i] if i < len(rho) else None
+                chk = next((c for c in (p_.get("pair_checks") or [])
+                            if abs(c.get("field_T", float("nan"))
+                                   - p_["odd_fields_T"][i]) < 1e-9), {})
+                w.writerow([p_.get("temperature"), p_["odd_fields_T"][i],
+                            p_["odd_slopes_ohm_per_T"][i],
+                            rho[i] if i < len(rho) else None,
+                            p_.get("odd_linearity"),
+                            ";".join(chk.get("flags") or []),
+                            chk.get("time_separation_h"),
+                            None if rho_i is None else rho_i * to_cm])
+        out["odd_part"] = str(op)
     cap = stem.with_suffix(".capabilities.csv")
-    with cap.open("w", newline="") as f:
+    with cap.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f); w.writerow(["name", "applicable", "reason"])
         for c in d.get("capabilities", []):
             w.writerow([c["name"], c["applicable"], c["reason"]])
@@ -212,7 +256,7 @@ def _export_hall_tdep(result, stem) -> dict:
             "sample_width_m": d.get("sample_width_m"),
             "longitudinal_source": d.get("longitudinal_source"),
             "config": result.provenance.config}
-    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
     out["meta"] = str(mp)
     wp = _write_warning_block(stem, pp, result.warnings)
     if wp:
@@ -227,7 +271,7 @@ def _export_resistivity(result, stem) -> dict:
     cp = stem.with_suffix(".curves.csv")
     fields = ["bridge", "curve_type", "held_field_oe", "held_temp_k",
               "direction", "x", "x_unit", "rho_ohm_cm"]
-    with cp.open("w", newline="") as f:
+    with cp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
         for b in d.get("bridges", []):
             ch = b["channel"]
@@ -246,7 +290,7 @@ def _export_resistivity(result, stem) -> dict:
     out["curves"] = str(cp)
     # 2) derived: per-bridge scalars
     dp = stem.with_suffix(".derived.csv")
-    with dp.open("w", newline="") as f:
+    with dp.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         # F1 (final-review): the four honesty columns are APPENDED last, so the original 13
         # keep their names and order (name-keyed readers unaffected; positional readers see
@@ -302,7 +346,7 @@ def _export_resistivity(result, stem) -> dict:
     out["derived"] = str(dp)
     # 3) capabilities
     cap = stem.with_suffix(".capabilities.csv")
-    with cap.open("w", newline="") as f:
+    with cap.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f); w.writerow(["name", "applicable", "reason"])
         for c in d.get("capabilities", []):
             w.writerow([c["name"], c["applicable"], c["reason"]])
@@ -311,30 +355,71 @@ def _export_resistivity(result, stem) -> dict:
     meta = {"source": result.provenance.file, "sha256": result.provenance.sha256,
             "app_version": result.provenance.app_version,
             "rho_source": d.get("rho_source", ""), "config": result.provenance.config}
-    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
     out["meta"] = str(mp)
     # 5) magnetoresistance: one row per grouped field loop
     mrp = stem.with_suffix(".mr_percent.csv")
-    with mrp.open("w", newline="") as f:
+    with mrp.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
+        # 0.8.0-dev: branch-paired even-part columns APPENDED (name-keyed readers unaffected).
+        # The legacy one-branch MR never travels without mr_odd_contaminated next to it.
         w.writerow(["channel", "held_temp_k", "max_abs_field_oe", "direction",
-                    "mr_percent_at_max_field", "low_confidence"])
+                    "mr_percent_at_max_field", "low_confidence",
+                    "mr_odd_contaminated", "mr_even_percent_at_max_field",
+                    "mr_even_max_abs_field_oe", "rho0_even", "rho0_source", "odd_fraction",
+                    "noise_fraction", "drift_per_hour", "drift_sigma_per_hour",
+                    "symmetrization_flags", "rho0_zero_field_tol_oe",
+                    "rho0_zero_field_tol_source",
+                    # stack integration: which loop instance the MR row describes
+                    "mr_loop_index", "n_loops_at_temperature"])
         for b in d.get("bridges", []):
             for c in b.get("rho_h_curves", []):
                 if c.get("mr_percent_at_max_field") is None:
                     continue
+                s = c.get("symmetrization") or {}
                 w.writerow([b["channel"], c.get("held_temp_k"), c.get("max_abs_field_oe"),
                             c.get("direction"), c.get("mr_percent_at_max_field"),
-                            c.get("low_confidence")])
+                            c.get("low_confidence"),
+                            ("" if c.get("mr_odd_contaminated") is None
+                             else c.get("mr_odd_contaminated")),
+                            _blank(s.get("mr_percent_at_max_field")),
+                            _blank(s.get("max_abs_field_oe")), _blank(s.get("rho_zero_field")),
+                            s.get("rho_zero_field_source", ""), _blank(s.get("odd_fraction")),
+                            _blank(s.get("noise_fraction")), _blank(s.get("drift_per_hour")),
+                            _blank(s.get("drift_sigma_per_hour")),
+                            ";".join(s.get("flags") or []),
+                            _blank(s.get("zero_field_tol_oe")),
+                            s.get("zero_field_tol_source", ""),
+                            c.get("mr_loop_index", 0), c.get("n_loops_at_temperature", 1)])
     out["mr_percent"] = str(mrp)
+    # 6) branch-paired even/odd curves: one row per main-branch field with a mirror reading
+    mep = stem.with_suffix(".mr_even.csv")
+    with mep.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["channel", "held_temp_k", "field_oe", "rho_even", "rho_odd",
+                    "mr_even_percent", "rho0_even", "rho0_source"])
+        for b in d.get("bridges", []):
+            for c in b.get("rho_h_curves", []):
+                s = c.get("symmetrization") or {}
+                if not s.get("applicable"):
+                    continue
+                for x, e, o, m in zip(s.get("field", []), s.get("rho_even", []),
+                                      s.get("rho_odd", []), s.get("mr_percent", [])):
+                    w.writerow([b["channel"], c.get("held_temp_k"), x, e, o, m,
+                                s.get("rho_zero_field"), s.get("rho_zero_field_source")])
+    out["mr_even"] = str(mep)
     return out
+
+
+def _blank(v):
+    return "" if v is None else v
 
 
 def _export_heatcapacity(result, stem) -> dict:
     d = result.data; out = {}
     # 1) fit params: one row per low-T model + the full-range fit
     fp = stem.with_suffix(".fit_params.csv")
-    with fp.open("w", newline="") as f:
+    with fp.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["fit", "model", "param", "value", "r2"])
         for mf in d.get("lowt_fits", []):
@@ -349,7 +434,7 @@ def _export_heatcapacity(result, stem) -> dict:
     # 2) comparison
     cp_ = stem.with_suffix(".comparison.csv")
     comp = d.get("comparison") or {}
-    with cp_.open("w", newline="") as f:
+    with cp_.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f); w.writerow(["param", "lowt", "full", "unit"])
         units = {"gamma": "J/(mol*K^2)", "theta_D": "K", "r2": ""}
         for k in ("gamma", "theta_D", "r2"):
@@ -358,7 +443,7 @@ def _export_heatcapacity(result, stem) -> dict:
     out["comparison"] = str(cp_)
     # 3) model curves (tidy long)
     mc = stem.with_suffix(".model_curves.csv")
-    with mc.open("w", newline="") as f:
+    with mc.open("w", newline="", encoding="utf-8") as f:
         # A curve spans more than its fit window (Debye-Einstein: 0 K to the highest data
         # temperature; low-T: T^2 = 0 to the window top). in_fit_window = 1 on the rows the
         # fit was judged on, 0 on the rows that are the model carried outside it. The flag
@@ -383,7 +468,7 @@ def _export_heatcapacity(result, stem) -> dict:
     pts = stem.with_suffix(".points.csv")
     Tcol = d.get("full_temperature") or d.get("temperature", [])
     Ccol = d.get("full_cp") or d.get("cp", [])
-    with pts.open("w", newline="") as f:
+    with pts.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f); w.writerow(["temperature (K)", "cp (J/(mol*K))"])
         for t, c in zip(Tcol, Ccol):
             w.writerow([t, c])
@@ -407,7 +492,7 @@ def _export_heatcapacity(result, stem) -> dict:
         # (same I11 disclosure as the TTO summary CSV).
         sug = d.get("entropy_rln_suggestion") or {}
         has_verdict = "matched" in sug
-        with ep.open("w", newline="") as f:
+        with ep.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             hdr = ["T", "S_total", "S_magnetic"] if has_mag else ["T", "S_total"]
             if has_verdict:
@@ -429,13 +514,13 @@ def _export_heatcapacity(result, stem) -> dict:
             "warnings": result.warnings, "comparison": comp,
             "full_fit_available": d.get("full_fit_available"),
             "config": result.provenance.config}
-    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True, default=str))
+    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True, default=str), encoding="utf-8")
     out["meta"] = str(mp)
     # 6) field-dependence CSV (only when >= 2 field groups)
     fg = d.get("field_groups", [])
     if len(fg) >= 2:
         fdp = stem.with_suffix(".field_dependence.csv")
-        with fdp.open("w", newline="") as fh:
+        with fdp.open("w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["field_oe", "model", "param", "value", "sigma", "identifiable",
                         "railed", "aicc", "bic", "r2", "n_lowt", "is_primary"])
@@ -464,7 +549,7 @@ def _export_heatcapacity(result, stem) -> dict:
     if d.get("schottky_enabled") and any(g.get("schottky", {}).get("attempted")
                                          for g in fg):
         sp = stem.with_suffix(".schottky.csv")
-        with sp.open("w", newline="") as fh:
+        with sp.open("w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["field_oe", "chosen_model", "param", "value", "sigma",
                         "delta_determined", "peak_covered", "railed", "aicc", "r2",
@@ -494,7 +579,7 @@ def _export_heatcapacity(result, stem) -> dict:
         out["schottky"] = str(sp)
     if d.get("transitions_enabled") and any(g.get("transition", {}).get("attempted") for g in fg):
         tp = stem.with_suffix(".transitions.csv")
-        with tp.open("w", newline="") as fh:
+        with tp.open("w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["field_oe", "form", "universality", "Tc", "Tc_sigma", "tc_determined",
                         "delta_aicc", "param", "value", "sigma", "advisories"])
@@ -538,7 +623,7 @@ def _export_acms(result, stem) -> dict:
         fields += ["chi_prime_molar", "chi_dprime_molar"]
     if has_mdc:
         fields += ["m_dc"]
-    with cp.open("w", newline="") as f:
+    with cp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields); w.writeheader()
         for c in curves:
             n = len(c.get("t") or [])
@@ -559,7 +644,7 @@ def _export_acms(result, stem) -> dict:
     fh = ["feature_type", "frequency_hz", "amplitude_oe", "field_oe", "direction",
           "tc_onset_k", "tc_mid_k", "drop_emu_per_oe", "chi_dprime_peak_t_k",
           "t_f_k", "prominence", "low_confidence", "reasons"]
-    with fp.open("w", newline="") as f:
+    with fp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fh, extrasaction="ignore"); w.writeheader()
         for c in curves:
             base = {"frequency_hz": c["frequency_hz"], "amplitude_oe": c["amplitude_oe"],
@@ -616,7 +701,7 @@ def _export_tto(result, stem) -> dict:
               "lorenz_ratio", "power_factor", "kappa_e_std", "kappa_ph_std",
               "lorenz_ratio_std"]
     lp = stem.with_name(stem.name + ".tto.csv")
-    with lp.open("w", newline="") as f:
+    with lp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
         for c in d.get("curves") or []:
@@ -657,7 +742,7 @@ def _export_tto(result, stem) -> dict:
     flags = ";".join(kf.get("quality_flags") or []) if kf else None
     window = (kf.get("window_k") or [None, None])[1] if kf else None
     sp = stem.with_name(stem.name + ".tto_summary.csv")
-    with sp.open("w", newline="") as f:
+    with sp.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=sh)
         w.writeheader()
         w.writerow({"rrr": _cell(rrr.get("rrr")),
@@ -720,12 +805,21 @@ def export_result(result, stem, fmt="csv") -> dict:
         units["inv_chi"] = d["inv_chi_unit"]
     n = len(d.get(point_cols[0], [])) if point_cols else 0
     rows = [{f"{c} ({units[c]})": d[c][i] for c in point_cols} for i in range(n)]
+    # An M(H)-only VSM file has no M(T) point columns at all: its measurement is the loops.
+    # Export them as the points table (one row per loop point, tagged with the loop's index
+    # and setpoint) rather than writing an empty file.
+    if not point_cols and d.get("loops"):
+        units = {"temperature": "K", "field": "Oe", "moment_per_fu": UNIT_HINTS["moment_per_fu"]}
+        rows = [{"loop_index": li, "temperature (K)": L["temperature"],
+                 "field (Oe)": h, "moment_per_fu (mu_B/f.u.)": m}
+                for li, L in enumerate(d["loops"])
+                for h, m in zip(L["field_oe"], L["moment"])]
     out = {}
     if fmt == "json":
-        p = stem.with_suffix(".points.json"); p.write_text(json.dumps(rows, indent=2)); out["points"] = str(p)
+        p = stem.with_suffix(".points.json"); p.write_text(json.dumps(rows, indent=2), encoding="utf-8"); out["points"] = str(p)
     else:
         p = stem.with_suffix(".points.csv")
-        with p.open("w", newline="") as f:
+        with p.open("w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else [])
             w.writeheader(); w.writerows(rows)
         out["points"] = str(p)
@@ -741,11 +835,11 @@ def export_result(result, stem, fmt="csv") -> dict:
     # though it holds `window_sensitive`. The spread rows are renamed self-describingly and
     # tagged `window_spread` so they can never be read as another fitted parameter with an
     # unknown error bar (U3: "spread != error bar, in EVERY rendering").
-    fit = d.get("fit") or {}             # None when a user fit window left too few points
+    fit = d.get("fit") or {}   # None: an M(H)-only file, or a user fit window left too few points
     ladder = d.get("cw_ladder") or []
     fp = stem.with_suffix(".fit_params.csv")
     fit_flags = ";".join(fit.get("quality_flags") or [])
-    with fp.open("w", newline="") as f:
+    with fp.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         header = ["param", "value", "sigma", "unit"]
         if ladder:
@@ -780,7 +874,7 @@ def export_result(result, stem, fmt="csv") -> dict:
     out["fit_params"] = str(fp)
     # derived-quantities table (the scalar fit outputs, same content, model-tagged)
     dq = stem.with_suffix(".derived.csv")
-    with dq.open("w", newline="") as f:
+    with dq.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f); w.writerow(["quantity", "value", "sigma", "unit", "model"])
         for k, v in fit.get("params", {}).items():
             w.writerow([k, v, fit.get("sigma", {}).get(k, ""), fit.get("units", {}).get(k, ""), fit.get("model", "")])
@@ -825,6 +919,6 @@ def export_result(result, stem, fmt="csv") -> dict:
     # an empty object would read as "we looked and there is none".
     if d.get("sample_inputs"):
         meta["sample_inputs"] = d["sample_inputs"]
-    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    mp = stem.with_suffix(".meta.json"); mp.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
     out["meta"] = str(mp)
     return out

@@ -49,7 +49,8 @@ source; the physics is reproducible from the formulas here.
 - **Multi-field M(T) and which ramp is THE Curie-Weiss fit** (2026-08-30): a multi-field M(T) is several temperature ramps at different held fields run back to back. The rolling-activity labeller gives them one label and the span-dominance guard then rejects the merged block (measured: temperature span 1192 vs field span 790, ratio 1.51 < the required 5.0), so the whole sweep was discarded. `find_blocks` now attempts a **recovery pass** on any block the guard rejects: split it on the plateaus of the confounding (runner-up by span) axis and keep the pieces that pass the same guard, which isolates one held field per block. Recovery only ever examines already-rejected blocks — but note it is NOT behaviour-neutral, because a file whose `find_blocks` was previously EMPTY now gets blocks, which suppresses `segment_sweeps`' whole-frame fallback. Multi-field files therefore need a rule for **which** ramp is the reported CW fit, and neither point count nor field alone is defensible: on a real file the 40 kOe ramp beat the 500 Oe ramp by ONE point and silently moved θ, while the lowest-field (100 Oe) ramps on another real file span only 2–50 K and fit to θ = −216 K at r² = 0.87 against −30 K at r² = 0.99 for the full-range ramps. The rule is therefore **two-stage**: keep only ramps covering ≥50 % of the file's temperature range (a CW fit over a truncated window is not a CW fit), then take the **lowest |field|** among them (CW wants low-field linear response; 10 T is not), size breaking ties. Single-field files have one candidate class and are unchanged.
 - **Multi-field M(T): one physical field, one curve** (2026-08-31): a held-field label is decided ACROSS blocks, not per block. `setpoint_key` bins to the nearest integer regardless of magnitude, so on a real file two blocks of the SAME 40 kOe ramp (masked medians 40000.8870 and 39999.5860 — 3 parts in 10⁵ apart) were labelled `40001` and `40000` and drawn as two M(T) curves. `cluster_field_setpoints` (`cryosweep_core/grouping.py`) single-link-clusters the medians actually present — no bin edges to straddle — then labels each cluster with `setpoint_key(cluster median)`: cluster to GROUP, round to LABEL, so legends and CSV cells keep round numbers instead of `499.9 Oe`. `setpoint_key` itself is unchanged (temperature setpoints ride on it). The `t_blocks` ramp split also uses `min_len=5` at this call site (module default 3 untouched): a 3-point "warming" run inside a 116-point cooling ramp at 294.8–300.0 K is a noise turnaround, not a measurement. Measured effect: the gate file goes 7 blocks / 4 labels / 1 fragment → **5 blocks / 3 labels / 0 fragments**; a second real file 23 → 11 blocks; the MPMS oracle file is unchanged. Both defects PRE-DATE the multi-field recovery — they were computed and then discarded by the "no temperature sweep found" early return, so they were invisible rather than absent. **Not fixed by this, and not caused by it:** on that file one 40 kOe branch has χ crossing zero 18 times above 200 K (χ_min = −1.08×10⁻⁵), so 1/χ swings between −1.0×10⁶ and +1.4×10⁶ and the 1/χ panel shows vertical stripes. That is a reciprocal-of-near-zero rendering issue, independent of segmentation, and was initially misattributed to the fragments.
 - **1/χ display guard** (2026-08-31): 1/χ is the reciprocal of a measured quantity, so wherever χ passes through zero the inverse diverges and a handful of noise points set the whole axis. Measured on the real multi-field file: one 40 kOe branch has χ crossing zero **18 times above 200 K** (χ_min = −1.08×10⁻⁵, ~10⁻⁶ of the sample's typical χ) and 1/χ swings between −1.0×10⁶ and +1.4×10⁶, drawing vertical stripes across the panel and flattening every real curve onto the axis. The `inverse_chi` and `vsm_chi_t` series therefore blank 1/χ wherever |χ| < 10⁻³ × median(|χ|) **over the whole file** — the file, not the block, because the offending block is *mostly* near-zero χ so its own median is already tiny and a per-block rule never fires. **Display only:** `data['inv_chi']` and the CSV still carry every raw value, and the Curie-Weiss fit is unaffected. The threshold is deliberately loose and is NOT finely tuned — the measured drop count is identical for any rel from 10⁻⁴ to 10⁻² (73 of 731 points on the affected file, **0** on both other real VSM files, so their gallery figures stay byte-identical); a test pins that insensitivity, because if it ever becomes sensitive the noise/signal separation has narrowed and the rule needs rethinking rather than retuning.
-- **Curie-Weiss window ladder** (uncertainty honesty, 2026-08-10): the CW fit is repeated on T≥{25, 50, 100, 150, 200} K rungs (≥10 pts each; a rung is skipped unless its cutoff sits >20 K below T_max); `cw_ladder` carries per-rung θ/μ_eff/σ/r²/n, and `theta_spread_k`/`mu_eff_spread` = max−min across rungs **plus the full fit** (the full fit's displacement from the rungs is the signal). Spread > max(3σ_θ of the full fit, 2 K floor) ⇒ `window_sensitive` quality flag, which also halves the reported confidence. **The spread is window sensitivity, not an error bar** — it is never written with `±`. The **reported θ does not move**: the headline, the plot annotation and every exported number stay the full-window fit's θ; the ladder is context, not a re-window. GUI: `θ = −50.3 K (full-window fit — REPORTED) — WINDOW-SENSITIVE: θ(full→200 K) = −50.3→−37.5; T≥25 K rung gives −42.2; spread 12.7 K; σ_stat 0.99 K (fit scatter only, not the uncertainty on θ)`. `fit_params.csv` appends `sigma_kind` (`fit_scatter_stat` vs `window_spread`) and `flags` columns, and names the spread rows `theta_window_spread_not_an_error_bar`. Measured on the real MPMS file: θ_full = −50.267 ± 0.989 while every rung sits at −42.2 … −37.5, spread 12.72 K ≈ 13× the statistical σ, with r² ≥ 0.9965 at every rung — **r² cannot warn you**. A low-T-dominated fit whose rungs drift monotonically also warns that the low-T rows are likely outside the paramagnetic regime.
+- **Re-mounts and repeated sessions** (0.8.0-dev): no M(H) loop or M(T) block spans a time gap longer than `StabilityCfg.max_gap_s` (see "Time gaps and loop instances" under Hall Effect). Without it, an M(H) branch interrupted by a re-mount would be joined to the rows measured after it. Each loop carries `t_start_h`, so repeated loops at one temperature are told apart by when they were measured; a warning names the gaps.
+- **Curie-Weiss window ladder** (uncertainty honesty, 2026-08-10): the CW fit is repeated on T≥{25, 50, 100, 150, 200} K rungs (≥10 pts each; a rung is skipped unless its cutoff sits >20 K below T_max, and a rung that selects the same points as the full fit or a lower rung is dropped — it is not a different window); `cw_ladder` carries per-rung θ/μ_eff/σ/r²/n, and `theta_spread_k`/`mu_eff_spread` = max−min across rungs **plus the full fit** (the full fit's displacement from the rungs is the signal). Fewer than two distinct rungs ⇒ both spreads are `null`, never 0.0, and the fit carries `ladder_incomplete`: on a file measured only at 250–320 K every fixed rung used to select the full data set, giving five identical rungs and a spread of exactly 0.0 that read as "window-stable" while an independent T_min scan can move θ substantially. Spread > max(3σ_θ of the full fit, 2 K floor) ⇒ `window_sensitive` quality flag, which also halves the reported confidence. **The spread is window sensitivity, not an error bar** — it is never written with `±`. The **reported θ does not move**: the headline, the plot annotation and every exported number stay the full-window fit's θ; the ladder is context, not a re-window. GUI: `θ = −50.3 K (full-window fit — REPORTED) — WINDOW-SENSITIVE: θ(full→200 K) = −50.3→−37.5; T≥25 K rung gives −42.2; spread 12.7 K; σ_stat 0.99 K (fit scatter only, not the uncertainty on θ)`. `fit_params.csv` appends `sigma_kind` (`fit_scatter_stat` vs `window_spread`) and `flags` columns, and names the spread rows `theta_window_spread_not_an_error_bar`. Measured on the real MPMS file: θ_full = −50.267 ± 0.989 while every rung sits at −42.2 … −37.5, spread 12.72 K ≈ 13× the statistical σ, with r² ≥ 0.9965 at every rung — **r² cannot warn you**. A low-T-dominated fit whose rungs drift monotonically also warns that the low-T rows are likely outside the paramagnetic regime.
 
 ### AC Susceptibility (ACMS)
 
@@ -63,7 +64,7 @@ source; the physics is reproducible from the formulas here.
 
 ### Thermal Transport (TTO)
 
-- **Format:** `BYAPP,THERMAL_TRANSPORT` files carry four instrument-computed quantities per row — Conductivity (W/K-m), Seebeck Coef. (µV/K), Resistivity (Ohm-m) and Figure of Merit ZT, each with a Std.Dev. column. `Conductivity (W/K-m)`/`Seebeck Coef.`/`Resistivity (Ohm-m)`/`Figure of Merit ZT` canonicalize to kappa/seebeck/rho_tto/zt; `Sample Temp. (K)` was added to the temperature variants for this probe. Detection is a `BYAPP` token plus a raw-name fingerprint (the detector compares RAW lower-cased column names, never `_norm` output).
+- **Format:** `BYAPP,THERMAL_TRANSPORT` files carry four instrument-computed quantities per row — Conductivity (W/K-m), Seebeck Coef. (µV/K), Resistivity (Ohm-m) and Figure of Merit ZT, each with a Std.Dev. column. `Conductivity (W/K-m)`/`Seebeck Coef.`/`Resistivity (Ohm-m)`/`Figure of Merit ZT` canonicalize to kappa/seebeck/rho_tto/zt; `Sample Temp. (K)` was added to the temperature variants for this probe. `Resistivity (<unit>)` is read in the unit its label names (Ω·m, Ω·cm, … — the same `rho_factor` table as the resistivity probe) and carried in Ω·m; `Resist Std.Dev.` takes the unit of the column beside it; an unrecognised unit leaves ρ unmapped (reported absent, as on `tto_norho`). TTO has no R + geometry fallback. Detection is a `BYAPP` token plus a raw-name fingerprint (the detector compares RAW lower-cased column names, never `_norm` output).
 - **No user inputs** (`needs = ()`): sample geometry (lead separation, cross-section, emissivity) rides in the header INFO block, so κ and ρ are already absolute.
 - **κ** = thermal conductivity (W·K⁻¹·m⁻¹), instrument-computed from heater power, ΔT and geometry. **S** = Seebeck coefficient (µV/K). **ZT** = S²T/(ρκ) — the instrument column is reported as measured, not recomputed (verified self-consistent on the real file to 4 digits).
 - **Wiedemann-Franz:** κ_e = L₀T/ρ with L₀ = 2.443×10⁻⁸ W·Ω·K⁻² (Sommerfeld value); κ_ph = κ − κ_e. **Lorenz ratio** L/L₀ = κρ/(L₀T): ≈ 1 elastic/electron-dominated, > 1 phonon contribution, < 1 inelastic scattering (κ_ph then negative — reported as computed, never clipped).
@@ -94,16 +95,35 @@ source; the physics is reproducible from the formulas here.
 
 **Analysis quantities (capability-gated by present data):**
 - **AC Transport (ACT) option:** the `BYAPP,ACTRANSPORT` format is detected as the same `resistivity` probe (multi-token detector). Its resistivity lives in `Res. chN (ohm-cm)` (channels ch1/ch2), already in Ω·cm, so the instrument-column path uses ×1 — vs the QD Resistivity option's `Bridge N Resistivity (Ohm-m)` which uses ×100. The conversion is unit-aware (`Ohm-m`→×100, `Ohm-cm`→×1).
-- **ρ source**: geometry recompute ρ = R·(w·t)/L (Ohm·cm, R from `Bridge N Resistance (Ohms)`) when sample geometry supplied; else the instrument `Bridge N Resistivity (Ohm-m)` column ×100. Empty bridges are skipped.
+- **ρ source** (one rule for the resistivity probe and both Hall analyzers' ρ_xx): **ρ = R·A/L**, R from `Bridge N Resistance (Ohms)`, A the current-carrying cross-section (`--area-mm2`, or `--width-mm` × `--thickness-mm`; contradictory values are rejected), L the voltage-contact distance (`--length-mm`); `RunConfig.geometry`, mm / mm². Precedence:
+  1. **complete user geometry** + a resistance column → ρ = R·A/L, `rho_source: "geometry"` (Hall: `rho_xx_source`), flag `rho_from_resistance_and_geometry`, the geometry echoed in `geometry` (Hall: `rho_xx_geometry`). It wins over the instrument column because that column is R × the *header's* geometry, which is often unset (Cross Section = Length = 1, below) and then scale-arbitrary. Where a recognised column also exists, `rho_column_consistency` = median(ρ_column / (R·A/L)) is reported and flagged `rho_column_geometry_mismatch` (with a warning) beyond ±3 % (`RHO_CONSISTENCY_TOL`): the instrument derives its column from the same R (ratio constant to 10⁻¹²), so a disagreement is a wrong geometry or a wrong header unit, never noise.
+  2. else the instrument `Bridge N Resistivity (<unit>)` column × f(unit) (below).
+  3. else, when a resistance column carries data: **gated**, `gate[].need = "sample_geometry"`, naming the flags (`--area-mm2 0.25 --length-mm 1.5`). Hall: mobility declines with the existing `rho_xx_unit_unrecognized` / `rho_xx_channel_missing` reasons, whose text names the same flags. A geometry is never guessed, and the header's `SampleN Cross Section` / `Length` are not used as an input (they are what the instrument column already carries).
+
+  Units: the QD header's `SampleN Cross Section` / `Length` are mm² / mm — ρ_column/R equals the header's A/L (to rounding). Hall's `--thickness` (R_H = slope × d, ρ_xy = R_xy·d) is a separate input — the extent along B — and is not taken from, nor replaced by, this geometry. Empty bridges are skipped.
+- **Resistivity column units** (KNOWN-ISSUES 43): MultiVu writes `Bridge N Resistivity` and `Bridge N Std. Dev.` in the sample's configured unit (`INFO, <unit>, SampleN Units`) — `Ohm-cm` as readily as `Ohm-m`. The unit is read from each column's own label (raw name, so `µ`/`Ω`/`·` survive) and converted by one table, `io.columns.rho_factor`: ρ[Ω·cm] = f·ρ[unit] with f = 100 (Ω·m), 1 (Ω·cm), 10⁻³ (mΩ·cm), 10⁻⁶ (µΩ·cm), 10⁻¹ (mΩ·m), 10⁻⁴ (µΩ·m); ρ_xx[Ω·m] = f/100·ρ[unit]. The std column is converted by its own label, not assumed to share ρ's. An unrecognised or missing unit has no factor: ρ, ρ_xx and the instrument σ decline rather than assume Ω·m.
 - **RRR** (residual resistivity ratio): RRR = ρ(T_high)/ρ(T_low) on the widest zero-field (|H|<50 Oe) ρ(T) ramp; endpoints = median of the 5 physical points nearest each T-extreme. Higher = cleaner sample.
-- **Magnetoresistance**: MR% = [ρ(H_max) − ρ(0)] / ρ(0) × 100 per field loop; ρ(0) interpolated at H=0 over the loop's physical points. Flagged low-confidence when ρ(0) < noise floor.
+- **Magnetoresistance (legacy, one branch)**: MR% = [ρ(H_max) − ρ(0)] / ρ(0) × 100 per field loop on the widest ramp; ρ(0) interpolated at H=0 over the loop's physical points. Flagged low-confidence when ρ(0) < noise floor. It contains any odd-in-field signal the contacts pick up; `mr_odd_contaminated` says when that odd part is resolved (next item) — the field is kept unchanged, never silently replaced.
+- **Field symmetrisation of longitudinal channels: pickup, hysteresis, choice of ρ(0)** (`symmetrization` on every ρ(H) loop; capability `mr_field_symmetrization`; code `analyzers/field_symmetrization.py`).
+  - *Why.* Voltage contacts that are not exactly opposite each other pick up a fraction α of the Hall voltage, R = R_xx(B) + α·[R₀B + R_s·M(B)]. In a ferromagnet the pickup is odd under (B, M) → (−B, −M) and hysteretic, so plain field-sorted symmetrisation of one branch does not remove it — at a given B the two branches are in opposite magnetic states. The pickup can therefore reverse the sign of the one-branch MR (`rho_mr_fm_synth.dat` is built that way).
+  - *Branch pairing.* `main` = the sweep that runs from one field extreme to the other (+B_max → −B_max in the usual protocol); `comp` = the opposite-direction branch: the return sweep after it, completed — only for fields the return does not reach — by the virgin curve before it (flag `virgin_branch_paired`; below the coercive field the virgin state is not the mirror of the main branch, so the low-field even curve is approximate there, while the MR at saturating fields is exact). Each reading is paired with its time-reversal mirror:
+    E(B) = [R_main(B) + R_comp(−B)] / 2,   O(B) = [R_main(B) − R_comp(−B)] / 2,
+    with R_comp linearly interpolated at −B (a mirror that misses the comp range by < 0.1 % of max|B| — setpoint jitter at ±B_max — counts as inside; no other extrapolation). Without hysteresis this reduces to ordinary symmetrisation, so one code path serves paramagnets and ferromagnets.
+  - *Drift.* Before pairing, a linear time drift is fitted from readings repeated in the same saturated state: R = f_side(B) + k·(t − t̄) on |B| ≥ `mr_drift_bmin_oe` (default 1 T), f_side a quadratic per field sign shared by the ≥ 2 branches that visit that side (degree lowered when under-determined). k (`drift_per_hour` ± `drift_sigma_per_hour`) is removed from every reading; the corrected values are referred to the loop's mean time t̄. No `Time Stamp (sec)` column, or no side visited twice at saturation → `drift_not_estimable`, no correction (never a guessed rate). Raise `mr_drift_bmin_oe` above the closure field of hard magnets.
+  - *ρ(0).* **ρ(0) = [R_main(0) + R_return(0)] / 2 from measured zero-field readings** of opposite remanent state, so the odd part cancels (`rho_zero_field_source = "measured"`). A reading counts as zero-field at |B| ≤ tol, where by default **tol = min(½·ΔB₀, 500 Oe)** per loop and ΔB₀ is the median main-branch field step among the readings nearest 0 T. A reading within half a step *is* the sweep's zero-field point. The 500 Oe cap keeps coarse loops honest: a coarse loop whose readings nearest 0 T lie a few hundred Oe away gets 500 Oe. A fine-step soft-magnet loop with 10 Oe steps gets 5 Oe, so a reading already past its coercive field (e.g. +40 Oe at H_c = 20 Oe) cannot pass as a zero-field reading of the opposite remanent state. A number in `mr_zero_field_tol_oe` overrides the rule. The tolerance used is reported per loop as `zero_field_tol_oe`, and `zero_field_tol_source` says whether it is `auto` or `config`. The larger |B| actually used is reported as `rho_zero_field_max_abs_oe`. Fallback when a branch has no such reading: that branch is interpolated to B = 0 **on its own** (each keeps its remanent state), flag `rho0_interpolated`. E(B) is never interpolated across B = 0: between the coarse low-field mirror readings it cuts through the reversal and the low-field cusp (that alone can move the high-field MR noticeably). Neither branch reaching nor bracketing 0 → `rho0_unavailable`: the odd diagnostic stands, the MR is not reported.
+  - *MR.* MR(B) = E(B)/ρ(0) − 1 on the measured main-branch fields (`field`, `rho_even`, `rho_odd`, `mr_percent`); `mr_percent_at_max_field` = MR at b = the largest |B| reached on both signs, averaged over +b and −b (`max_abs_field_oe` = b; `one_sided_even_part` when E exists on one sign only).
+  - *Odd part as a diagnostic.* `odd_max_abs` = max|O|, `odd_fraction` = max|O|/ρ(0), `noise_fraction` = σ/ρ(0) with σ = 1.4826·MAD(Δ²R_main)/√6 (single-reading scatter from robust second differences along the sweep). The odd part is **resolved** (`odd_significant`, and `mr_odd_contaminated = true` on the legacy MR) when ≥ 2 readings have |O| > 3σ/√2 + ½·(linear-interpolation bound of the comp branch, |f''|/2·(x−a)(b−x)) — so the chord error of a coarse return branch through a curved even MR is not mistaken for pickup.
+  - *Gates (decline, never guess).* Unipolar sweep (either polarity below 50 % of max|B|) → `applicable: false`, flags `unipolar`, `odd_not_removed`, `mr_odd_contaminated = null` (unknown, not clean). No return sweep after the full branch (`no_return_branch`): the virgin curve alone is not the mirror. More than one loop in a loop instance (`multiple_loops_in_group`): the branches cannot be paired unambiguously. The separation runs per *loop instance* — the field-sweep Hall rule ("Time gaps and loop instances"): a new instance starts at a time gap, a field sweep at another temperature, or a temperature excursion > `hall.temp_interval` between two sweeps at the setpoint. A setpoint measured in several instances is separated on the instance that holds the widest ramp (the one the legacy one-branch MR comes from), reported as `mr_loop_index` of `n_loops_at_temperature` with flag `repeat_loop_at_temperature`; branches of different instances are never paired. Repeated loops back to back with nothing between them are one instance and still decline. Fewer than 3 mirror pairs (`no_mirror_overlap`).
+  - *Checked against an independent implementation of the same formulas;* the remaining differences come from the end-point convention (clamping E(−B_max) to the last strictly paired field of a coarse return branch).
+  - *Off switch.* On by default. `resistivity.mr_symmetrization = false` (CLI `--no-mr-symmetrization`) turns it off. Every loop then carries `symmetrization.applicable = false` with flag `disabled_by_user`, `mr_odd_contaminated` is null (unknown), and the capability says the user disabled it. The one-branch MR is unchanged.
+  - *Not done here (see ROADMAP):* the butterfly flag (magnon-MR cusp following B·M), dropping the first reading after a temperature change, an MR-vs-T plot of the even value, and per-loop excitation checks.
 - **Metal vs insulator**: sign of robust dρ/dT — metallic if ρ(high-T) > ρ(low-T), else insulating.
 - **Power-law / Fermi-liquid fit**: ρ = ρ₀ + A·Tⁿ on the metallic low-T (≤30 K) ramp (n≈2 Fermi liquid, n≈5 phonon Bloch-Grüneisen limit); residual ρ₀ = intercept. The fit normalizes ρ before `curve_fit` so it is scale-invariant (geometry vs instrument units give the same n/r²).
 - **Generic linear fit**: slope/intercept/r² over the low-T window.
 - **Resistive superconducting Tc** (capability-gated, per ρ(T) ramp): normal-state ρ_N = median ρ over the top-20%-of-T plateau (finite ρ>0, ≥5 pts); reported only when min ρ over the bottom 10% of T < 2%·ρ_N and ρ_N > noise floor. Criteria = first upward crossings from the low-T side: T_c^onset (90%·ρ_N), T_c^mid (50%, THE Tc), T_c^zero (10%). Low confidence when the drop spans <5 points or plateau CV > 20%. **Narrowness gate** (integrity): declines (reports nothing) when the onset→zero span exceeds 0.5×T_c^mid — a real transition is narrow, whereas a clean non-SC metal's steep Bloch-Grüneisen falloff (high RRR, low Θ_D) coasts below the 2%·ρ_N floor without one; only applied when the plateau is trustworthy (CV ≤ 20%), so a noisy-plateau transition stays low-confidence rather than being wrongly declined.
 - **Robustness**: all computations filter to finite ρ>0 first (raw files contain negative/sentinel rows).
 - **Power-law cutoff ladder** (uncertainty honesty, 2026-08-10): the ρ = ρ₀ + A·Tⁿ fit is repeated at cutoffs T ≤ {10, 15, 20, 30} K (primary = the shipped ≤30 K fit, byte-identical); `power_law_ladder` carries per-rung n/σ/r²/n_pts and `power_law_n_spread` = max−min. Spread > max(3σ_n, 0.05 absolute floor) ⇒ `window_sensitive` flag — **window sensitivity, not an error bar** (measured: dc-ρ n moves 0.269 ≈ 20× the pcov σ 0.013 between the 10 K and 30 K cutoffs). `window_sensitive` does **not** revoke the `power_law_fit` capability (`n_at_bound` and `rho0_unresolved` still do). GUI row uses the TTO idiom: `n ≈` to 1 dp when sensitive, no `±`, a `flags:` clause, `σ_stat` last and qualified. `.derived.csv` carries `power_law_n_sigma`, `power_law_n_spread` and `power_law_flags` in the same row as `power_law_n`, so the exported number never travels bare.
-- **RRR σ** (2026-08-10): σ_RRR = RRR·√((σ_hi/ρ_hi)² + (σ_lo/ρ_lo)²), endpoint σ = 1.2533·median(instrument ρ-std of the k=5 endpoint rows)/√k (1.2533 = √(π/2), the median-vs-mean standard-error factor). It is **instrument-derived**, not a fit σ — it is labeled as instrument noise wherever it is shown (`RRR ± σ (σ_inst — instrument noise; excludes ramp/endpoint choice)`) and it excludes the dominant systematic, which is *which ramp and which endpoints*. Uses the instrument std columns (`rho_std_bridge{N}` Ohm-m / `rho_std_ch{N}` Ohm-cm) on the same widest-ramp rows as RRR itself; scale-invariance of the ratio makes it valid for geometry-ρ too. `None` (never NaN) when std columns are absent; exported as `rrr_std`.
+- **RRR σ** (2026-08-10): σ_RRR = RRR·√((σ_hi/ρ_hi)² + (σ_lo/ρ_lo)²), endpoint σ = 1.2533·median(instrument ρ-std of the k=5 endpoint rows)/√k (1.2533 = √(π/2), the median-vs-mean standard-error factor). It is **instrument-derived**, not a fit σ — it is labeled as instrument noise wherever it is shown (`RRR ± σ (σ_inst — instrument noise; excludes ramp/endpoint choice)`) and it excludes the dominant systematic, which is *which ramp and which endpoints*. Uses the instrument std columns (`rho_std_bridge{N}` in its header's unit / `rho_std_ch{N}` Ohm-cm) on the same widest-ramp rows as RRR itself; scale-invariance of the ratio makes it valid for geometry-ρ too. `None` (never NaN) when std columns are absent; exported as `rrr_std`.
 - **Geometry-unset warning** (2026-08-10): header `SampleN Cross Section = 1` / `Length = 1` means the user never set geometry in the PPMS software, so when `rho_source = "instrument_column"` the ρ column is resistance × an arbitrary factor. The analyzer keeps reporting but warns: **ratios (RRR, MR%) are unaffected** (verified — RRR is 18.5227 under none / partial / full geometry); **absolute ρ and the power-law residual ρ₀ are scale-arbitrary**. Remedy: enter width/thickness/length, which switches `rho_source` to `"geometry"`. Partial geometry still falls back to the instrument column by design.
 - **Activated transport (Arrhenius fit)** (2026-09-05, capability `activated_transport`): on an insulating zero-field ρ(T) ramp, OLS of ln ρ vs 1/T gives ρ = ρ₀·exp(E_a/k_BT) with **E_a = k_B × slope, reported in meV as measured**. **The factor-of-two trap is the whole point of this fit's design**: for *intrinsic* conduction ρ ∝ exp(+E_g/2k_BT), so the band gap is **E_g = 2·E_a** — but for *extrinsic* conduction the activation is a donor/acceptor level and the factor is 1 (or ½ under compensation), and **transport data alone cannot tell the regimes apart**. People have published half-gaps as gaps and gaps as half-gaps because a script silently multiplied (or didn't). The analyzer therefore never converts silently: the only gap field anywhere — JSON, CSV, figure, GUI — is named `e_g_assuming_intrinsic_mev`, so the assumption travels with the number. The figure annotation spells it out: `E_g = 2·E_a (only if intrinsic)`.
   - **Window ladder** (same honesty idiom as the power-law/κ_ph ladders): the fit repeats on T ≥ quantile-{0, 25, 50, 75}% windows (activation is a high-T statement; rungs shrink from the low-T side, where freeze-out and hopping curvature live); `arrhenius_ea_spread_mev` = max−min over unflagged rungs; spread > max(3σ, 1 meV floor) ⇒ `window_sensitive`. **On Mott-VRH data the Arrhenius fit still returns a slope on every window — the drift across windows is how it self-identifies as the wrong model** (measured on the VRH control, T₀ = 10⁶ K: E_a runs 24.0 → 45.1 meV across rungs — spread 16.0 meV over unflagged rungs against per-rung σ ≈ 0.2–0.4 meV — while Arrhenius r² is 0.968 on the full window, so **r² cannot warn you; only the window drift does**). The floor is deliberately loose, not tuned: verdicts are identical for any floor 0.5–2 meV (pinned by test, the 1/χ-guard convention).
@@ -202,6 +222,45 @@ is the point: it is what the fitted parameters imply there.
   `AUTO_SCAN_CAP` = 10 leading rows, so its blast radius is bounded however broken a file's
   head is; a row that cannot be judged at all — no usable R, no reported sigma — is KEPT,
   since absence of evidence is not evidence.
+- **Time gaps and loop instances** (0.8.0-dev). Antisymmetrisation pairs R(+B) with R(−B)
+  of **one** measurement; pairing readings from two measurements of the same temperature
+  assumes the offset, the excitation and the sample state did not change in between, and
+  nothing guarantees that. Two rules enforce it:
+  1. **Time-gap guard** (all probes that segment: `segment_sweeps`, the VSM block
+     classifier). Two consecutive timed rows more than `StabilityCfg.max_gap_s` apart
+     (default 1800 s, `--max-gap-s`, 0 = off; `Time Stamp (sec)` or `Time` column; a
+     backwards jump counts) are never in one sweep or block. A file without timing is never
+     split. Example: if a few rows logged before the contacts settled end
+     mid-sweep and the next loop, hours later, continues in the same direction, the sweep
+     would continue across the pause and that loop's Stage B R_H could be off by orders of magnitude; an
+     M(H) block interrupted by a re-mount is the same case. The threshold is a trade-off,
+     not a constant of nature: PPMS cadence inside a sweep is typically seconds to
+     minutes, but slow temperature ramps can pause for several minutes inside one M(T)
+     ramp. The default leaves a wide margin over that and still splits gaps of hours.
+  2. **One point per loop instance** (field-sweep `hall`). Field segments are clustered by
+     held temperature as before, then split into instances: a segment starts a new instance
+     of its temperature when a field sweep at another temperature, a time gap, or a
+     temperature excursion of more than `HallCfg.temp_interval` (1 K) lies between it and
+     the previous segment at that temperature. Exception: two consecutive instances with no
+     time gap between them are joined again when at least one does not reach both field
+     signs (|B| > 50 Oe each way) — a one-sided piece cannot be antisymmetrised alone, and a
+     loop measured as a −B half, other temperatures, then the +B half must still give one
+     R_H (flag `one_sided_sweeps_joined`). Each instance is antisymmetrised and fitted
+     on its own and carries `loop_index` (0, 1, … in time order), `n_loops_at_temperature`,
+     `t_start_h`/`t_end_h` (hours after the file's first timed row) and the flag
+     `repeat_loop_at_temperature`. Merging two series measured under different conditions
+     (e.g. another excitation current, hours apart) can move R_H by an order of magnitude
+     from either instance.
+     `--combine-repeat-loops` (opt-in) joins the instances at one temperature only when
+     (a) the instrument-reported excitation medians agree within 10 % (where the file has
+     the column; else `repeat_loops_excitation_mismatch`) and (b) every pair's even parts
+     E(|B|) = [R(+B) + R(−B)]/2 agree within noise: with D = E_i − E_j on the common |B|
+     grid (the sample's even magnetoresistance cancels), |mean D| ≤ 3·sd(D)/√n (else
+     `repeat_loops_offset_mismatch`). (a) is needed because loops at different
+     excitation currents can have even parts that agree within noise, which (b) alone
+     would accept. Instances without both field signs have no even part and never combine.
+     A combined point carries `repeat_loops_combined`; the test can refuse a combination,
+     never alter a loop.
 
 ### Anomalous Hall effect (recognized, deferred)
 
@@ -256,6 +315,73 @@ anomalous term inflates the *low*-field slope, so its signature is a ratio **abo
 this sample stiffens at high field instead. Two temperatures, one sample, raw Bridge-1
 signal — an argument that the deferral loses nothing *here*, not a claim about the
 material.
+
+### Temperature-dependent Hall: when the odd part is not R₀·B
+
+`hall-tdep` builds R(T) curves at fixed fields and antisymmetrizes ±B pairs at each common
+temperature: R_asym(B, T) = [R(+B, T) − R(−B, T)]/2. The antisymmetric resistivity
+**ρ_xy,odd(B, T) = R_asym · d · geometry_sign** (Ω·m) is a measurement and is always published,
+per |B| (`point.odd_fields_T`, `point.rho_xy_odd_ohm_m`, `point.odd_slopes_ohm_per_T` =
+R_asym/B; CSV `<stem>.odd_part.csv`, ρ_xy,odd in Ω·m and, converted by `io.columns.rho_factor`, in Ω·cm), together with R_H = slope × d. The **carrier density
+n = 1/(e|R_H|) and the mobility are derived only when two further conditions hold**; otherwise
+they are withheld (kept under `point.withheld`) with a machine-readable reason in
+`point.derived_flags` (KNOWN-ISSUES 47).
+
+**1. The odd part must be linear in B.** The ordinary Hall term gives R_asym = (R₀/d)·B
+exactly, so every per-field slope k_i = R_asym(B_i)/B_i equals the through-origin slope
+k₀ = Σ B_i R_asym,i / Σ B_i². The point is **linear** iff, for every i,
+
+**|k_i − k₀| ≤ max(tol · |k₀|, 3 · σ_asym,i / B_i)**
+
+with tol = `hall.tdep_linearity_rel_tol` (default 0.2) and σ_asym,i the instrument sigma of
+the antisymmetrized point where the file has a std-dev column (the residual sigma of the same
+fit would be circular). `point.odd_slope_rel_spread` = max_i |k_i − k₀| / |k₀| is reported
+either way. Fewer than two |B| values, or |B| values less than a factor 1.5 apart, cannot test
+linearity: **untested** (the 2point fallback is always untested — R(B) − R(0) keeps the even
+part). Decline reasons:
+
+- `odd_part_nonlinear` — this temperature's odd part is not linear in B. In a ferromagnet
+  ρ_xy = R₀B + R_s·μ₀M(B, T), and M saturates; in a multi-carrier conductor R_H depends on B.
+  Either way the slope is not R₀ and n = 1/(e|R_H|), a one-band formula, does not apply.
+- `odd_part_nonlinear_in_file` — this temperature is linear (or untested), but another
+  temperature of the same file is not. A sample with an anomalous term keeps it where its odd
+  part looks linear: above T_C, M = χ(T)·B, so ρ_xy = (R₀ + R_s·μ₀χ(T))·B is exactly linear
+  and its slope is still not R₀. Without M(B, T) the two cannot be separated (see the section
+  above), so the file's own evidence of an anomalous term withholds n everywhere.
+  `hall.tdep_pointwise_linearity = true` judges each temperature by its own test only (for a
+  sample known to be non-magnetic whose non-linearity is multi-band and confined to some
+  temperatures).
+- `odd_linearity_untested` — only with `hall.tdep_require_linearity = true`: a single |B|
+  is withheld even when nothing in the file shows a non-linear odd part. By default such a
+  point publishes (one ±B pair cancels the even part exactly, KNOWN-ISSUES 18) and says
+  `odd_linearity = "untested"`; the `odd_part_linearity` capability states that R_H is taken
+  as R₀ by assumption there.
+
+Multiple |B| values would in principle allow fitting R₀·B + R_s·μ₀M(B, T); that needs M of
+the same sample and is not attempted (`anomalous_hall` capability, `applicable: false`).
+
+**2. The ±B readings must be comparable.** Each ±B pair is checked at each temperature
+against the ramps its two field curves are built from (`point.pair_checks`, one entry per
+pair, and their union `point.pair_flags`):
+
+- `pair_mixes_direction` — one field was measured warming and the other cooling. The
+  thermometer lags the sample in opposite directions on the two ramps (a few K is common), so
+  R(+B) and R(−B) are compared at different true temperatures, and the even part
+  (misalignment pickup of ρ_xx, often ≫ the Hall signal) leaks into R_asym as
+  (dR_even/dT)·δT/2. A magnet's M also depends on whether it was field-cooled.
+- `pair_excitation_differs` — the instrument-reported drive differs by more than 2 % between
+  the ramps (self-heating, contact non-linearity and noise change with it).
+- `field_curve_merges_runs` — more than one ramp of the same field covers this temperature
+  and was merged into one curve (mean of the duplicates), so the curve is not one run.
+- `time_separation_h` — the time between the ±B readings at that temperature (from the file's
+  `Time Stamp` column) is reported, not judged: no threshold is generic.
+
+Any of the three flags withholds n with `pair_mixes_runs`, unless
+`hall.tdep_allow_mixed_pairs = true` (CLI `--allow-mixed-pairs`), which publishes n while the
+flags stay on the point and a warning says how many published densities rest on such pairs.
+
+The `dual_method` combination publishes `n_combined` only where every source it averages
+published its own carrier density.
 
 ### Fit vs instrument uncertainty
 
@@ -341,7 +467,16 @@ across setpoints when the nearest zero-field node lies farther than `HallCfg.tem
 longitudinal channel's resistivity column is not in the file at all — versus
 `rho_xx_no_zero_field` — the column exists but has no |H| < 50 Oe row within `temp_interval` of
 this particular setpoint. A wrong `--long-channel` is a different problem from a channel that
-was never held at zero field near this temperature, and the two need different remedies.
+was never held at zero field near this temperature, and the two need different remedies. A
+third, `rho_xx_unit_unrecognized`, means the column's header unit is not a resistivity unit
+the reader knows; ρ_xx is always carried in Ω·m, converted from the column's own unit (Ω·cm
+columns ×10⁻²), and is never assumed to be Ω·m. With complete `RunConfig.geometry` it is
+R·A/L from the channel's resistance column instead (same precedence as the resistivity
+probe's ρ source).
+
+**Instrument σ_R** (`row_sigma_R`): σ_R = std · f_std→ρ · (R/ρ), where f_std→ρ brings the std
+column into the resistivity column's unit and R/ρ is the file's own per-row geometry factor
+(declined unless constant to 10⁻⁶). The result is in Ω whichever unit the file uses.
 
 **Field-window ladder.** R_asym vs B is refit over |B| ≤ f·B_max for f ∈ {1.00, 0.75, 0.50,
 0.25}; a window is attempted only with ≥ 5 points spanning ≥ 2 distinct field magnitudes. A

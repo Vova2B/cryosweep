@@ -4,7 +4,7 @@ FIX = pathlib.Path(__file__).parent / "fixtures"
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 def _run(args):
-    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], capture_output=True, text=True, cwd=ROOT)
+    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 def test_style_file_renders_ok(tmp_path):
     sf = tmp_path / "style.json"; sf.write_text(GlobalStyle(marker="s", colormap="viridis").model_dump_json())

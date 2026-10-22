@@ -9,13 +9,13 @@ left because the project's own rule is that a result you cannot trust is more us
 than hidden.
 
 Items 24 onwards were found later, most of them while making the Hall analyzers decline to
-publish quantities they cannot support; each names what reproduces it. **Items 39–42 are
-open** — every other item is fixed.
+publish quantities they cannot support; each names what reproduces it. **Items 39–42, 44 and
+45 are open** and item 46 is a documented trade-off — every other item is fixed.
 
 **Which items change a number.** Of items 1–23: only 19 and 20 change a fitted number or a
 value in an exported CSV. Items 1–8 and 11–16 are display; items 9 and 18 are reporting-honesty
 gaps; item 10 is CLI ergonomics; item 17 hides a GUI control and item 22 makes one act on the
-wrong target; item 21 is an unfinished feature. Of the later items, **26, 27, 29, 30 and 33
+wrong target; item 21 is an unfinished feature. Of the later items, **26, 27, 29, 30, 33, 43 and 47
 change a fitted number or a CSV value**; the rest are display, reporting or documentation.
 
 **Several later items were fixed before any release carried them** — they were introduced and
@@ -646,10 +646,12 @@ view is simply not drawn — item 38's closing note records that such a point ha
 own. On these figures every plotted point has already passed the decline rule (item 26), so what
 the view hides is a published result rather than a raw glitch. Reproduces on a shipped example:
 `cryosweep hall-tdep examples/hall_mixed_sweeps.dat --hall-channel 1 --thickness 0.5
---long-channel 2`, figure `hall_tdep_mobility_T` — μ(19 K) = 2.997×10⁻³ m²/V·s sits above the
-axis top (2.980×10⁻³) and the connecting line runs out of the frame; the summary figure
-(`hall_tdep_summary`) hides the same point on its μ panel and the 19 K R_H (2.364×10⁻¹⁰ m³/C) on
-its R_H panel. On the real file it is worse: the 5 K mobility, 1.554×10⁻³, sits 2.7× above an
+--long-channel 2 --allow-mixed-pairs` (since item 47 the flag is needed: without it this file
+publishes no density, because its ±9 T pair mixes cooling and warming), figure `hall_tdep_mobility_T` — μ(19 K) = 2.988×10⁻³ m²/V·s sits above the
+axis top (2.618×10⁻³) and the connecting line runs out of the frame; the summary figure
+(`hall_tdep_summary`) hides the same point on its μ panel and the 19 K R_H (2.357×10⁻¹⁰ m³/C) on
+its R_H panel (values since the time-gap guard of items 44–46; before it 2.997×10⁻³ against
+a top of 2.980×10⁻³, and 2.364×10⁻¹⁰). On the real file it is worse: the 5 K mobility, 1.554×10⁻³, sits 2.7× above an
 axis top of 5.708×10⁻⁴ and is not visible at all — and the field-sweep analyzer's mobility at 2 K
 on the same file is 1.54×10⁻³, so the point is physics, not a glitch. **Workaround:** in that
 plot's own "▸ controls", untick "Robust view" (`PlotSpec.robust_view=False`) or set the y scale
@@ -664,7 +666,8 @@ temperature; nothing tells the renderer that withheld points (item 26) lie betwe
 line implies densities where none was published. On the real file, 66 of 138 temperatures
 publish, the line crosses 25 withheld spans, and the longest runs from 5 K straight to 22 K
 across 16 withheld temperatures. On the shipped `hall_mixed_sweeps.dat` (command as in item 39),
-73 of 130 publish and the line crosses 23 withheld spans. The same happens on the carrier-density
+76 of 146 publish and the line crosses 25 withheld spans (73 of 130 and 23 before the
+time-gap guard). The same happens on the carrier-density
 curve of the R_H + n figure (`hall_tdep_rh_n_twin`) and on μ(T), since mobility is withheld at
 the same points. Separately, the published densities are drawn as clean points although they are
 barely resolved: on the real file their median relative σ on R_H is 0.905, so each has about a
@@ -687,8 +690,8 @@ makes room for the `⚠ low_confidence` header the GUI adds above a low-confiden
 overprints the "Raw" and "Antisym." titles — and the legend runs off the top and bottom of the
 canvas; on `hall_tdep_asym_vs_B` the x-axis label is clipped too. At the default style (no
 colormap) the colours also repeat every ten temperatures, so even a legend that fitted could not
-identify a point. Reproduces on the shipped `hall_mixed_sweeps.dat` (command as in item 39): 128
-legend entries, and both figures lose their layout. Checked in the running app: with two plot
+identify a point. Reproduces on the shipped `hall_mixed_sweeps.dat` (command as in item 39): 145
+legend entries (128 before the time-gap guard), and both figures lose their layout. Checked in the running app: with two plot
 cards side by side (each canvas 2.9 in wide) the header overprints both panel titles; a single
 full-width card (6.1 in) clears them, but its legend still overflows the canvas. With the legend
 switched off, the layout is applied and the header clears both titles. On the real file, 137
@@ -709,3 +712,111 @@ message, and the R_H(T) card beside them draws all 38 points. **Workaround:** sw
 points. **Fix it points to:** separate "this kind has no series at all" from "no series is
 currently selected", and in the second case name the series that exist and say that every point
 was declined.
+
+## Resistivity units
+
+**43. `Bridge N Resistivity (Ohm-cm)` columns were read as Ω·m, and their std-dev columns were
+not found.** *FIXED 0.8.0-dev: the column map reads each resistivity and `Std. Dev.` column's
+unit from its own header label (`Ohm-m`, `Ohm-cm`, `mOhm-cm`, `uOhm-cm`, with `Ω`, `·`, `µ` and
+case variants), and every consumer converts through one table (`io.columns.rho_factor`); a
+label it does not recognise is never assumed to be Ω·m — ρ, ρ_xx and the instrument σ decline,
+and the Hall mobility carries `rho_xx_unit_unrecognized`.* MultiVu writes these columns in the
+sample's configured unit (`INFO, Ohm-cm, SampleN Units`), and Ω·cm is common. The map stamped every
+`Bridge N Resistivity` column Ω·m
+and matched only `Std. Dev. (Ohm-m)`. Consequences on such a file: the resistivity probe's ρ was
+100× too large; the Hall analyzers' ρ_xx was
+100× too large, so **mobility was 100× too small**; and the instrument σ (`r_h_sigma_instrument`,
+`rrr_std`) was silently absent, so the Hall noise checks ran on the residual σ alone. RRR, being
+a ratio, was unaffected. Reproduce with the twin fixtures `tests/core/fixtures/
+rho_units_ohm_{m,cm}_synth.dat` (`make_rho_units.py`): before the fix the Ω·cm twin gave 100×
+the ρ of its Ω·m twin; `tests/core/test_resistivity_units.py` pins that they agree.
+*Follow-up, 0.8.0-dev:* declining is no longer the end of the road. With the sample geometry
+(`--area-mm2` or `--width-mm` × `--thickness-mm`, and `--length-mm`) ρ = R·A/L comes from the
+resistance column for the resistivity probe and the Hall ρ_xx, flagged
+`rho_from_resistance_and_geometry`; without it the resistivity probe gates on
+`sample_geometry`. R alone with the sample's A and L reproduces the column's ρ
+(`tests/core/test_rho_geometry.py` pins this on a synthetic twin).
+
+## Repeated measurements in one file
+
+Fixed here: segmentation and VSM blocks no longer join rows across a time gap
+(`stability.max_gap_s`, 1800 s), and the field-sweep `hall` analysis reports one point per loop
+instance (`loop_index`, `t_start_h`) instead of merging every loop at a temperature — see
+"Time gaps and loop instances" in `docs/physics-reference.md`. Items 44–46 are what that fix
+does **not** cover: 44 and 45 ship open, 46 is a configurable trade-off.
+
+**44. Resistivity field loops still group every loop at one temperature.** *OPEN.* The
+resistivity probe's `rho_h_curves` concatenate all field segments at a held temperature into one
+display loop (`_build_h_curve_grouped`), and MR% is taken from the widest of them, whichever
+series it belongs to. On a file holding two series at the same temperatures the drawn ρ(H) loop
+mixes both and the MR% row does not say which series it came from. Segments no longer straddle a
+time gap, so no single sweep is corrupted. *Narrowed 0.8.0-dev (stack integration with the
+MR odd/even separation):* the MR values and their branch-paired `symmetrization` now come from
+one loop instance, the one holding the widest ramp, named by `mr_loop_index` of
+`n_loops_at_temperature` (flag `repeat_loop_at_temperature`; both also in `mr_percent.csv`), so
+the MR row no longer pairs branches of two series and says which series it describes. Still
+open: the drawn loop mixes the instances, and the other instances' MR is not reported.
+**Workaround:** split the file by row range, or read the per-instance Hall analysis for the
+transverse channel. **Fix it points to:** one `rho_h_curves` entry per loop instance (the
+instance key is already computed, `_field_loop_instances`).
+
+**45. `hall-tdep` pools ramps of one field from different runs.** *OPEN.* The temperature-dependent
+reconstruction interpolates every ramp at a held field onto one R(T) curve; ramps from different
+runs (another excitation current, or warming and cooling) become one curve. The gap guard keeps each
+ramp intact but
+does not separate the runs. The dual-method table no longer pairs a temperature that has several
+field-loop instances (it warns instead). *Mitigated by item 47 (stack integration):* where a
+field curve at a temperature is built from more than one ramp, or a ±B pair compares different
+runs, the carrier density there is now withheld (`field_curve_merges_runs` / `pair_mixes_runs`,
+opt-in `--allow-mixed-pairs`); the curve itself is still pooled and R_H is still reported from
+it. **Fix it points to:** carry a run key (gap chunk × excitation) into
+`_interp_fixed_field_curves`.
+
+**46. The gap threshold is a trade-off, not a constant.** *By design, configurable.* PPMS cadence
+inside a sweep is typically seconds to minutes, but slow temperature ramps can pause for several
+minutes inside one M(T) ramp. The 1800 s default leaves a wide margin; a protocol that pauses longer
+than 30 min
+inside one sweep is split in two at the pause (both pieces kept; the Curie–Weiss ramp choice
+may change). Conversely, two separate measurements less than 30 min apart at the same setpoint,
+with nothing measured in between, are not separated. **Workaround:** `--max-gap-s` (or the
+config key) on such files.
+
+## Temperature-dependent Hall integrity (0.8.0-dev)
+
+**47. `hall-tdep` published carrier densities from odd parts that are not R₀·B, and from ±B
+pairs that mix runs.** *FIXED 0.8.0-dev (fix/hall-tdep-carrier-density).* n = 1/(e|R_H|) was
+derived at every temperature with a resolved R_H, whatever the odd part looked like and
+wherever its ±B readings came from. On a ferromagnet measured as fixed-field temperature sweeps the
+odd part is R_s·M(T, B), not R₀·B, and the +B and −B ramps can come from different runs, so such a
+file could publish a carrier density at every temperature (`make_hall_tdep_magnetic.py` reproduces
+this); `dual_method.n_combined` re-published the same densities from R_H alone. Now the odd part is
+tested for linearity in B and every
+pair for direction, drive and single-run consistency; failing either withholds n and μ with
+`odd_part_nonlinear` / `odd_part_nonlinear_in_file` / `pair_mixes_runs`, while ρ_xy,odd per |B| is
+published at every temperature. `n_combined` now needs every source to publish. Criteria and
+opt-ins: docs/physics-reference.md, "Temperature-dependent Hall: when the odd part is not
+R₀·B". **Consequence on a shipped example:** `hall_mixed_sweeps.dat`'s ±9 T pair was measured
+cooling at +9 T and warming at −9 T, so by default it now publishes no carrier density (it
+published 76 of 146 after the time-gap guard of items 44–46, 73 of 130 before);
+`--allow-mixed-pairs` restores the 76, with the pair flag on each point.
+
+## Windows (found by running the suite on Windows for the first time, 0.8.0-dev)
+
+The suite had only ever run on Linux (CI) and macOS; on a Windows 11 checkout 34 tests failed,
+21 of them only without `PYTHONUTF8=1`. Every one of the 34 was a test (or the suite-report
+tool) assuming a POSIX environment, and is fixed there (see the CHANGELOG). Tracing the six
+table-layout failures to the bottom found item 48, a real defect that the tests' own font
+assumptions had masked. CI now runs the suite on Windows too. (Numbered 48 because items 43–47
+are already taken by work in review.)
+
+**48. A wrapped value row in the result table could be one line short until the window was
+resized, clipping the κ_ph caveat.** *FIXED 0.8.0-dev (fix/windows-test-env).* Row heights
+were recomputed on the header's `sectionResized`, but inside that signal `columnWidth()` still
+reports the width the column is leaving, so the recompute fitted the previous width. It mattered
+whenever only the viewport narrowed — the everyday case being the vertical scrollbar appearing
+after a repopulate — because no view resize followed to correct it. On Windows (Segoe UI 9 pt)
+at the default 1100 px window, the thermal-transport κ_ph row stayed one line tall (24 px) where
+its text needed two (35 px), so the "fit scatter only, not the uncertainty on n" caveat was cut
+off; the tooltip still carried it. Any platform and font can hit it — it depends only on where
+the line breaks fall. Row heights are now refitted from the table's own geometry update, which
+Qt runs after the header has settled.

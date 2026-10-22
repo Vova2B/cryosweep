@@ -27,6 +27,13 @@ Probes: `vsm`, `heatcapacity`, `resistivity`, `hall`, `hall_tdep`, `acms`, `tto`
 | `cryosweep schema <name>` | JSON Schema; names: `result`, `fit`, `config`, `analyze:vsm`, `analyze:hc`, `analyze:resistivity`, `analyze:hall`, `analyze:hall_tdep`. Bad/missing name → usage on stderr, exit 3 |
 | `cryosweep run pipeline.json` | `{"steps": [{"command": "analyze", "file": "a.dat"}, ...]}` → `{"results": [...], "exit": <worst step>}` — worst by SEVERITY (error > gated > low_confidence > ok), NOT by numeric code. ONLY `detect`/`analyze` are legal step commands (step `options`: `molar_mass`, `mass_mg`, `unit_system`); any other command fails validation and ABORTS the whole pipeline (`results: []`, exit 2). To batch export/plot, loop the shell over `cryosweep export`/`plot` instead |
 
+### VSM M(H)-only export
+
+A VSM file with field loops but no M(T) ramp analyzes `ok` with `data.fit = null`. Its
+`<stem>.points.csv` holds the loops — columns `loop_index`, `temperature (K)` (the loop
+setpoint), `field (Oe)`, `moment_per_fu (mu_B/f.u.)`, rows in measurement order — and
+`fit_params.csv` / `derived.csv` are header-only (no fit ran; do not read them as empty fits).
+
 ### Hall CSV exports carry a leading `#` comment block — read with `comment='#'`
 
 Whenever a Hall (`hall`/`hall_tdep`) export has run-level warnings, `<stem>.points.csv` opens
@@ -77,10 +84,23 @@ never substitute a plausible one.
 ## Options
 
 - Common: `--out STEM` (default `cryosweep_out`), `--unit-system CGS|SI` (default CGS), `--molar-mass G_PER_MOL`, `--mass-mg MG`
-- Resistivity geometry (switches ρ to recompute): `--width-mm`, `--thickness-mm`, `--length-mm`
-  (`--width-mm` also feeds the hall-tdep current-density-J capability)
+- Resistivity geometry, ρ = R·A/L from the resistance column: A = `--area-mm2` (or
+  `--width-mm` × `--thickness-mm`), L = `--length-mm` (voltage-contact distance). Complete
+  geometry takes precedence over the file's resistivity column, for `analyze` and for the Hall
+  ρ_xx (mobility); the bridge then carries `rho_source: "geometry"`, flag
+  `rho_from_resistance_and_geometry`, the `geometry` used, and `rho_column_consistency`
+  (ρ_column/(R·A/L), flagged `rho_column_geometry_mismatch` beyond ±3 %). A file whose ρ
+  column is missing or in an unrecognised unit **gates** with `need: "sample_geometry"` when
+  no geometry is given — never supply a geometry you did not measure. (`--width-mm` also feeds
+  the hall-tdep current-density-J capability; Hall's R_H still takes `--thickness`.)
+- Resistivity MR: `--no-mr-symmetrization` turns off the branch-paired odd/even separation. It is on by default; see DECLINE discipline below.
 - Probe override: `--probe KEY` (e.g. force `hall` on a resistivity-format file with `export`/`plot`)
-- Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning)
+- Hall: `--hall-channel N` (required; omitting it gates with a remedy), `--thickness T --thickness-unit mm|um|nm`, `--long-channel M` or `--long-file F` (un-gates mobility), `--geometry-sign 1|-1`, `--temp-interval K` (hall-tdep binning), `--combine-repeat-loops` (opt-in, see below), `--allow-mixed-pairs` (hall-tdep: publish n from ±B pairs that mix warming/cooling, drives or runs — the pair flags stay)
+- `--max-gap-s S` (default 1800; 0 = off): rows more than S seconds apart with no reading
+  between are never one sweep, VSM block or Hall loop. Read from the `Time Stamp (sec)` /
+  `Time` column; a file without timing is never split. Hall results report it as
+  `data.max_gap_s` and the gaps acted on as `data.time_gaps` (`{row, t_h, gap_h}`); VSM
+  results carry a warning naming them.
 - `--config FILE` — a RunConfig JSON (`cryosweep schema config` prints its schema). This is
   the ONLY route to the heat-capacity controls (`heatcapacity.schottky_enabled`,
   `transitions_enabled`, fit windows, `entropy_*`, `full_init`/`full_fixed`) and to
@@ -126,6 +146,22 @@ never substitute a plausible one.
 - Plot: `--plot-kind KEY` (default: probe's default kind; keys from `cryosweep plots`), `--all` (every kind → `<prefix>_<kind>.<fmt>`; mutually exclusive with `--plot-kind`), `--format png,pdf,svg` (comma list, default png), `--dpi N`, `--tight`, `--style-file JSON`, `--layout-file JSON`
 - An unavailable plot kind is NOT an error: `data.plot` is null and a warning explains — check it.
 
+### Hall: one point per LOOP INSTANCE, not per temperature
+
+A file can hold the same temperature measured more than once (a second series, another
+excitation, a repeat after a pause). Each is a separate point — **several `points[]` can
+share one `temperature`**. Tell them apart by `loop_index` (0, 1, … in time order),
+`t_start_h` / `t_end_h` (hours after the file's first timed row) and
+`n_loops_at_temperature`; `derived_flags` carries `repeat_loop_at_temperature` and the result
+a warning listing the temperatures. Never key Hall points by temperature alone. A short
+instance (e.g. a short block of rows before a long pause) is reported, flagged, not
+dropped — it typically has `antisym_r_h_missing`. `--combine-repeat-loops` merges the
+instances at a temperature into one point only when the reported excitation matches and
+their even parts agree within noise (`repeat_loops_combined`); a refused merge leaves them
+apart with `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`. In `<stem>.points.csv` the appended columns are
+`loop_index`, `n_loops_at_temperature`, `t_start_h`, `t_end_h`; `.hall_ladder.csv` has
+`loop_index`. Plot series of a repeated temperature are keyed `<T>K#<loop_index + 1>`.
+
 ### --layout-file / --style-file shapes
 
 `--layout-file` is a PlotLayout: per-plot settings live under each entry's `"spec"`
@@ -162,6 +198,27 @@ deliberate, not a parse error; the flags column carries the machine-readable rea
   carries the reason; in JSON `residual_rho` and `power_law_n_spread` are null while the
   `power_law` object keeps `r2`/`quality_flags` for transparency.
   `rho0_unresolved` is NOT a decline: n is still real, only ρ₀ and the fit line are withheld.
+- **Resistivity magnetoresistance**: `rho_h_curves[].mr_percent_at_max_field` is the legacy
+  one-branch MR and includes any Hall pickup of the voltage contacts. Read
+  `mr_odd_contaminated` first: `true` ⇒ quote `symmetrization.mr_percent_at_max_field`
+  instead (branch-paired even part, drift removed, ρ(0) = measured zero-field value;
+  `symmetrization.max_abs_field_oe` is its field). `null` ⇒ the loop could not be separated
+  (`symmetrization.applicable: false`, reason + flags `unipolar` / `no_return_branch` /
+  `multiple_loops_in_group`; always with `odd_not_removed`) — the legacy value is then of
+  unknown contamination, not clean.
+  - Repeated measurements: when `n_loops_at_temperature` > 1 the drawn loop holds every
+    instance at that setpoint, but the MR values and `symmetrization` describe ONE loop
+    instance, `mr_loop_index` (0, 1, … in time order; flag `repeat_loop_at_temperature`).
+    The other instances' MR is not reported (KNOWN-ISSUES 44) — do not read the row as an
+    average over them.
+  - These flags qualify the even value:
+    - `rho0_interpolated`: no reading within `symmetrization.zero_field_tol_oe` of 0 T on both branches. By default the tolerance is half the field step near 0 T, capped at 500 Oe; `zero_field_tol_source` is `auto` or `config`.
+    - `drift_not_estimable`.
+    - `virgin_branch_paired`.
+  - `rho0_unavailable` withholds the even value.
+  - The capability `mr_field_symmetrization` summarises the run.
+  - `--no-mr-symmetrization` (config `resistivity.mr_symmetrization: false`) turns the separation off. The flags are then `disabled_by_user` and `mr_odd_contaminated` is null; do not read that null as clean.
+  CSV: appended columns in `<stem>.mr_percent.csv`, curves in `<stem>.mr_even.csv`.
 - **TTO κ_ph power fit**: declines on `n_at_bound` or `degenerate_window` (or r² ≤ 0);
   `kappa_e_dominant` and `window_sensitive` describe a real fit and do NOT decline.
 - Verified demo: `export examples/resistivity_superconductor.dat` → channel 1 (the
@@ -198,9 +255,13 @@ Fits are re-run across fit-window rungs; `spread = max−min` across rungs is re
 to the statistical σ and can dwarf it (channel 2 above: `power_law_n_spread` 0.59 vs
 σ_n 0.11). The spread is window sensitivity, not an uncertainty — quote both.
 
-- VSM Curie-Weiss: `cw_ladder` + `theta_spread_k` / `mu_eff_spread` (inside a
-  `vsm.cw_fit_*` window the ladder runs on the windowed points only; a narrow window can carry
-  no spread — `null`)
+- VSM Curie-Weiss: `cw_ladder` + `theta_spread_k` / `mu_eff_spread`. Rungs are fixed
+  T_min = 25/50/100/150/200 K; a rung selecting the same points as the full fit or a lower
+  rung is dropped, so data lying entirely above 200 K (e.g. 250–320 K) yields an empty
+  ladder, `null` spreads and `ladder_incomplete` in `fit.quality_flags` — **not** a stable
+  θ. Scan T_min yourself on such files.
+  Inside a `vsm.cw_fit_*` window the ladder runs on the windowed points only; a narrow
+  window can carry no spread (`null`).
 - Resistivity: `power_law_ladder` + `power_law_n_spread` (bound-pinned rungs stay listed with `at_bound: true` but are excluded from the spread)
 - TTO κ_ph: `kappa_ph_fit.ladder` + `n_spread`, plus `n_loglog`/`n_method_delta` (second method)
 - Hall: per point, `r_h_ladder` (rungs at |B| ≤ f·B_max, f = 1.00/0.75/0.50/0.25, each
@@ -225,8 +286,9 @@ Hall has its own gate/decline vocabulary beyond the generic table above.
 - **`carrier_n` / `carrier_type` / `mobility` reading `null` is not an error and not missing
   data** — read `derived_flags` on the point before concluding the tool failed:
 
-  The first four flags say why something was WITHHELD; the last three describe a reported
-  R_H and withhold nothing. Both live in `derived_flags`, so check which kind you have
+  The first four flags and the four hall_tdep odd-part flags at the end say why something
+  was WITHHELD; the ladder and loop-instance flags in between describe a reported R_H and
+  withhold nothing. Both live in `derived_flags`, so check which kind you have
   before concluding a value is missing.
 
   | flag | withholds? | meaning | what to do |
@@ -238,9 +300,26 @@ Hall has its own gate/decline vocabulary beyond the generic table above.
   | `window_sensitive` | no | the field-window ladder's spread exceeds max(3σ, 5% of the full-window \|R_H\|) — the fit window moves R_H | report the spread alongside R_H; do not average it away |
   | `ladder_incomplete` | no | fewer than TWO ladder rungs resolved — **no spread is reported at all** | treat R_H as unreplicated across windows; do not read a `null` spread as "stable" |
   | `ladder_thin` | no | exactly two rungs resolved — a spread IS reported, but only between the two widest windows, not the full ladder | read the spread as a lower bound: two windows cannot show a trend, so quote it without implying the ladder converged |
+  | `repeat_loop_at_temperature` | no | this temperature was measured in more than one loop instance; this point is ONE of them | identify it by `loop_index` / `t_start_h`; do not average instances unless you know they are the same measurement |
+  | `repeat_loops_combined` | no | `--combine-repeat-loops` merged `n_loops_at_temperature` instances whose even offsets agreed | say the point is a combination |
+  | `one_sided_sweeps_joined` | no | two same-session pieces at one temperature, at least one reaching only one field sign, were joined so the loop could be antisymmetrised (never across a time gap) | normal for loops measured in halves; check `t_start_h`/`t_end_h` if the pieces were far apart |
+  | `repeat_loops_offset_mismatch` | no | `--combine-repeat-loops` was asked for but the even parts differ beyond noise — instances kept apart | treat as separate measurements |
+  | `repeat_loops_excitation_mismatch` | no | `--combine-repeat-loops` was asked for but the reported excitation differs by more than 10 % — instances kept apart | treat as separate measurements |
+  | `odd_part_nonlinear` | yes (hall_tdep) | R_asym/B differs between the \|B\| values at this T beyond `hall.tdep_linearity_rel_tol` (or 3× the per-field instrument σ): anomalous Hall (ferromagnet) or several carrier types — R_H is not R₀ | do not quote n; report `rho_xy_odd_ohm_m` per \|B\| instead. Separating R₀ from the anomalous term needs M(B, T) and is not done |
+  | `odd_part_nonlinear_in_file` | yes (hall_tdep) | this T is linear or untested, but the odd part is non-linear at another T of the file (a ferromagnet's paramagnetic odd part is linear with slope R₀ + R_s·χ) | only for a sample known to be non-magnetic: `--config` `{"hall": {"tdep_pointwise_linearity": true}}` |
+  | `odd_linearity_untested` | yes, opt-in (hall_tdep) | single \|B\| here and `hall.tdep_require_linearity` is set | measure more fixed fields |
+  | `pair_mixes_runs` | yes (hall_tdep) | a ±B pair at this T mixes warming and cooling, different drives, or several ramps merged into one field curve — see `point.pair_flags` / `pair_checks` | re-measure ±B in the same direction and drive, or accept explicitly with `--allow-mixed-pairs` (flags stay on the point) |
 
   `ladder_incomplete` and `ladder_thin` are mutually exclusive and say opposite things — "no
   answer" vs "a weakly-based answer" — never read one as the other.
+
+  **hall_tdep odd part.** Every point publishes the antisymmetric part per |B| whether or not
+  n is derived: `odd_fields_T`, `odd_slopes_ohm_per_T` (R_asym/B), `rho_xy_odd_ohm_m`
+  (`<stem>.odd_part.csv`, Ω·m and Ω·cm columns), plus `odd_linearity` (`linear` / `nonlinear` / `untested` — one
+  |B| cannot test it, and an `untested` point publishes n only because nothing in the file
+  says otherwise), `odd_slope_rel_spread`, `pair_flags` and `pair_checks` (per pair:
+  `directions`, `excitation_uA`, `runs_pos`/`runs_neg`, `time_separation_h`). Result flags
+  `odd_part_nonlinear` and `pair_mixes_runs` say either happened anywhere.
 
 ## capabilities[]
 

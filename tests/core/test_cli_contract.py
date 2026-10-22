@@ -15,7 +15,7 @@ FIX = str(ROOT / "tests/core/fixtures/vsm_synth.dat")
 
 def _run(*args):
     return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args],
-                          capture_output=True, text=True, cwd=ROOT)
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 
 # --- Bug 1: missing/unreadable file -> JSON error envelope + exit 2 ---

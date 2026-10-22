@@ -12,9 +12,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def _run_home(home, *args):
-    env = {**os.environ, "HOME": str(home)}
+    # os.path.expanduser reads HOME on POSIX but USERPROFILE on Windows (HOME has been
+    # ignored there since Python 3.8), so point both at the fake home.
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    # The CLI writes UTF-8 on every platform; decode it as such, not in the locale codepage.
     return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args],
-                          capture_output=True, text=True, cwd=ROOT, env=env)
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=env)
 
 
 def _fixture_under(home):
@@ -59,6 +62,18 @@ def test_tilde_expands_in_pipeline_step_file(tmp_path):
     assert out["results"][0]["status"] == "ok", out
     # the step echo keeps the path exactly as the user wrote it
     assert out["results"][0].get("file", "~/data/vsm_synth.dat") == "~/data/vsm_synth.dat"
+
+
+def test_tilde_expands_to_the_platform_home_directory(tmp_path, monkeypatch):
+    # The env var the expansion reads is platform-specific: HOME on POSIX, USERPROFILE on
+    # Windows. Setting only HOME made the subprocess tests above fail on Windows while the
+    # product was right; this pins that `~` lands in the real home on every OS.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    from cryosweep_core.io.loader import expand_user_path
+    got = pathlib.Path(expand_user_path("~/data/vsm_synth.dat"))
+    assert got == tmp_path / "data" / "vsm_synth.dat"
+    assert pathlib.Path(expand_user_path("~")) == tmp_path
 
 
 # --- Defect 2: --out into a directory that does not exist ---

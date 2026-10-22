@@ -115,15 +115,22 @@ def _resistivity_report(result) -> dict:
         for c in b.get("rho_h_curves", []):
             mr = c.get("mr_percent_at_max_field")
             if mr is not None:
+                s = c.get("symmetrization") or {}
                 mr_rows.append((b["channel"], c.get("held_temp_k"), c.get("direction"),
-                                c.get("max_abs_field_oe"), mr, c.get("low_confidence")))
+                                c.get("max_abs_field_oe"), mr, c.get("low_confidence"),
+                                c.get("mr_odd_contaminated"), s.get("mr_percent_at_max_field"),
+                                s.get("rho_zero_field_source") or "-"))
     if mr_rows:
         lines += ["## Magnetoresistance", "",
-                  "| bridge | T (K) | dir | |H|max (Oe) | MR% | low-conf |", "|---|---|---|---|---|---|"]
-        for ch, Tk, dirn, hmax, mr, low in mr_rows:
-            lines.append("| {ch} | {T} | {d} | {h} | {mr:.3f} | {low} |".format(
+                  "| bridge | T (K) | dir | |H|max (Oe) | MR% | low-conf | odd-contaminated "
+                  "| MR% even (branch-paired) | rho(0) |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for ch, Tk, dirn, hmax, mr, low, odd, mre, src in mr_rows:
+            lines.append("| {ch} | {T} | {d} | {h} | {mr:.3f} | {low} | {odd} | {mre} | {src} |".format(
                 ch=ch, T=("%.1f" % Tk) if Tk is not None else "-", d=dirn,
-                h=("%.0f" % hmax) if hmax is not None else "-", mr=mr, low=low))
+                h=("%.0f" % hmax) if hmax is not None else "-", mr=mr, low=low,
+                odd="-" if odd is None else odd,
+                mre="-" if mre is None else "%.3f" % mre, src=src))
         lines.append("")
     if caps:
         lines += ["## Capabilities", "", "| analysis | applicable | reason |", "|---|---|---|"]

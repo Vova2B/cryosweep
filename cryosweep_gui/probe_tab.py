@@ -531,7 +531,7 @@ class ProbeTab(QWidget):
             return
         path, _ = QFileDialog.getSaveFileName(self, "Save report", f"{self.probe}_report.md")
         if path:
-            with open(path, "w") as f:
+            with open(path, "w", encoding="utf-8") as f:
                 f.write(build_report(self._last_result)["markdown"])
 
     def _save_plot_to(self, path, fmt=None):

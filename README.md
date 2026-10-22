@@ -225,7 +225,10 @@ are listed at the top of that file — among them a temperature-setpoint binning
 analyzer that could fabricate a carrier-density point, and the derived-quantity fallback that
 let it reach the CSV, both found on real data and now reproduced by
 `examples/hall_mixed_sweeps.dat` so the test suite can hold them closed. Items 39–42 are still
-open; all three concern what a Hall figure shows, not any number.
+open; all four concern what a Hall figure shows, not any number. Items 44 and 45 are open
+limits of the repeated-measurement handling (resistivity field loops are still grouped per
+temperature; `hall-tdep` still pools the ramps of one field across runs), and item 46 is the
+documented trade-off of the time-gap threshold.
 
 ## Versioning
 
@@ -240,7 +243,7 @@ version — figures are expected to improve, and doing so is not a breaking chan
 
 - [CHANGELOG.md](https://github.com/Vova2B/cryosweep/blob/main/CHANGELOG.md) — what is in each release
 - [ROADMAP.md](https://github.com/Vova2B/cryosweep/blob/main/ROADMAP.md) — what is planned for 1.0, with measured costs where they were measured
-- [KNOWN-ISSUES.md](https://github.com/Vova2B/cryosweep/blob/main/KNOWN-ISSUES.md) — defects found, all fixed except items 39–42, each with what reproduces it and what caused it
+- [KNOWN-ISSUES.md](https://github.com/Vova2B/cryosweep/blob/main/KNOWN-ISSUES.md) — defects found, all fixed except items 39–42, 44 and 45 (46 is a documented trade-off), each with what reproduces it and what caused it
 - [CONTRIBUTING.md](https://github.com/Vova2B/cryosweep/blob/main/CONTRIBUTING.md) and [CLA.md](https://github.com/Vova2B/cryosweep/blob/main/CLA.md) — how to contribute, and the one-time agreement
 - [SECURITY.md](https://github.com/Vova2B/cryosweep/blob/main/SECURITY.md) — reporting a vulnerability
 - [CODE_OF_CONDUCT.md](https://github.com/Vova2B/cryosweep/blob/main/CODE_OF_CONDUCT.md)

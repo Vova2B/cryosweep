@@ -24,6 +24,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from cryosweep_core.io.columns import rho_factor
+
 #: The R/rho ratio must be this constant (relative spread) or sigma is DECLINED. Measured
 #: 2026-08-10 on both real files: 1e-12 relative, ratio 1000.0 exactly. The header geometry
 #: fields are NOT a valid alternative source (unset dummies predict a 10x-wrong factor).
@@ -33,9 +35,12 @@ RATIO_CONSTANCY_TOL = 1e-6
 def row_sigma_R(df, cmap, channel: int):
     """Per-row instrument sigma of channel `channel`'s RESISTANCE column, in Ohm.
 
-    sigma_R = std_column (Ohm-m) * (Resistance/Resistivity), using the file's own exact
-    geometry factor. Returns None -- never a shaky number -- when a needed column is
-    absent or the ratio's relative spread exceeds RATIO_CONSTANCY_TOL.
+    sigma_R = std_column * (Resistance/Resistivity), using the file's own exact geometry
+    factor. The std column is first brought into the resistivity column's unit (MultiVu
+    writes both in the sample's configured unit, Ohm-m or Ohm-cm -- KNOWN-ISSUES 43), so
+    the result is in Ohm whichever unit the file uses. Returns None -- never a shaky
+    number -- when a needed column is absent, either unit is unrecognised, or the ratio's
+    relative spread exceeds RATIO_CONSTANCY_TOL.
     """
     std_key = (f"rho_std_bridge{channel}"
                if f"rho_std_bridge{channel}" in cmap.logical
@@ -45,9 +50,12 @@ def row_sigma_R(df, cmap, channel: int):
     if (std_key not in cmap.logical or res_key not in cmap.logical
             or rty_key not in cmap.logical):
         return None
+    f_sd = rho_factor(cmap.unit.get(std_key), cmap.unit.get(rty_key))
+    if f_sd is None:
+        return None                                # DECLINE: unit not established
     Rr = pd.to_numeric(df[cmap.logical[res_key]], errors="coerce").to_numpy(float)
     Rh = pd.to_numeric(df[cmap.logical[rty_key]], errors="coerce").to_numpy(float)
-    SD = pd.to_numeric(df[cmap.logical[std_key]], errors="coerce").to_numpy(float)
+    SD = pd.to_numeric(df[cmap.logical[std_key]], errors="coerce").to_numpy(float) * f_sd
     mr = np.isfinite(Rr) & np.isfinite(Rh) & (Rh != 0.0)
     if not mr.any():
         return None

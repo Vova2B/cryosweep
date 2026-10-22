@@ -27,6 +27,9 @@ a green worktree run silently skips ~200 real-data tests).
 import argparse
 import collections
 import hashlib
+import os
+import pathlib
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -64,14 +67,37 @@ def parse_junit(path):
             "skip_reasons": skip_reasons, "real_data_skips": real_data_skips}
 
 
+#: The checkout this tool belongs to: the commit line describes it, whatever the cwd.
+REPO = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _git_exe():
+    """git, also where it is installed but not on PATH (Git for Windows installed with "Use
+    Git from Git Bash only": a PowerShell/cmd session then has no `git`).
+    $GIT overrides. None when there is no git at all."""
+    cands = [os.environ.get("GIT"), shutil.which("git")]
+    if sys.platform == "win32":
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"),
+                     os.environ.get("LOCALAPPDATA") and
+                     os.path.join(os.environ["LOCALAPPDATA"], "Programs")):
+            if base:
+                cands.append(os.path.join(base, "Git", "cmd", "git.exe"))
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
 def _git_line():
+    git = _git_exe()
+    if git is None:
+        # Not "(not a git checkout)": that sent people looking for a broken clone when the
+        # clone was fine and only the executable was missing from PATH.
+        return "(git not found: put git on PATH or set GIT)"
     try:
-        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+        sha = subprocess.run([git, "rev-parse", "--short", "HEAD"], cwd=REPO,
                              capture_output=True, text=True, check=True).stdout.strip()
-        dirty = subprocess.run(["git", "status", "--porcelain"],
+        dirty = subprocess.run([git, "status", "--porcelain"], cwd=REPO,
                                capture_output=True, text=True, check=True).stdout.strip()
         return f"{sha} ({'dirty working tree' if dirty else 'clean working tree'})"
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except (subprocess.CalledProcessError, OSError):
         return "(not a git checkout)"
 
 
@@ -91,7 +117,23 @@ def emit_verify_block(stats, xml_path, gates_ok):
     print(f"- gates: {'PASS' if gates_ok else 'FAIL (details on stderr)'}")
 
 
+def utf8_stdio():
+    """Write UTF-8 whatever the locale. The block's heading carries an em dash and is matched
+    byte-for-byte by check_pr_verification; on Windows a redirected stdout defaults to the ANSI
+    code page, so the block saved to a file and pasted into GitHub (UTF-8) lost its heading
+    and the gate saw "no verification block". A skip reason outside cp1252 crashed the report.
+    The same reconfiguration the CLI does (cryosweep_cli._utf8_stdio); a no-op on Linux/macOS."""
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if enc != "utf8" and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
+
 def main():
+    utf8_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("junit_xml")
     ap.add_argument("--max-skipped", type=int, required=True,

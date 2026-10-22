@@ -27,6 +27,13 @@ _REG = build_default_registry()
 STD_FIXTURE = "hall_tdep_std_synth.dat"
 
 
+#: hall_mixed_sweeps.dat's +-9 T pair was measured cooling at +9 T and warming at -9 T, so
+#: hall-tdep withholds every carrier density by default (pair_mixes_runs, KNOWN-ISSUES 47)
+#: and the mobility axis these layout tests measure would have nothing on it. They are
+#: about layout, so they accept the mixed pair explicitly.
+_MIXED_PAIR_NOTE = "tdep_allow_mixed_pairs"
+
+
 def _analyze(example, probe, width_mm=None, **hall):
     cfg = RunConfig.load(probe_override=probe)
     for k, v in hall.items():
@@ -139,7 +146,8 @@ def test_r_h_axis_never_concatenates_scale_and_offset(example, probe, kind, hall
 
 def test_summary_j_label_inside_figure_at_default_size():
     res = _analyze("hall_mixed_sweeps.dat", "hall_tdep",
-                   hall_channel=1, thickness_mm=0.07, longitudinal_channel=2, width_mm=2.0)
+                   hall_channel=1, thickness_mm=0.07, longitudinal_channel=2, width_mm=2.0,
+                   tdep_allow_mixed_pairs=True)   # see _MIXED_PAIR_NOTE
     fig = render_kind(res, "hall_tdep_summary")
     fig.canvas.draw()
     rend = fig.canvas.get_renderer()
@@ -159,7 +167,8 @@ def _summary_geometry(spec):
     """Realized pixel geometry of the summary figure: host axes, J spine/decorations, the
     mu axis label and the legend, all in display coords after a draw."""
     res = _analyze("hall_mixed_sweeps.dat", "hall_tdep",
-                   hall_channel=1, thickness_mm=0.5, longitudinal_channel=2, width_mm=1.0)
+                   hall_channel=1, thickness_mm=0.5, longitudinal_channel=2, width_mm=1.0,
+                   tdep_allow_mixed_pairs=True)   # see _MIXED_PAIR_NOTE
     fig = render_kind(res, "hall_tdep_summary", spec)
     fig.canvas.draw()
     rend = fig.canvas.get_renderer()

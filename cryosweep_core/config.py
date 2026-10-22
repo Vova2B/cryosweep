@@ -1,15 +1,53 @@
 from __future__ import annotations
 from typing import Literal
-from pydantic import BaseModel, Field, NonNegativeInt
+from pydantic import BaseModel, Field, NonNegativeInt, model_validator
 
 class SampleGeometry(BaseModel):
+    """The sample's transport geometry, shared by every probe that turns a resistance into a
+    resistivity: rho = R * A / L, with A the current-carrying cross-section and L the
+    voltage-contact distance. A is `cross_section_mm2` when given, else width x thickness.
+    All lengths in mm, the area in mm^2 (the same units a QD header's `SampleN Cross Section`
+    / `SampleN Length` use). Hall's R_H thickness is HallCfg.thickness_mm, deliberately
+    separate: it is the extent along B, which need not be this thickness."""
     width_mm: float | None = None
     thickness_mm: float | None = None
     length_mm: float | None = None
+    cross_section_mm2: float | None = None
+
+    @model_validator(mode="after")
+    def _area_not_contradictory(self):
+        a, w, t = self.cross_section_mm2, self.width_mm, self.thickness_mm
+        if a is not None and w is not None and t is not None and a > 0 and w > 0 and t > 0:
+            if abs(a - w * t) > 1e-3 * a:
+                raise ValueError(
+                    f"geometry: cross_section_mm2 = {a} contradicts width_mm x thickness_mm = "
+                    f"{w * t:g}; give one or the other")
+        return self
+
+    def area_mm2(self) -> float | None:
+        if self.cross_section_mm2 is not None:
+            return self.cross_section_mm2 if self.cross_section_mm2 > 0 else None
+        if self.width_mm and self.thickness_mm and self.width_mm > 0 and self.thickness_mm > 0:
+            return self.width_mm * self.thickness_mm
+        return None
 
     def complete(self) -> bool:
-        vals = (self.width_mm, self.thickness_mm, self.length_mm)
-        return all(v is not None and v > 0 for v in vals)
+        a = self.area_mm2()
+        return a is not None and self.length_mm is not None and self.length_mm > 0
+
+    def a_over_l_m(self) -> float | None:
+        """A/L in metres (rho[Ohm*m] = R * A/L), or None when incomplete."""
+        if not self.complete():
+            return None
+        return self.area_mm2() * 1e-6 / (self.length_mm * 1e-3)
+
+    def echo(self) -> dict:
+        """The geometry as used, for the output (what rho was computed with)."""
+        return {"width_mm": self.width_mm, "thickness_mm": self.thickness_mm,
+                "cross_section_mm2": self.cross_section_mm2, "area_mm2": self.area_mm2(),
+                "length_mm": self.length_mm,
+                "area_source": ("cross_section_mm2" if self.cross_section_mm2 is not None
+                                else "width_mm*thickness_mm")}
 
 
 class HallCfg(BaseModel):
@@ -29,6 +67,23 @@ class HallCfg(BaseModel):
     # zero-subtracted fallback) are always low_confidence regardless of this knob.
     tdep_min_antisym_points: int = 1
     tdep_two_point_fallback: bool = True     # zero-field-subtracted 2-point R_H(T) fallback (Sub-feature B)
+    # KNOWN-ISSUES 47 (odd-part integrity; docs/physics-reference.md, "Temperature-dependent
+    # Hall: when the odd part is not R0*B"). n = 1/(e|R_H|) needs an odd part that is R0*B:
+    # R_asym(B)/B must agree across the |B| values within this relative tolerance (or 3x the
+    # per-field instrument sigma, where the file has one); otherwise n is withheld
+    # (odd_part_nonlinear).
+    tdep_linearity_rel_tol: float = Field(default=0.2, gt=0)
+    # A non-linear odd part at ANY temperature withholds n at every temperature of the file
+    # (odd_part_nonlinear_in_file): above T_C a ferromagnet's odd part is linear in B but
+    # its slope is R0 + R_s*chi(T). True judges each temperature by its own test only.
+    tdep_pointwise_linearity: bool = False
+    # True withholds n where linearity cannot be tested (a single |B|, or the 2point
+    # fallback) even when nothing in the file shows a non-linear odd part.
+    tdep_require_linearity: bool = False
+    # A +-B pair whose ramps differ in direction (warming vs cooling) or drive, or whose
+    # field curve merges several ramps at that T, withholds n (pair_mixes_runs) unless this
+    # is True (CLI --allow-mixed-pairs). The pair flags are reported either way.
+    tdep_allow_mixed_pairs: bool = False
     # Some PPMS runs write a first data row taken before the bridge has settled -- not a
     # noisy reading, not a reading at all (measured: R off by 10-11 orders of magnitude
     # from the file median). "auto" (the default) drops leading rows only where they are
@@ -42,11 +97,28 @@ class HallCfg(BaseModel):
     # two populations. Dropping row 0 unconditionally cost a good row on every other file
     # -- up to 9.6% on a published R_H -- to catch a defect no good file comes near.
     skip_rows: Literal["auto"] | NonNegativeInt = "auto"
+    # Field-sweep Hall: loops measured more than once at one temperature (a second series, a
+    # different excitation, a repeat after a pause) are separate LOOP INSTANCES, each its own
+    # point. Opt in to combine them -- only where the reported excitation matches and their
+    # even parts agree within noise; a refused combination stays separate and is flagged.
+    # Off by default: merging loops measured under different conditions can move R_H by
+    # an order of magnitude from either loop alone.
+    combine_repeat_loops: bool = False
 
 
 class ResistivityCfg(BaseModel):
     exclude_hall_channel: bool = True         # route clear odd-in-B winner out of resistivity
     hall_channel_override: int | None = None  # force-exclude this channel (user override)
+    # Branch-paired odd/even MR (field_symmetrization): the linear time drift is fitted on
+    # repeated readings at |B| >= this (M saturated, no hysteresis); a "measured" rho(0) needs
+    # a reading at |B| <= the zero-field tolerance on both the main and the return branch.
+    # None (default) = per loop, half the main-branch field step near 0 T capped at 500 Oe
+    # (coarse swept loops land a few hundred Oe from 0 T and get the cap; a 10 Oe-step loop
+    # gets 5 Oe, so a reading past its coercive field cannot pass as zero-field). A number
+    # overrides it. The tolerance used is reported per loop (symmetrization.zero_field_tol_oe).
+    mr_symmetrization: bool = True            # False: skip it (CLI --no-mr-symmetrization)
+    mr_drift_bmin_oe: float = 10000.0
+    mr_zero_field_tol_oe: float | None = None
 
 
 class StabilityCfg(BaseModel):
@@ -59,7 +131,26 @@ class StabilityCfg(BaseModel):
     monotone_fraction_min: float = 0.8
     span_drift_ratio_min: float = 5.0
     min_segment_len: int = 8
+    # A direction run shorter than min_segment_len is still a sweep when it is a real ramp:
+    # at least short_ramp_min_len readings covering >= short_ramp_span_frac of its block's
+    # swept span (a coarse -5 -> 0 T return of a +-5 T loop in 1 T steps keeps 5 readings
+    # spanning 0.4: the turnaround reading belongs to the down run).
+    # Turnaround overshoots and ramp jitter cover a negligible fraction and stay dropped.
+    short_ramp_min_len: int = 4
+    short_ramp_span_frac: float = 0.25
     activity_min: float = 1.0
+    # Rows separated by more than this many seconds WITHOUT a reading in between are never
+    # part of one sweep, one VSM block, or one Hall loop instance (detect/gaps.py). None or
+    # <= 0 switches the guard off. Read from the file's time column ("Time Stamp (sec)" /
+    # "Time"); a file without one, or with a constant one, is never split.
+    # 1800 s: a file can hold runs hours apart (a second measurement series, a re-mounted
+    # sample, rows logged before the contacts settled); without the guard such rows can be
+    # stitched to a later loop. PPMS cadence inside a sweep is typically seconds to minutes,
+    # but slow temperature ramps can pause for several minutes inside one VSM M(T) ramp.
+    # 1800 s leaves a wide margin over that and still splits gaps of hours. Shorter pauses
+    # between loops at different temperatures are no longer split, which changes nothing:
+    # the temperature changes anyway.
+    max_gap_s: float | None = 1800.0
 
 class QualityCfg(BaseModel):
     exclude_outliers: bool = False     # opt-in: drop robust outliers from curves+fits+CSV
@@ -162,6 +253,6 @@ class RunConfig(BaseModel):
         import json, pathlib
         base = {}
         if path:
-            base = json.loads(pathlib.Path(path).read_text())
+            base = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
         base.update(overrides)
         return cls(**base)

@@ -317,6 +317,119 @@ def test_error_band_checkbox_is_shown_only_for_band_carrying_tto_kinds(qapp, hc_
     assert "Error band" not in _boxes("cp_vs_t")           # not a TTO kind at all
 
 
+def _real_fonts():
+    """False on a platform with no font database (Qt's offscreen plugin on Windows), where
+    every glyph is a placeholder box and QFontMetrics.boundingRect disagrees with the
+    QTextLayout the item delegate actually paints with -- so it cannot serve as an oracle."""
+    from PySide6.QtGui import QFontDatabase
+    return bool(QFontDatabase.families())
+
+
+def _assert_row_drawable(tbl, row, ctx=None):
+    """The row is tall enough for what the delegate PAINTS at the column's CURRENT width.
+
+    sizeHintForRow is the height the item delegate needs to lay the wrapped text out at the
+    present column widths -- the same layout it paints with -- so a row height that is stale
+    for an earlier width fails it. Where real fonts exist, an independent font-metrics
+    estimate (8 px of text margin) is also checked, as before."""
+    from PySide6.QtCore import QRect, Qt
+    assert tbl.sizeHintForRow(row) <= tbl.rowHeight(row), (ctx, tbl.sizeHintForRow(row),
+                                                            tbl.rowHeight(row))
+    if _real_fonts():
+        box = tbl.fontMetrics().boundingRect(QRect(0, 0, tbl.columnWidth(1) - 8, 10_000),
+                                             int(Qt.TextFlag.TextWordWrap),
+                                             tbl.item(row, 1).text())
+        assert box.height() <= tbl.rowHeight(row), (ctx, box.height(), tbl.rowHeight(row))
+
+
+def test_row_heights_follow_a_stretch_column_that_shrinks_without_a_view_resize(qapp):
+    """The defect behind the Windows failures, reproduced font-independently. When only the
+    VIEWPORT narrows -- the vertical scrollbar appearing after a repopulate is the everyday
+    case -- the stretch column shrinks with no view resizeEvent, and `sectionResized` is the
+    only notice. Inside that signal columnWidth() still returns the old width, so a direct
+    recompute sized the row for the width it just left. On Windows at the default 1100 px
+    this left the κ_ph row one line tall where it needed two (rowHeight 24, needed 35).
+
+    The scrollbar here appears the way it does in the app: rows are added. The header then
+    shrinks the column in more than one step, and a stale recompute at an intermediate width
+    is only wrong if that width still fits the text on one line. So the panel width is first
+    searched for the exact pixel at which, WITH a scrollbar, the value just stops fitting:
+    every width the column passes through on the way down is then a one-line width and only
+    the final one is not. Font-independent by design: it fails on the old code with Linux,
+    macOS, Windows and box-glyph fonts alike."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QTableWidgetItem
+    from cryosweep_gui.output_panel import OutputPanel
+    panel = OutputPanel()
+    panel.resize(800, 600)
+    panel.show()
+    tbl = panel.table
+    tbl.setRowCount(1)
+    tbl.setItem(0, 0, QTableWidgetItem("field"))
+    tbl.setItem(0, 1, QTableWidgetItem(" ".join(["x"] * 40)))
+
+    def settle():
+        # The deferred recompute is queued from inside the header's own (posted) layout
+        # pass, and Qt defers events posted during a posted-event pass to the next one.
+        qapp.processEvents()
+        qapp.processEvents()
+
+    def hint_at(w):
+        panel.resize(w, 600)
+        settle()
+        return tbl.sizeHintForRow(0)
+
+    tbl.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)   # measure WITH it
+    one_line = hint_at(4000)
+    lo, hi = 200, 4000               # hint_at(lo) wraps, hint_at(hi) is one line
+    assert hint_at(lo) > one_line
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (mid, hi) if hint_at(mid) > one_line else (lo, mid)
+    tbl.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    hint_at(lo)                      # one row, no scrollbar: the column is wider, text fits
+    tbl.resizeRowsToContents()
+    assert not tbl.verticalScrollBar().isVisible()
+    assert tbl.sizeHintForRow(0) == one_line
+    stale = tbl.rowHeight(0)         # one line, or the header's minimum section if taller
+    wide = tbl.columnWidth(1)
+    tbl.setRowCount(80)              # a repopulate long enough to need the scrollbar
+    for r in range(1, 80):
+        tbl.setItem(r, 0, QTableWidgetItem(f"f{r}"))
+        tbl.setItem(r, 1, QTableWidgetItem("v"))
+    tbl.resizeRowsToContents()       # what show_result does
+    settle()
+    # non-vacuity: the stretch column really shrank, and the text really needs a second line
+    assert tbl.verticalScrollBar().isVisible()
+    assert tbl.columnWidth(1) < wide
+    assert tbl.sizeHintForRow(0) > max(one_line, stale)
+    assert tbl.rowHeight(0) >= tbl.sizeHintForRow(0), (tbl.rowHeight(0), tbl.sizeHintForRow(0))
+
+
+def test_the_kappa_ph_row_is_drawable_right_after_show_result_in_a_shown_window(qapp):
+    """The user's path: the window is already up, a file is analysed, the table repopulates
+    and its vertical scrollbar appears. No resize of the window follows, so nothing but the
+    `sectionResized` path can correct the row heights."""
+    from cryosweep_core.analyzers.tto import TTOAnalyzer
+    from cryosweep_core.config import RunConfig
+    from cryosweep_core.io.loader import load_dat
+    from cryosweep_gui.output_panel import OutputPanel
+    res = TTOAnalyzer().analyze(
+        load_dat("tests/core/fixtures/tto_real_subset.dat"), RunConfig())
+    panel = OutputPanel()
+    panel.resize(1100, 700)
+    panel.show()
+    qapp.processEvents()
+    panel.show_result(res)
+    qapp.processEvents()
+    qapp.processEvents()             # see settle() above
+    tbl = panel.table
+    for r in range(tbl.rowCount()):
+        assert tbl.sizeHintForRow(r) <= tbl.rowHeight(r), (tbl.item(r, 0).text(),
+                                                           tbl.sizeHintForRow(r),
+                                                           tbl.rowHeight(r))
+
+
 def test_the_result_table_shows_the_whole_kappa_ph_row_instead_of_truncating_it(qapp):
     """Task-8 review, IMPORTANT 1. The table's default 100 px columns cut the kappa_ph row down
     to "n = 2.03 ± ..." on screen (measured: 371 px of text in a 100 px column, with ~550 px of
@@ -348,12 +461,8 @@ def test_the_result_table_shows_the_whole_kappa_ph_row_instead_of_truncating_it(
     # (2) ... and is actually DRAWABLE in the cell: the text wrapped to the column's width needs
     #     no more height than the row was given. (Unwrapped it is 809 px of text -- wider than
     #     the stretched column at any ordinary window size, which is why word wrap is on.)
-    from PySide6.QtCore import QRect, Qt
     idx = tbl.model().index(hits[0], 1)
-    fm = tbl.fontMetrics()
-    box = fm.boundingRect(QRect(0, 0, tbl.columnWidth(1) - 8, 10_000),
-                          int(Qt.TextFlag.TextWordWrap), item.text())
-    assert box.height() <= tbl.rowHeight(hits[0]), (box.height(), tbl.rowHeight(hits[0]))
+    _assert_row_drawable(tbl, hits[0])
     assert tbl.visualRect(idx).width() >= tbl.columnWidth(1) - 1
     # (3) belt and braces for narrower windows: the full text is always in the tooltip
     assert item.toolTip() == item.text()
@@ -371,7 +480,7 @@ def test_the_kappa_ph_row_survives_a_NARROW_output_panel(qapp, width):
 
     A caveat that only survives at wide windows is not a caveat, so this asserts DRAWABILITY at
     every width, not merely that the string is stored."""
-    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtCore import Qt
     from cryosweep_core.analyzers.tto import TTOAnalyzer
     from cryosweep_core.config import RunConfig
     from cryosweep_core.io.loader import load_dat
@@ -386,20 +495,22 @@ def test_the_kappa_ph_row_survives_a_NARROW_output_panel(qapp, width):
     qapp.processEvents()
     tbl = panel.table
     assert tbl.textElideMode() == Qt.TextElideMode.ElideNone
-    # non-vacuity: the value column really does follow the panel width
-    assert tbl.columnWidth(1) == pytest.approx(width - 271, abs=40), tbl.columnWidth(1)
+    # non-vacuity: the value column really does follow the panel width -- the viewport tracks
+    # the panel (less frame, vertical header and scrollbar) and the value column takes all of
+    # it the field column leaves. (This was `width - 271`, i.e. the field column's width in the
+    # Linux CI font hard-coded; with another font the field column alone differs by 200 px.)
+    assert tbl.viewport().width() == pytest.approx(width - 70, abs=30), tbl.viewport().width()
+    assert tbl.columnWidth(1) == pytest.approx(
+        tbl.viewport().width() - tbl.columnWidth(0), abs=2), tbl.columnWidth(1)
     row = [r for r in range(tbl.rowCount())
            if tbl.item(r, 0) and tbl.item(r, 0).text() == "κ_ph ~ T^n"][0]
     item = tbl.item(row, 1)
     assert item.text().endswith("(fit scatter only, not the uncertainty on n)")
-    box = tbl.fontMetrics().boundingRect(
-        QRect(0, 0, tbl.columnWidth(1) - 8, 10_000),
-        int(Qt.TextFlag.TextWordWrap), item.text())
-    assert box.height() <= tbl.rowHeight(row), (width, box.height(), tbl.rowHeight(row))
+    _assert_row_drawable(tbl, row, ctx=width)
     # non-vacuous at the narrow end: the row really does need more than the two lines the old
     # code capped it at.
     if width <= 650:
-        assert box.height() > 2 * tbl.fontMetrics().height()
+        assert tbl.sizeHintForRow(row) > 2 * tbl.fontMetrics().height()
 
 
 def test_error_band_checkbox_widget_is_actually_wired_to_the_setter(qapp):

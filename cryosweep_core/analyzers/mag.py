@@ -6,6 +6,7 @@ from cryosweep_core.io.columns import canonicalize_columns
 from cryosweep_core.io.header import sample_input_provenance
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.detect.vsm_blocks import classify_vsm_blocks, ramps_from_temps
+from cryosweep_core.detect.gaps import describe_gaps, gap_warning, max_gap_s, time_seconds
 from cryosweep_core.fitting.models import (CurieWeissModel, MOD_NO_CURVE_FLAGS, cw_curve,
                                            decline_modified, fit_cw_ladder)
 from cryosweep_core.grouping import cluster_field_setpoints, setpoint_key
@@ -23,6 +24,10 @@ class MHLoop(BaseModel):
     field_oe: list[float] = []         # raw field, row order preserved
     moment: list[float] = []           # same convention as moment_per_fu (mu_B/f.u.)
     n_points: int = 0
+    # Append-only: when the branch started, in hours after the file's first timed row (None
+    # without a usable time column). Two loops at one temperature -- a repeat in a
+    # second session -- are told apart by this, not by their setpoint.
+    t_start_h: float | None = None
 
 
 class Ramp(BaseModel):
@@ -266,6 +271,10 @@ class VSMAnalyzer:
         # row order preserved; non-finite rows dropped (JSON never carries NaN/inf).
         # Moment uses moment_per_fu (same convention as the existing moment arrays).
         blocks = classify_vsm_blocks(df, cmap, cfg)
+        t_sec = time_seconds(df, cmap)
+        t_org = float(np.nanmin(t_sec)) if t_sec is not None else None
+        gap_warn = gap_warning(describe_gaps(df, cmap, cfg), max_gap_s(cfg) or 0.0,
+                               what="M(H) loops and M(T) blocks")
         loops = []
         for blk in blocks:
             if blk.kind != "field":
@@ -279,10 +288,16 @@ class VSMAnalyzer:
             setp = setpoint_key(float(np.median(t_good))) if t_good.size else float("nan")
             if not np.isfinite(setp):
                 continue
+            t_start = None
+            if t_sec is not None:
+                tb = t_sec[sl]
+                tb = tb[np.isfinite(tb)]
+                t_start = float((tb.min() - t_org) / 3600.0) if tb.size else None
             loops.append(MHLoop(temperature=float(setp),
                                 field_oe=f_b[good].tolist(),
                                 moment=m_b[good].tolist(),
-                                n_points=int(good.sum())))
+                                n_points=int(good.sum()),
+                                t_start_h=t_start))
         # Per-temperature-block M(T) arrays (additive): one TBlock per (block x monotone ramp),
         # unit-aware chi so the M(T)-family renderers can split warming/cooling on real files.
         chi_unit = chi_si if is_si else chi_molar
@@ -302,7 +317,8 @@ class VSMAnalyzer:
                               confidence_parts={"detector": 1.0, "segmentation": 1.0, "fit": None},
                               warnings=[*_moment_notes(moment_source),
                                         "M(H)-only file: field-sweep loops present, no M(T) "
-                                        "temperature sweep -> Curie-Weiss fit skipped"],
+                                        "temperature sweep -> Curie-Weiss fit skipped",
+                                        *([gap_warn] if gap_warn else [])],
                               data=_d, provenance=prov)
             return Result(status="low_confidence", confidence=0.2,
                           warnings=[*_moment_notes(moment_source), "no temperature sweep found"],
@@ -469,6 +485,8 @@ class VSMAnalyzer:
         # them. Same idiom as moment_source above.
         data["sample_inputs"] = sample_input_provenance(header)
         warnings.extend(_moment_notes(moment_source))
+        if gap_warn:
+            warnings.append(gap_warn)
         if fit is None:                      # failed in the user's window (see above)
             return Result(status="low_confidence", confidence=0.2,
                           confidence_parts={"detector": 1.0, "segmentation": 1.0, "fit": None},

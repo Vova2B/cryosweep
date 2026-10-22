@@ -87,3 +87,50 @@ jobs:
           cryosweep --help > /dev/null
           cryosweep analyze examples/magnetization_vsm.dat > /dev/null
           cryosweep probes > /dev/null
+
+  # The suite had never run on Windows: this workflow was ubuntu-only from the first commit,
+  # and by 0.8.0-dev a Windows checkout failed 34 tests (12 even with PYTHONUTF8=1). Most were
+  # tests assuming POSIX (HOME, "/tmp", LF writes, a UTF-8 locale), two were real defects
+  # (cp1252 exports/stdout; stale kappa_ph row heights). One interpreter is enough to keep the
+  # platform honest; the version matrix stays on Linux.
+  pytest-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[gui]"
+          pip install pytest
+
+      # PYTHONUTF8=0 pins what a Windows user actually has: the ANSI codepage (cp1252 on
+      # the runner) as the default text encoding and for piped stdio. Leaving it unset would
+      # silently start testing UTF-8 mode once Python makes that the default (PEP 686).
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "0"
+        # The process exit code is the gate, not the summary line: a run whose every test
+        # passed once still died at interpreter exit with 0xC0000409 (Qt widgets torn down
+        # during finalization). pwsh would propagate it anyway; this says so explicitly.
+        shell: pwsh
+        run: |
+          pytest -p no:warnings --junitxml=pytest-results.xml
+          if ($LASTEXITCODE -ne 0) { Write-Error "pytest exited with $LASTEXITCODE"; exit $LASTEXITCODE }
+
+      - name: Suite completeness
+        run: python tools/suite_report.py pytest-results.xml --max-skipped 231 --min-total 2000
+
+      - name: CLI smoke (cp1252 console, output piped)
+        env:
+          PYTHONUTF8: "0"
+        run: |
+          cryosweep --help > $null
+          cryosweep analyze examples/magnetization_vsm.dat > $null
+          cryosweep probes > $null

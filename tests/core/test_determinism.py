@@ -4,7 +4,7 @@ FIX = str(ROOT / "tests/core/fixtures/vsm_synth.dat")
 
 
 def _run(*a):
-    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *a], capture_output=True, text=True, cwd=ROOT)
+    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *a], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 
 def test_analyze_output_is_byte_deterministic():

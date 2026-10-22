@@ -135,7 +135,7 @@ def test_explicit_probe_resistivity_on_a_tto_file_still_works(tto_real_path):
 
 def test_cli_analyze_reports_tto(tto_real_path):
     out = subprocess.run([sys.executable, "-m", "cryosweep_cli", "analyze", str(tto_real_path)],
-                         capture_output=True, text=True, cwd=ROOT)
+                         capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     assert out.returncode == 0, out.stderr
     payload = json.loads(out.stdout)
     assert payload["data"]["probe"] == "tto"

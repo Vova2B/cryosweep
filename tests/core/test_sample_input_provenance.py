@@ -97,7 +97,7 @@ def test_the_cli_marks_a_flag_supplied_value_as_user_supplied():
     """End to end: an agent reading the JSON can see the number it passed."""
     out = subprocess.run([sys.executable, "-m", "cryosweep_cli", "analyze", str(MPMS),
                           "--molar-mass", "386", "--mass-mg", "1.1"],
-                         capture_output=True, text=True, cwd=str(ROOT))
+                         capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT))
     payload = json.loads(out.stdout)
     assert payload["data"]["sample_inputs"]["molar_mass"] == {"value": 386.0, "source": "user"}
 

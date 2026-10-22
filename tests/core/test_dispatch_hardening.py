@@ -53,7 +53,7 @@ def test_cli_mismatched_probe_is_graceful_error():
     # never a traceback / empty stdout.
     p = subprocess.run([sys.executable, "-m", "cryosweep_cli", "analyze",
                         "tests/core/fixtures/hall_synth.dat", "--probe", "vsm"],
-                       cwd=_REPO, capture_output=True, text=True)
+                       cwd=_REPO, capture_output=True, text=True, encoding="utf-8")
     assert p.returncode == 2, p.stderr
     out = json.loads(p.stdout)
     assert out["status"] == "error"

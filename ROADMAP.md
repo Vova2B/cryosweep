@@ -74,6 +74,14 @@ after the fix, zero on the old wiring (the test fails on it). Item 2(b)'s live c
 untouched. Still synchronous, out of this item's scope: `MainWindow._reanalyze_active`
 (tab switch / unit change / style change), the remaining candidate for the same pattern.
 
+### 5. Time-gap and repeated-loop controls — deferred
+
+`stability.max_gap_s` (`--max-gap-s`, default 1800 s) and `hall.combine_repeat_loops`
+(`--combine-repeat-loops`) are CLI/config only. The GUI needs a "Max gap (s)" box in the
+shared analysis settings and a "Combine repeated loops" checkbox on the Hall tab. It should
+also show a loop-instance column (`loop_index`, `t_start_h`) in the Hall results table. Until
+then, the GUI runs with the defaults: the guard on at 1800 s, and repeated loops kept apart.
+
 ## Targeted for 1.0 — analysis
 
 ### `current_density_J` — **done**
@@ -91,6 +99,19 @@ follows, not a half-wired feature.
 The display and ergonomics items in [KNOWN-ISSUES](KNOWN-ISSUES.md) are also 1.0 targets. They
 are recorded there with the example file that reproduces each, so they can be picked up
 individually.
+
+## Planned — resistivity magnetoresistance, next phase
+
+These follow the branch-paired odd/even separation (`symmetrization` on every ρ(H) loop; see
+`docs/physics-reference.md`, "Field symmetrisation of longitudinal channels"). They are deferred on
+purpose, not forgotten:
+
+- **Butterfly flag.** Report, rather than filter, a cusp in E(B) below H_c whose sign follows
+  B·M (rising while B is antiparallel to M; magnon/domain MR). This is physics, not pickup.
+- **Drop the first reading after a temperature change** (settling/thermal lag at loop start). Some analyses drop it; cryosweep currently keeps the reading.
+- **MR-vs-T plot of the even value.** `resistivity_mr_pct_t` still draws the one-branch
+  `mr_percent_at_max_field`. It should draw `symmetrization.mr_percent_at_max_field` (or both,
+  told apart), with contaminated one-branch points marked.
 
 ## Not planned for 1.0
 

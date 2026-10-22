@@ -71,6 +71,117 @@
   step short and could join samples from either side of a pole with a straight segment. No
   example or reference figure reaches the cap, so none changes.
 
+### Fixed
+
+- **Resistivity columns written in Ω·cm are read in Ω·cm** (KNOWN-ISSUES 43). MultiVu writes
+  `Bridge N Resistivity` and `Bridge N Std. Dev.` in the sample's configured unit, and
+  `(Ohm-cm)` files were read as Ω·m: ρ came out 100× too large, the Hall ρ_xx 100× too large
+  and so **mobility 100× too small**, and the instrument σ (`r_h_sigma_instrument`, `rrr_std`)
+  was never found. Each column's unit is now read from its own label (`Ohm-m`, `Ohm-cm`,
+  `mOhm-cm`, `uOhm-cm`, including `Ω`, `·`, `µ` and case variants). **Numbers change** on any
+  Ω·cm file: ρ, residual ρ₀, ρ_xx, σ_xx and mobility; RRR and MR% (ratios) do not. A label the
+  reader does not recognise now declines (mobility flagged `rho_xx_unit_unrecognized`) instead
+  of being taken as Ω·m. The thermal-transport `Resistivity (<unit>)` column is read the same
+  way (it used to be bound only when spelled `(Ohm-m)`).
+- **`hall-tdep` no longer derives a carrier density from an odd part that is not the ordinary
+  Hall term, or from ±B pairs that mix runs** (KNOWN-ISSUES 47). n = 1/(e|R_H|) and the
+  mobility are now withheld, kept under `point.withheld`, when R_asym/B differs between the
+  |B| values beyond `hall.tdep_linearity_rel_tol` (default 0.2, or 3× the per-field instrument
+  sigma) — `odd_part_nonlinear` — and, by default, at every other temperature of a file that
+  shows such a non-linear odd part (`odd_part_nonlinear_in_file`: above T_C a ferromagnet's
+  odd part is linear but its slope is R₀ + R_s·χ; opt out with
+  `hall.tdep_pointwise_linearity`). They are also withheld when a ±B pair compares a warming
+  with a cooling ramp, different drives, or a field curve merged from several ramps
+  (`pair_mixes_runs`; opt in with `--allow-mixed-pairs` / `hall.tdep_allow_mixed_pairs`).
+  Densities from a non-linear odd part or from mixed ±B pairs are no longer published. Each point
+  now also
+  publishes the antisymmetric part itself per |B| (`odd_fields_T`, `odd_slopes_ohm_per_T`,
+  `rho_xy_odd_ohm_m`), its verdicts (`odd_linearity`, `odd_slope_rel_spread`, `pair_flags`,
+  `pair_checks` with directions, drives and the time between the ±B readings), and the
+  export gains `<stem>.odd_part.csv` (ρ_xy,odd in Ω·m and Ω·cm) and three points-CSV columns (appended). New capabilities
+  `odd_part_linearity` and `anomalous_hall` (not applicable: needs M(B, T)); new result flags
+  `odd_part_nonlinear` and `pair_mixes_runs`. `hall.tdep_require_linearity` withholds
+  single-|B| points too. `dual_method.n_combined` is published only where every averaged
+  source published its own density (it used to re-publish withheld ones). **The shipped
+  `hall_mixed_sweeps.dat` now publishes no carrier density by default** (its ±9 T pair is
+  cooled at +9 T and warmed at −9 T); `--allow-mixed-pairs` gives the 76 of 146 the
+  time-gap guard above leaves (73 of 130 before it), with the same values and the pair flags
+  kept. Status and confidence (exit 11, 0.52 = 76/146) do not depend on the flag. `examples/README.md` and the KNOWN-ISSUES 39/40 reproduction commands now say so.
+- **Field loops measured on cooling no longer produce temperatures that were never measured.**
+  The segmenter stitched consecutive same-direction sweeps whose held setpoints agreed within
+  5 % *relative* (10 K at 200 K), so with loops a few K apart the return sweep of one temperature
+  and the virgin sweep of the next became one segment at a temperature between the two. Setpoints
+  must now also
+  agree within the axis' hold drift (`stability.drift_max`, 0.25 K for temperature); a settle
+  gap inside one physical ramp still merges. A same-direction run that holds two setpoints
+  (no settle rows between loops) is split where the setpoint steps instead of being dropped.
+- **Short coarse sweeps are kept.** A run shorter than `min_segment_len` is now a sweep when it
+  has at least `stability.short_ramp_min_len` (4) readings covering at least
+  `stability.short_ramp_span_frac` (0.25) of its block's swept span — a 0 → 5 T virgin sweep in
+  1 T steps. Turnaround overshoots and jitter inside a ramp still drop.
+- **Sweeps, VSM blocks and Hall loops are never joined across a time gap.** Rows separated by
+  more than `stability.max_gap_s` (default **1800 s**, `--max-gap-s`, 0 = off; slow M(T) ramps can
+  pause for several minutes inside one ramp) with no reading in
+  between are segmented independently, read from the file's `Time Stamp (sec)` / `Time`
+  column. Before, nothing looked at time: rows recorded hours apart (a second series, a re-mounted
+  sample, rows logged before the contacts settled) could be stitched into one sweep or block, which
+  can move R_H by orders of magnitude. A file without a time column, a constant one, or no
+  gap segments exactly as before. VSM results carry one warning naming the gaps. Rows next to a
+  pause are now classified with their own side of it, which can move a few rows between neighbouring
+  blocks (and a Curie-Weiss θ slightly) and adds 16
+  grid temperatures to the `hall-tdep` reconstruction of the decimated
+  `examples/hall_mixed_sweeps.dat` (146 instead of 130; 76 publish instead of 73).
+- **Hall field-sweep analysis gives one point per loop instance, not per temperature.**
+  Loops repeated at one temperature (a second series, another excitation, a repeat after a
+  pause) used to be one antisymmetrisation: merging loops measured under different conditions can
+  move R_H by an order of magnitude. An instance starts
+  when a field sweep at another temperature, a time gap, or a temperature excursion lies
+  between two sweeps at one setpoint; a one-sided piece (e.g. the −B half of a loop) is still
+  joined with its same-session partner (flag `one_sided_sweeps_joined`), never across a time
+  gap. Points gain `loop_index`, `n_loops_at_temperature`,
+  `t_start_h`, `t_end_h` (JSON and appended `.points.csv` columns; `loop_index` also in
+  `.hall_ladder.csv`), the flag `repeat_loop_at_temperature`, and a result warning. Single-
+  series files keep one point per temperature with unchanged numbers (`loop_index` 0). Plot
+  series of a repeated temperature are keyed `<T>K#<n>`. The `hall-tdep` dual-method table no
+  longer pairs a temperature that has several field-loop instances (warned).
+- **`cryosweep export` on an M(H)-only VSM file no longer crashes.** It used to fail with
+  `AttributeError` on the missing Curie-Weiss fit after writing an empty `points.csv`. The
+  loops are now the points table (`loop_index`, `temperature (K)`, `field (Oe)`,
+  `moment_per_fu (mu_B/f.u.)`); `fit_params.csv` and `derived.csv` are header-only.
+- **The Curie-Weiss window ladder no longer reports a spread of 0.0 for a window that never
+  moved.** A rung selecting the same points as the full fit or a lower rung is dropped. Data
+  lying entirely above 200 K (e.g. 250–320 K) now gives an empty `cw_ladder`, `null`
+  `theta_spread_k`/`mu_eff_spread` and a new `ladder_incomplete` flag on the fit — which is
+  also set whenever fewer than two distinct rungs resolve.
+- **GUI: a wrapped row in the result table is no longer one line short after a repopulate**
+  (KNOWN-ISSUES #48). Row heights were recomputed while the header still reported the column's
+  previous width, so when only the viewport narrowed (the vertical scrollbar appearing) the
+  κ_ph row kept one line where it needed two and its "fit scatter only" caveat was clipped —
+  seen on Windows at the default window size. Row heights are now refitted from the table's
+  own geometry update, after the header has settled.
+- **GUI: an OutputPanel is freed when nothing uses it.** The Focus-mode prev/next buttons were
+  connected through lambdas closing over the panel, a reference cycle through Qt that Python's
+  garbage collector cannot see, so every panel lived until interpreter exit and was destroyed
+  during finalization. In the test suite that aborted the process (0xC0000409) after a fully
+  passing run. The buttons now connect bound methods; a test pins that a dropped panel is
+  collected and that a GUI test run exits with status 0.
+- **`tools/suite_report.py --verify-block` finds git when it is not on PATH** (Git for Windows
+  installed for Git Bash only; any other git through `$GIT`) and runs it in the checkout the tool belongs
+  to. With no git at all the commit line now says `git not found` instead of the misleading
+  `(not a git checkout)`.
+- **`suite_report.py` and `check_pr_verification.py` write UTF-8 whatever the locale.** On
+  Windows `--verify-block > block.md` wrote the heading's em dash in cp1252, so the block pasted
+  into GitHub no longer matched and the gate reported no block; a skip reason outside cp1252
+  crashed the report.
+- **The test suite passes on Windows**, with or without `PYTHONUTF8=1` (it failed 34 tests
+  without it, 13 with it). The failures were test-environment assumptions: `HOME` (Windows
+  reads `USERPROFILE` for `~`), `str(Path("/tmp"))`, text-mode writes turning LF into CRLF, the
+  CLI's UTF-8 stdout decoded in the cp1252 locale codepage, repository text files read in it,
+  and table-layout tests that hard-coded the Linux font's column width. The CLI itself already
+  writes UTF-8 on every platform; the tests now decode it as such.
+- **CI runs the suite on Windows** (`pytest-windows`, Python 3.12, `PYTHONUTF8=0`), so none of
+  this can come back unseen.
+
 ### Added
 
 - **Curie-Weiss fit windows.** `vsm.cw_fit_min_k` / `cw_fit_max_k` (CLI `--cw-tmin` /
@@ -95,6 +206,56 @@
   parameters as appended rows in `derived.csv` (plus a `quality_flags` row when flagged).
 - The GUI output table gains a "Modified Curie-Weiss" row and a "Curie-Weiss window" row, and
   the window-sensitive θ headline names the window when one is set.
+- **ρ = R·A/L from the resistance column and the sample geometry, for every resistive probe.**
+  New `--area-mm2` (cross-section A; or `--width-mm` × `--thickness-mm`) with `--length-mm`
+  (voltage-contact distance L), `RunConfig.geometry.cross_section_mm2`. When the resistivity
+  column's unit is unrecognised, or there is no resistivity column, the resistivity probe and
+  the Hall ρ_xx (mobility) now use R·A/L, flagged `rho_from_resistance_and_geometry` with the
+  geometry echoed (`geometry` per bridge; Hall `rho_xx_source` / `rho_xx_geometry`). With no
+  geometry the resistivity probe is **gated** (`need: sample_geometry`, naming the flags)
+  instead of erroring with "no populated resistivity bridge". Complete geometry keeps its
+  precedence over the instrument column — now also for the Hall ρ_xx, which used to ignore
+  it — and where both exist `rho_column_consistency` = ρ_column/(R·A/L) is reported and
+  flagged `rho_column_geometry_mismatch` (with a warning) beyond ±3 %. Contradictory
+  `--area-mm2` and width × thickness are rejected.
+- **`hall.combine_repeat_loops`** (`--combine-repeat-loops`, off by default): combine the loop
+  instances at one temperature into one point only when the reported excitation is the same
+  (medians within 10 %, where the file has the column) and their even parts
+  [R(+B) + R(−B)]/2 differ by no more than 3 standard errors — flagged
+  `repeat_loops_combined`; refused combinations stay separate and are flagged
+  `repeat_loops_excitation_mismatch` or `repeat_loops_offset_mismatch`.
+- `HallData.max_gap_s` and `HallData.time_gaps` (`{row, t_h, gap_h}`) report the guard and the
+  gaps it acted on; VSM `loops[].t_start_h` says when each M(H) branch started.
+- **Resistivity: branch-paired odd/even separation of field loops (MR without Hall pickup).**
+  Voltage contacts that pick up part of the Hall voltage give a one-branch MR that contains an
+  odd-in-(B, M) part; in a ferromagnet it is hysteretic and can reverse the sign of the one-branch
+  MR (`rho_mr_fm_synth.dat` is built that way). Every ρ(H) loop now carries
+  `symmetrization`: the even part E(B) = [R_main(B) + R_return(−B)]/2 after linear drift
+  removal from repeated saturated readings, ρ(0) from the measured zero-field readings of
+  opposite remanent state, MR(B) = E/ρ(0) − 1 and its value at the largest field reached on
+  both signs, plus the odd part (`odd_max_abs`, `odd_fraction`, `noise_fraction`) as a
+  diagnostic. Unipolar sweeps, loops without a return sweep and repeated loops back to back
+  in one loop instance are declined with a reason; a missing 0 T reading falls back to a
+  per-branch interpolation and is flagged. Where a setpoint was measured in several loop
+  instances (the Hall rule: a time gap, a loop at another temperature or a temperature
+  excursion between them), the separation runs on the instance holding the widest ramp —
+  the loop the legacy MR is taken from — flagged `repeat_loop_at_temperature`, and the curve
+  says which (`mr_loop_index`, `n_loops_at_temperature`; also appended to
+  `<stem>.mr_percent.csv`).
+  - New capability: `mr_field_symmetrization`.
+  - Config `resistivity.mr_drift_bmin_oe` (1 T).
+  - Config `resistivity.mr_zero_field_tol_oe`. Default: per loop, half the field step near 0 T, capped at 500 Oe. A number overrides it. The tolerance used is reported as `zero_field_tol_oe` / `zero_field_tol_source`.
+  - On by default. `resistivity.mr_symmetrization = false` or the CLI flag `--no-mr-symmetrization` turns it off; the capability then says it was disabled by the user, and `mr_odd_contaminated` is null.
+
+  Formulas in `docs/physics-reference.md`. Still to come (ROADMAP): a butterfly flag, dropping the first reading after a temperature change, and an MR-vs-T plot of the even value.
+- **`mr_odd_contaminated` on the legacy MR.** `mr_percent_at_max_field` is unchanged, but is
+  now flagged `true` when the loop's odd part is resolved above noise (`null` when the loop
+  cannot be separated). `<stem>.mr_percent.csv` gains appended columns
+  (`mr_odd_contaminated`, `mr_even_percent_at_max_field`, `mr_even_max_abs_field_oe`,
+  `rho0_even`, `rho0_source`, `odd_fraction`, `noise_fraction`, `drift_per_hour`,
+  `drift_sigma_per_hour`, `symmetrization_flags`, `rho0_zero_field_tol_oe`,
+  `rho0_zero_field_tol_source`); a new `<stem>.mr_even.csv` holds the even
+  and odd curves. The Markdown report and the GUI output panel show both values.
 - **`heatcapacity.full_curve_max_k`** — upper end of the drawn and exported Debye-Einstein
   curve (default: the highest data temperature), with a "Curve to" box in the GUI's
   full-range fit group. It never cuts into the fitted window, and a value that is not a

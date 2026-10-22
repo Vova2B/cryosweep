@@ -85,6 +85,19 @@ def test_flatten_rows_mr_low_confidence_flagged():
     assert rows["ch1.mr%@5.0K"] == "3.20% (low confidence)"
 
 
+def test_flatten_rows_show_odd_contamination_and_even_mr():
+    from cryosweep_gui.output_panel import flatten_rows
+    data = {"probe": "resistivity",
+            "bridges": [{"channel": 1, "rho_h_curves": [
+                {"held_temp_k": 40.0, "mr_percent_at_max_field": 3.1, "low_confidence": False,
+                 "mr_odd_contaminated": True,
+                 "symmetrization": {"applicable": True, "mr_percent_at_max_field": -4.8,
+                                    "rho_zero_field_source": "measured"}}]}]}
+    rows = dict(flatten_rows(data))
+    assert rows["ch1.mr%@40.0K"] == "3.10% (one branch, includes odd Hall pickup)"
+    assert rows["ch1.mr% even@40.0K"] == "-4.80% (branch-paired, ρ(0) measured)"
+
+
 def test_output_panel_placeholder_on_error(qapp):
     from cryosweep_gui.output_panel import OutputPanel
     res = Result(status="error", errors=["no data"], data={"probe": "vsm"},

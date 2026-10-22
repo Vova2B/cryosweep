@@ -21,7 +21,7 @@ from cryosweep_core.fitting.uncertainty import (
     rrr_sigma as _shared_rrr_sigma,
     straddles_threshold as _shared_straddles_threshold,
 )
-from cryosweep_core.io.columns import canonicalize_columns
+from cryosweep_core.io.columns import canonicalize_columns, rho_factor, UNIT_OHM_M
 from cryosweep_core.result import Gate, Provenance, Result
 
 _MIN_PTS = 5                 # field groups smaller than this are dropped + logged
@@ -542,6 +542,13 @@ class TTOAnalyzer:
                (("kappa_std", "kappa_std"), ("seebeck", "seebeck"),
                 ("seebeck_std", "seebeck_std"), ("rho", "rho_tto"),
                 ("rho_std", "rho_tto_std"), ("zt", "zt"), ("zt_std", "zt_std"))}
+        # rho is carried in Ohm*m; the column (and its std) is in the unit its header names
+        # (KNOWN-ISSUES 43). columns.py maps rho_tto only for a recognised unit.
+        if raw["rho"] is not None:
+            f_rho = rho_factor(cmap.unit.get("rho_tto"), UNIT_OHM_M)
+            raw["rho"] = raw["rho"] * f_rho
+            if raw["rho_std"] is not None:
+                raw["rho_std"] = raw["rho_std"] * f_rho
 
         # ---- 1. row filter (D6): T finite AND kappa finite AND kappa > 0 ----
         # `field` is guarded too even though D6 names only T/kappa: it is the SOLE grouping

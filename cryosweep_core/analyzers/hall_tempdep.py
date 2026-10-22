@@ -14,7 +14,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.analyzers.hall import (_carrier_n, _mobility,
-                                      _long_rho_xx, field_sweep_points,
+                                      _long_rho_xx, rho_xx_provenance, field_sweep_points,
                                       _mobility_gap_reason, _RHO_XX_NO_ZERO_FIELD,
                                       WithheldDerived, decline_unresolved, is_resolved,
                                       hall_confidence, degenerate_residual_sigma,
@@ -115,6 +115,25 @@ class HallTDepPoint(BaseModel):
     carrier_sign_confidence: float | None = None
     carrier_n_ci_low: float | None = None            # 1/m^3
     carrier_n_ci_high: float | None = None           # 1/m^3
+    # --- 0.8.0-dev (KNOWN-ISSUES 47, append-only): the odd part as a measurement, and the
+    # two integrity verdicts n = 1/(e|R_H|) rests on. Published whether or not n is.
+    # odd_fields_T[i] (positive |B|, T) <-> odd_slopes_ohm_per_T[i] = R_asym(B_i)/B_i and
+    # rho_xy_odd_ohm_m[i] = R_asym(B_i) * thickness * geometry_sign (empty without thickness).
+    odd_fields_T: list[float] = []
+    odd_slopes_ohm_per_T: list[float] = []
+    rho_xy_odd_ohm_m: list[float] = []
+    # "linear" | "nonlinear" (R_asym/B differs between the |B| values beyond tolerance) |
+    # "untested" (fewer than two distinct |B|, or the 2point fallback) | None (no R_H)
+    odd_linearity: str | None = None
+    # max_i |k_i - k0| / |k0| over the per-field slopes k_i, k0 the through-origin slope;
+    # None when untested or k0 == 0
+    odd_slope_rel_spread: float | None = None
+    # Union of the per-pair run-consistency flags (PAIR_MIXES_DIRECTION,
+    # PAIR_EXCITATION_DIFFERS, FIELD_CURVE_MERGES_RUNS); pair_checks carries one dict per
+    # +-B pair used at this T (field_T, runs_pos, runs_neg, directions, excitation_uA,
+    # time_separation_h, flags).
+    pair_flags: list[str] = []
+    pair_checks: list[dict] = []
 
 
 class HallTDepStage(BaseModel):
@@ -169,16 +188,198 @@ class HallTempDepData(BaseModel):
     # 2026-09-14 (append-only): result-level machine-readable flags, same field and meaning
     # as HallData.flags (e.g. fit_quality_unavailable).
     flags: list[str] = []
+    # 0.8.0-dev (append-only): same fields and meaning as HallData.rho_xx_source /
+    # rho_xx_geometry -- one rho_xx rule across both Hall analyzers.
+    rho_xx_source: str | None = None
+    rho_xx_geometry: dict | None = None
 
 
 #: Result-level flag: every published carrier density came from the 2point fallback.
 TWO_POINT_ONLY_PUBLISHED = "two_point_only_published"
+
+# ---- odd-part integrity (KNOWN-ISSUES 47) ------------------------------------------------
+# Point derived_flags (decline reasons; carrier_n / carrier_type / mobility withheld):
+#: R_asym(B)/B differs between the |B| values at this T: not an ordinary Hall coefficient.
+ODD_PART_NONLINEAR = "odd_part_nonlinear"
+#: This T is linear or untested, but the odd part is non-linear at another T of the same
+#: file: the sample has an anomalous (or multi-carrier) term, and a linear odd part can
+#: still carry it (R_s*chi*B above T_C). Opt out: HallCfg.tdep_pointwise_linearity.
+ODD_PART_NONLINEAR_IN_FILE = "odd_part_nonlinear_in_file"
+#: Only one |B| here and HallCfg.tdep_require_linearity is set.
+ODD_LINEARITY_UNTESTED = "odd_linearity_untested"
+#: A +-B pair used here mixes runs (see the pair flags below). Opt in:
+#: HallCfg.tdep_allow_mixed_pairs (CLI --allow-mixed-pairs).
+PAIR_MIXES_RUNS = "pair_mixes_runs"
+# Pair flags (point.pair_flags / pair_checks[].flags), the reasons behind PAIR_MIXES_RUNS:
+PAIR_MIXES_DIRECTION = "pair_mixes_direction"        # warming vs cooling ramps
+PAIR_EXCITATION_DIFFERS = "pair_excitation_differs"  # instrument-reported drive differs
+FIELD_CURVE_MERGES_RUNS = "field_curve_merges_runs"  # >1 ramp of one field covers this T
+
+#: Relative difference of the instrument-reported excitation above which two ramps were
+#: driven differently. The reported drive of one ramp is constant to ~1e-6 relative on the
+#: instrument files (to the last printed digit); a deliberate change is a large factor.
+EXCITATION_REL_TOL = 0.02
+#: Two |B| values closer than this ratio do not test linearity.
+LINEARITY_MIN_FIELD_RATIO = 1.5
+#: Noise allowance of the linearity test, in units of the per-field slope's instrument sigma.
+LINEARITY_SIGMA_K = 3.0
 
 
 # ---- pure helpers ----------------------------------------------------------
 
 def _sha256(path):
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()[:16] if path else ""
+
+
+def _tsegs_by_field(df, cmap, cfg) -> dict[float, list]:
+    """Temperature-swept segments grouped by their clustered held-field label. The single
+    grouping rule behind every per-field helper here, so curve keys, sigma-curve keys and
+    run metadata keys are the same floats.
+
+    #19 (2026-09-02): held fields are clustered across segments, not round()-binned --
+    two ramps of the same physical field whose medians straddle an integer edge (e.g.
+    40000.887 / 39999.586 Oe, the measured VSM case) must form ONE curve. Same
+    cluster-to-group / setpoint_key-to-label rule and defaults as the VSM fix (3d722ff)."""
+    tsegs = [s for s in segment_sweeps(df, cmap, cfg) if s.swept.name == "temperature"]
+    withF = [(s, float(f)) for s in tsegs
+             if (f := s.setpoint.get("field")) is not None]
+    flabels = cluster_field_setpoints([f for _s, f in withF])
+    by_field: dict[float, list] = {}
+    for (s, _f), lab in zip(withF, flabels):
+        if np.isfinite(lab):
+            by_field.setdefault(float(lab), []).append(s)
+    return by_field
+
+
+def _time_hours(df):
+    """The file's own time axis in hours (PPMS `Time Stamp (sec)`), or None."""
+    for c in df.columns:
+        if str(c).lower().startswith("time stamp"):
+            t = pd.to_numeric(df[c], errors="coerce").to_numpy(float)
+            return t / 3600.0 if np.isfinite(t).any() else None
+    return None
+
+
+def _fixed_field_runs(df, cmap, cfg, hall_channel: int) -> dict[float, list[dict]]:
+    """Per held field (same keys as _interp_fixed_field_curves): one dict per temperature
+    ramp -- its sweep direction (+1 warming, -1 cooling), T range, instrument-reported
+    excitation (median, uA; None without the column) and the per-row T and time (h) arrays,
+    so a +-B pair can be checked for comparing like with like at each T."""
+    T = pd.to_numeric(df[cmap.logical["temperature"]], errors="coerce").to_numpy(float)
+    t_h = _time_hours(df)
+    ekey = f"excitation_ch{hall_channel}"
+    I = (pd.to_numeric(df[cmap.logical[ekey]], errors="coerce").to_numpy(float)
+         if ekey in cmap.logical else None)
+    out: dict[float, list[dict]] = {}
+    for f, segs in _tsegs_by_field(df, cmap, cfg).items():
+        runs = []
+        for s in segs:
+            idx = np.asarray(s.idx)
+            Ti = T[idx]
+            m = np.isfinite(Ti)
+            if m.sum() < 2:
+                continue
+            exc = None
+            if I is not None:
+                Ii = I[idx][np.isfinite(I[idx])]
+                exc = float(np.median(Ii)) if Ii.size else None
+            runs.append({"direction": int(np.sign(s.direction or 0)),
+                         "T_lo": float(Ti[m].min()), "T_hi": float(Ti[m].max()),
+                         "excitation_uA": exc, "T": Ti[m],
+                         "t_h": (t_h[idx][m] if t_h is not None else None)})
+        if runs:
+            out[float(f)] = runs
+    return out
+
+
+def _pair_check(T: float, pf: float, nf: float, runs: dict) -> dict:
+    """Run consistency of one +-B pair at temperature T (see the PAIR_* flags)."""
+    def covering(f):
+        return [r for r in runs.get(f, []) if r["T_lo"] - 1e-9 <= T <= r["T_hi"] + 1e-9]
+
+    pos, neg = covering(pf), covering(nf)
+    flags: list[str] = []
+    if len(pos) > 1 or len(neg) > 1:
+        flags.append(FIELD_CURVE_MERGES_RUNS)
+    dirs = sorted({r["direction"] for r in pos + neg if r["direction"]})
+    if len(dirs) > 1:
+        flags.append(PAIR_MIXES_DIRECTION)
+    exc = [r["excitation_uA"] for r in pos + neg if r["excitation_uA"] is not None]
+    if len(exc) >= 2 and max(exc) > 0 and (max(exc) - min(exc)) / max(exc) > EXCITATION_REL_TOL:
+        flags.append(PAIR_EXCITATION_DIFFERS)
+
+    def t_at(r):
+        if r["t_h"] is None:
+            return None
+        v = float(r["t_h"][int(np.argmin(np.abs(r["T"] - T)))])
+        return v if np.isfinite(v) else None
+
+    tp = [v for v in map(t_at, pos) if v is not None]
+    tn = [v for v in map(t_at, neg) if v is not None]
+    sep = max((abs(a - b) for a in tp for b in tn), default=None)
+    return {"field_T": float(pf / _OE_PER_T), "runs_pos": len(pos), "runs_neg": len(neg),
+            "directions": dirs,
+            "excitation_uA": sorted({round(e, 3) for e in exc}),
+            "time_separation_h": (float(sep) if sep is not None else None),
+            "flags": flags}
+
+
+def _odd_linearity(B, Rasym, Sasym, rel_tol: float):
+    """("linear" | "nonlinear" | "untested", rel_spread) for one temperature's odd part.
+
+    The ordinary Hall term is R_asym = (R0/d)*B exactly, so every per-field slope
+    k_i = R_asym,i/B_i must equal the through-origin slope k0 = sum(B*R)/sum(B^2). Linear
+    iff |k_i - k0| <= max(rel_tol*|k0|, LINEARITY_SIGMA_K * sigma_asym,i/B_i) for every i
+    (the sigma term only where the instrument sigma exists -- the residual sigma of the
+    same fit would be circular). Fewer than two |B| values a factor
+    LINEARITY_MIN_FIELD_RATIO apart cannot test it: "untested"."""
+    B = np.asarray(B, float)
+    if B.size < 2 or B.max() / B.min() < LINEARITY_MIN_FIELD_RATIO:
+        return "untested", None
+    y = np.asarray(Rasym, float)
+    k = y / B
+    k0 = float(np.sum(B * y) / np.sum(B * B))
+    dev = np.abs(k - k0)
+    tol = np.full(B.size, rel_tol * abs(k0))
+    if all(s is not None for s in Sasym):
+        tol = np.maximum(tol, LINEARITY_SIGMA_K * np.asarray(Sasym, float) / B)
+    spread = float(dev.max() / abs(k0)) if k0 != 0 else None
+    return ("linear" if bool(np.all(dev <= tol)) else "nonlinear"), spread
+
+
+def _withhold(pt, flag: str) -> None:
+    """Withhold carrier_n / carrier_type / mobility (and their sigma companions) under
+    `flag`, keeping the values inspectable in pt.withheld -- the same shape as
+    decline_unresolved, and composable with it (an existing `withheld` is kept). A point
+    without R_H has nothing derived to withhold and keeps its own reason."""
+    if pt.R_H is None:
+        return
+    if pt.withheld is None and (pt.carrier_n is not None or pt.carrier_type is not None
+                                or pt.mobility is not None):
+        pt.withheld = WithheldDerived(carrier_n=pt.carrier_n, carrier_type=pt.carrier_type,
+                                      mobility=pt.mobility)
+    pt.carrier_n = pt.carrier_type = pt.mobility = None
+    pt.carrier_n_sigma = pt.mobility_sigma = None
+    pt.carrier_n_sigma_instrument = pt.mobility_sigma_instrument = None
+    if flag not in pt.derived_flags:
+        pt.derived_flags = [*pt.derived_flags, flag]
+
+
+def odd_part_gate(points, hc) -> None:
+    """Apply the odd-part integrity gates in place (after decline_unresolved, before
+    annotate_carrier_uncertainty). See docs/physics-reference.md, "Temperature-dependent
+    Hall: when the odd part is not R0*B"."""
+    file_nonlinear = any(p.odd_linearity == "nonlinear" for p in points)
+    for p in points:
+        if p.odd_linearity == "nonlinear":
+            _withhold(p, ODD_PART_NONLINEAR)
+        elif (file_nonlinear and not hc.tdep_pointwise_linearity
+              and p.odd_linearity in ("linear", "untested")):
+            _withhold(p, ODD_PART_NONLINEAR_IN_FILE)
+        elif hc.tdep_require_linearity and p.odd_linearity == "untested":
+            _withhold(p, ODD_LINEARITY_UNTESTED)
+        if p.pair_flags and not hc.tdep_allow_mixed_pairs:
+            _withhold(p, PAIR_MIXES_RUNS)
 
 
 def _interp_fixed_field_curves(
@@ -212,24 +413,12 @@ def _interp_fixed_field_curves(
     R = pd.to_numeric(df[cmap.logical[f"resistance_ch{hall_channel}"]], errors="coerce").to_numpy(float)
 
     # Segmenter-based grouping: each fixed-field temperature ramp surfaces as a
-    # temperature-swept segment carrying its held-field setpoint.
-    tsegs = [s for s in segment_sweeps(df, cmap, cfg) if s.swept.name == "temperature"]
-    # #19 (2026-09-02): held fields are clustered across segments, not round()-binned —
-    # two ramps of the same physical field whose medians straddle an integer edge (e.g.
-    # 40000.887 / 39999.586 Oe, the measured VSM case) must form ONE curve. Same
-    # cluster-to-group / setpoint_key-to-label rule and defaults as the VSM fix (3d722ff);
-    # verified identical grouping to the old round() on every in-tree and real file.
-    withF = [(s, float(f)) for s in tsegs
-             if (f := s.setpoint.get("field")) is not None]
-    flabels = cluster_field_setpoints([f for _s, f in withF])
-    by_field: dict[float, list] = {}
-    for (s, _f), lab in zip(withF, flabels):
-        if np.isfinite(lab):
-            by_field.setdefault(float(lab), []).append(s.idx)
-
+    # temperature-swept segment carrying its held-field setpoint (clustered, #19 -- see
+    # _tsegs_by_field). NB every ramp of one field is merged into ONE curve here; whether
+    # that merge (or a +-B pair) mixes runs is judged separately (_fixed_field_runs).
     curves: dict[float, tuple[np.ndarray, np.ndarray]] = {}
-    for f, idxs in by_field.items():
-        idx = np.concatenate(idxs)
+    for f, segs in _tsegs_by_field(df, cmap, cfg).items():
+        idx = np.concatenate([s.idx for s in segs])
         Ti, Ri = T[idx], R[idx]
         m = np.isfinite(Ti) & np.isfinite(Ri)
         Ti, Ri = Ti[m], Ri[m]
@@ -252,7 +441,8 @@ def _interp_fixed_field_curves(
 def _interp_fixed_field_sigma_curves(df, cmap, cfg, hall_channel: int, temp_interval: float):
     """Instrument sigma_R curves per held field, aligned with _interp_fixed_field_curves.
 
-    sigma_R (Ohm) = std_column (Ohm-m) * (Resistance/Resistivity) — the file's own exact
+    sigma_R (Ohm) = std_column * (Resistance/Resistivity), std brought into the
+    resistivity column's own unit (Ohm-m or Ohm-cm, row_sigma_R) — the file's own exact
     geometry factor. Measured 2026-08-10 on both real files: the per-row ratio is constant
     to ~1e-12 relative spread (1000 exactly); the header geometry fields are NOT a valid
     source (unset dummies predicting a 10x-wrong factor).
@@ -266,22 +456,9 @@ def _interp_fixed_field_sigma_curves(df, cmap, cfg, hall_channel: int, temp_inte
         return None
 
     T = pd.to_numeric(df[cmap.logical["temperature"]], errors="coerce").to_numpy(float)
-    tsegs = [s for s in segment_sweeps(df, cmap, cfg) if s.swept.name == "temperature"]
-    # #19 (2026-09-02): held fields are clustered across segments, not round()-binned —
-    # two ramps of the same physical field whose medians straddle an integer edge (e.g.
-    # 40000.887 / 39999.586 Oe, the measured VSM case) must form ONE curve. Same
-    # cluster-to-group / setpoint_key-to-label rule and defaults as the VSM fix (3d722ff);
-    # verified identical grouping to the old round() on every in-tree and real file.
-    withF = [(s, float(f)) for s in tsegs
-             if (f := s.setpoint.get("field")) is not None]
-    flabels = cluster_field_setpoints([f for _s, f in withF])
-    by_field: dict[float, list] = {}
-    for (s, _f), lab in zip(withF, flabels):
-        if np.isfinite(lab):
-            by_field.setdefault(float(lab), []).append(s.idx)
     out: dict[float, tuple[np.ndarray, np.ndarray]] = {}
-    for f, idxs in by_field.items():
-        idx = np.concatenate(idxs)
+    for f, segs in _tsegs_by_field(df, cmap, cfg).items():   # same keys as the R curves
+        idx = np.concatenate([s.idx for s in segs])
         Ti, Si = T[idx], sigma_R[idx]
         m = np.isfinite(Ti) & np.isfinite(Si)
         Ti, Si = Ti[m], Si[m]
@@ -307,6 +484,8 @@ def _reconstruct_points(
     want_stages: bool,
     two_point_fallback: bool = False,
     sd_curves: dict[float, tuple[np.ndarray, np.ndarray]] | None = None,
+    runs: dict[float, list[dict]] | None = None,
+    linearity_rel_tol: float = 0.2,
 ) -> tuple[list[HallTDepPoint], list[HallTDepStage]]:
     """Reconstruct Hall coefficients at each common temperature across all fixed-field curves.
 
@@ -435,6 +614,21 @@ def _reconstruct_points(
             low_confidence=antisym_points < min_antisym,
         )
 
+        # KNOWN-ISSUES 47: the odd part itself is a measurement -- published per |B|
+        # whatever happens to n -- and the two verdicts n = 1/(e|R_H|) rests on.
+        if antisym_points >= 1:
+            pt.odd_fields_T = [float(b) for b in B]
+            pt.odd_slopes_ohm_per_T = [float(r / b) for r, b in zip(Rasym, B)]
+            if thickness_m is not None:
+                pt.rho_xy_odd_ohm_m = [float(r * thickness_m * geometry_sign) for r in Rasym]
+            pt.odd_linearity, pt.odd_slope_rel_spread = _odd_linearity(
+                B, Rasym, Sasym, linearity_rel_tol)
+            if runs:
+                checks = [_pair_check(T, pf, nf, runs) for pf, nf in paired_mags
+                          if pf in Rmap and nf in Rmap]
+                pt.pair_checks = checks
+                pt.pair_flags = sorted({f for c in checks for f in c["flags"]})
+
         if antisym_points >= 2:
             fit = LinearFitModel().fit(np.array(B), np.array(Rasym), xunit="T", yunit="Ohm")
             slope = float(fit.params["slope"])
@@ -514,6 +708,8 @@ def _reconstruct_points(
                     pt.slope_2point_ohm_per_T = slope2
                     pt.r_h_method = "2point"
                     pt.low_confidence = True
+                    # R(B) - R(0) keeps the even part: it cannot test odd linearity
+                    pt.odd_linearity = "untested"
                     if thickness_m is not None:
                         pt.R_H = slope2 * thickness_m * geometry_sign
                         pt.carrier_n, pt.carrier_type = _carrier_n(pt.R_H)
@@ -653,23 +849,32 @@ def _capabilities(points, has_thickness, long_source, has_dual, min_antisym_pts=
     any_n = any(p.carrier_n is not None for p in points)
     any_mu = any(p.mobility is not None for p in points)
     enough = any(p.antisym_points >= 2 and not p.low_confidence for p in points)
+    odd_why = _odd_gate_reason(points)
+    if any_n:
+        n_reason = "n=1/(e|R_H|)" + (f"; withheld elsewhere: {odd_why}" if odd_why else "")
+    elif not any_RH:
+        n_reason = "needs R_H"
+    elif odd_why:
+        n_reason = f"not applicable to this odd part: {odd_why}"
+    else:
+        n_reason = ("R_H resolved, but every point's sigma >= |R_H| "
+                    "(r_h_unresolved) -- see point.withheld")
+    mu_gated = any(p.withheld is not None and p.withheld.mobility is not None
+                   and set(p.derived_flags) & _ODD_GATE_FLAGS for p in points)
     caps = [
         Capability(name="hall_coefficient", applicable=any_RH,
                    reason="R_asym(B) line fits with thickness" if any_RH
                    else ("thickness required" if not has_thickness else "no fittable T point")),
         Capability(name="antisymmetrization", applicable=any_anti,
                    reason="fixed-field family spans +/-B" if any_anti else "no +/-B pairs"),
-        Capability(name="carrier_concentration", applicable=any_n,
-                   reason="n=1/(e|R_H|)" if any_n
-                   else ("needs R_H" if not any_RH
-                         else "R_H resolved, but every point's sigma >= |R_H| "
-                              "(r_h_unresolved) -- see point.withheld")),
+        Capability(name="carrier_concentration", applicable=any_n, reason=n_reason),
         Capability(name="mobility", applicable=any_mu,
                    reason=f"mu=|R_H|/rho_xx ({long_source})" if any_mu
+                   else (f"withheld with the carrier density: {odd_why}" if mu_gated
                    # 2026-09-10 (Task 5 follow-on): HallTDepPoint now carries derived_flags,
                    # so this call site can climb the same evidence ladder field_sweep_points
                    # already does instead of staying on its "no per-point evidence" rung.
-                   else _mobility_gap_reason(long_source, rho_reason, points)),
+                   else _mobility_gap_reason(long_source, rho_reason, points))),
         Capability(name="dual_method", applicable=has_dual,
                    reason="field-sweep loops also present" if has_dual
                    else "no field sweeps in file"),
@@ -693,7 +898,59 @@ def _capabilities(points, has_thickness, long_source, has_dual, min_antisym_pts=
                     reason="no confident T point has >= 2 antisym pairs (a single-pair "
                            "R_H cannot check its own linearity); supply a Hall file "
                            "with more fixed fields"))
+    # KNOWN-ISSUES 47: whether n = 1/(e|R_H|) applies is a property of the odd part.
+    lin = [p.odd_linearity for p in points if p.odd_linearity is not None]
+    n_lin, n_non, n_unt = (lin.count("linear"), lin.count("nonlinear"),
+                           lin.count("untested"))
+    caps.append(Capability(
+        name="odd_part_linearity", applicable=(n_lin + n_non) > 0,
+        reason=(f"R_asym(B)/B compared across |B| at {n_lin + n_non} T: {n_lin} linear, "
+                f"{n_non} not linear" + (f"; untested at {n_unt} T (single |B|)"
+                                         if n_unt else "")
+                if (n_lin + n_non) else
+                ("untested: a single |B| (or the 2point fallback) at every T cannot show "
+                 "the odd part is linear in B; R_H is taken as R0 by assumption"
+                 if n_unt else "no odd part"))))
+    caps.append(Capability(
+        name="anomalous_hall", applicable=False,
+        reason=("the odd part is not linear in B at " + f"{n_non} T; " if n_non else "")
+               + "separating R0*B from R_s*mu0*M(B,T) requires M(B,T) of the same sample "
+                 "(VSM/MPMS); it is not attempted and no partial extraction is defensible"))
     return caps
+
+
+#: The decline reasons odd_part_gate writes.
+_ODD_GATE_FLAGS = {ODD_PART_NONLINEAR, ODD_PART_NONLINEAR_IN_FILE, ODD_LINEARITY_UNTESTED,
+                   PAIR_MIXES_RUNS}
+
+
+def _odd_gate_reason(points) -> str | None:
+    """One sentence naming why carrier densities were withheld by odd_part_gate, with
+    counts, or None when it withheld nothing."""
+    def count(flag):
+        return sum(1 for p in points if flag in p.derived_flags)
+    parts = []
+    n = count(ODD_PART_NONLINEAR)
+    if n:
+        parts.append(f"the odd part is not linear in B at {n} T (anomalous Hall or several "
+                     f"carrier types: R_H is not R0 and n = 1/(e|R_H|) assumes one band) "
+                     f"[{ODD_PART_NONLINEAR}]")
+    n = count(ODD_PART_NONLINEAR_IN_FILE)
+    if n:
+        parts.append(f"{n} T whose own odd part is linear or untested belong to a sample "
+                     f"whose odd part is not linear in B elsewhere (a linear odd part can "
+                     f"still carry R_s*chi*B) [{ODD_PART_NONLINEAR_IN_FILE}; "
+                     f"opt out: hall.tdep_pointwise_linearity]")
+    n = count(ODD_LINEARITY_UNTESTED)
+    if n:
+        parts.append(f"linearity in B untested at {n} T (single |B|; "
+                     f"hall.tdep_require_linearity) [{ODD_LINEARITY_UNTESTED}]")
+    n = count(PAIR_MIXES_RUNS)
+    if n:
+        parts.append(f"the +/-B pair mixes runs at {n} T (warming vs cooling, a changed "
+                     f"drive, or several ramps merged into one field curve) "
+                     f"[{PAIR_MIXES_RUNS}; opt in: --allow-mixed-pairs]")
+    return "; ".join(parts) + " -- see point.derived_flags / point.withheld" if parts else None
 
 
 # ---- analyzer class --------------------------------------------------------
@@ -760,10 +1017,14 @@ class HallTempDepAnalyzer:
         # Resistivity ratio (None -> every *_sigma_instrument field stays None)
         sd_curves = _interp_fixed_field_sigma_curves(df, cmap, cfg, hc.hall_channel,
                                                      hc.temp_interval)
+        # KNOWN-ISSUES 47: which ramp(s) each field curve is built from, so every +-B pair
+        # can be checked for comparing like with like (direction, drive, single run).
+        runs = _fixed_field_runs(df, cmap, cfg, hc.hall_channel)
         points, stages = _reconstruct_points(curves, thickness_m, hc.geometry_sign,
                                              hc.tdep_min_antisym_points, want_stages=True,
                                              two_point_fallback=hc.tdep_two_point_fallback,
-                                             sd_curves=sd_curves)
+                                             sd_curves=sd_curves, runs=runs,
+                                             linearity_rel_tol=hc.tdep_linearity_rel_tol)
         for p in points:
             _sigma_mu_J(p, rho_fn, rho_reason, hc.longitudinal_channel)
         # Spec Sec 4.1: sigma >= |R_H| means the +-1 sigma interval contains zero, so n is
@@ -772,6 +1033,12 @@ class HallTempDepAnalyzer:
         # helper as the field-sweep analyzer's field_sweep_points.
         for p in points:
             decline_unresolved(p)
+        # KNOWN-ISSUES 47: n = 1/(e|R_H|) also needs an odd part that IS R0*B (linear in
+        # B, no anomalous term) built from comparable +-B readings. After the sigma
+        # decline (whose `withheld` it keeps), before the sign/interval annotation (which
+        # must not score a withheld type).
+        odd_part_gate(points, hc)
+        for p in points:
             annotate_carrier_uncertainty(p)      # same sigma the decline judged by
         width_m = (cfg.geometry.width_mm * 1e-3) if cfg.geometry.width_mm else None
         _fill_excitation_and_J(points, df, cmap, hc.hall_channel, hc.temp_interval,
@@ -782,13 +1049,36 @@ class HallTempDepAnalyzer:
         dual = []
         if fsegs and thickness_m is not None:
             fs_pts = field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason)
-            fs_by_T = {round(p.temperature, 1): p.R_H for p in fs_pts if p.R_H is not None}
+            # One field-sweep loop instance per temperature pairs with the R(T) point; where
+            # a temperature carries several instances (repeated series) there is no single
+            # field-sweep value to pair, and averaging them is exactly the merge the
+            # instance split exists to prevent -- the field-sweep side is left empty and the
+            # instances stay readable in the field-sweep analysis itself.
+            fs_by_T: dict = {}
+            for p in fs_pts:
+                if p.R_H is not None:
+                    fs_by_T.setdefault(round(p.temperature, 1), []).append(p)
+            multi = sorted(k for k, v in fs_by_T.items() if len(v) > 1)
+            if multi:
+                lead_warns = [*lead_warns,
+                              "dual-method: no field-sweep R_H paired at "
+                              + ", ".join(f"{k:g} K" for k in multi)
+                              + " -- more than one field-loop instance there (repeated "
+                                "series); see the field-sweep `hall` analysis per instance"]
+            fs_by_T = {k: v[0] for k, v in fs_by_T.items() if len(v) == 1}
             for p in points:
-                rf = fs_by_T.get(round(p.temperature, 1))
+                fp = fs_by_T.get(round(p.temperature, 1))
+                rf = fp.R_H if fp is not None else None
                 if p.R_H is not None or rf is not None:
                     vals = [v for v in (p.R_H, rf) if v is not None]
                     comb = float(np.mean(vals)) if vals else None
-                    n_c, _ = _carrier_n(comb)
+                    # KNOWN-ISSUES 47: a combined density only where every source it
+                    # averages published its own -- n_combined used to be computed from
+                    # R_H alone and so re-published densities the decline/odd-part gates
+                    # had withheld.
+                    publishes = ((p.R_H is None or p.carrier_n is not None)
+                                 and (fp is None or fp.carrier_n is not None))
+                    n_c = _carrier_n(comb)[0] if publishes else None
                     dual.append(DualMethodPoint(
                         temperature=p.temperature,
                         R_H_tempdep=p.R_H,
@@ -802,6 +1092,7 @@ class HallTempDepAnalyzer:
                              hc.tdep_min_antisym_points, rho_reason)
         interp = [InterpCurve(field_oe=float(f), temperature=Tg.tolist(), R=Rg.tolist())
                   for f, (Tg, Rg) in sorted(curves.items())]
+        rx_src, rx_geom, rx_flags = rho_xx_provenance(rho_fn, cfg)
         data = HallTempDepData(
             probe="hall_tdep",
             hall_channel=hc.hall_channel,
@@ -816,6 +1107,9 @@ class HallTempDepAnalyzer:
             capabilities=caps,
             sample_width_m=width_m,
             skipped_rows=n_skip,
+            flags=rx_flags,
+            rho_xx_source=rx_src,
+            rho_xx_geometry=rx_geom,
         )
 
         # thickness omitted -> R_H is unscaled (all None); a missing thickness is a missing
@@ -925,6 +1219,24 @@ class HallTempDepAnalyzer:
                 f"antisymmetrized fit: {basis} — interpret {'it' if len(published) == 1 else 'them'} "
                 f"as the sparse fallback's estimate, not as a trusted Hall coefficient")
             rflags = [*rflags, TWO_POINT_ONLY_PUBLISHED]
+        # KNOWN-ISSUES 47: say on the surface why carrier densities are missing (or which
+        # published ones rest on a pair the user chose to accept), with the result-level
+        # flags a parser can key on.
+        odd_why = _odd_gate_reason(points)
+        if odd_why:
+            n_gated = sum(1 for p in points if set(p.derived_flags) & _ODD_GATE_FLAGS)
+            warns.append(f"carrier density withheld at {n_gated}/{len(points)} temperatures: "
+                         f"{odd_why}. The antisymmetric part itself is still reported "
+                         f"(point.rho_xy_odd_ohm_m per |B|, and R_H)")
+        if any(p.odd_linearity == "nonlinear" for p in points):
+            rflags = [*rflags, ODD_PART_NONLINEAR]
+        if any(p.pair_flags for p in points):
+            rflags = [*rflags, PAIR_MIXES_RUNS]
+            if hc.tdep_allow_mixed_pairs:
+                n_mixed = sum(1 for p in points if p.pair_flags and p.carrier_n is not None)
+                warns.append(f"{n_mixed} published carrier densities rest on +/-B pairs that "
+                             f"mix runs (point.pair_flags), accepted by --allow-mixed-pairs "
+                             f"(hall.tdep_allow_mixed_pairs)")
         data.flags = [*data.flags, *rflags]
         return Result(
             status=status,

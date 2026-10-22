@@ -374,7 +374,15 @@ def flatten_rows(data: dict) -> list[tuple[str, str]]:
                 lo, hi = p.get("carrier_n_ci_low"), p.get("carrier_n_ci_high")
                 if lo is not None and hi is not None:
                     val += f"; n in [{lo:.3g}, {hi:.3g}] m⁻³ (exact ±1σ, not symmetric)"
-            rows.append((f"R_H@{t:.1f}K", val))
+            # A temperature measured in several loop instances gives several points: the
+            # row names the instance (and when it started) so two rows never share a label.
+            key = f"R_H@{t:.1f}K"
+            if (p.get("n_loops_at_temperature") or 1) > 1 and "repeat_loops_combined" not in (
+                    p.get("derived_flags") or []):
+                key += f" #{int(p.get('loop_index') or 0) + 1}"
+                if p.get("t_start_h") is not None:
+                    key += f" (t = {p['t_start_h']:.1f} h)"
+            rows.append((key, val))
     if data.get("probe") == "hall_tdep":
         # 138 points on real files — aggregate rows, not one per point.
         pts = [p for p in (data.get("points") or [])
@@ -442,7 +450,15 @@ def flatten_rows(data: dict) -> list[tuple[str, str]]:
                 if mr is None or t is None:
                     continue
                 flag = " (low confidence)" if c.get("low_confidence") else ""
+                if c.get("mr_odd_contaminated"):
+                    flag += " (one branch, includes odd Hall pickup)"
                 rows.append((f"ch{b.get('channel')}.mr%@{t:.1f}K", f"{mr:.2f}%{flag}"))
+                s = c.get("symmetrization") or {}
+                mre = s.get("mr_percent_at_max_field")
+                if mre is not None:
+                    src = s.get("rho_zero_field_source")
+                    rows.append((f"ch{b.get('channel')}.mr% even@{t:.1f}K",
+                                 f"{mre:.2f}% (branch-paired, ρ(0) {src})"))
     if data.get("probe") == "heatcapacity":
         sug = data.get("entropy_rln_suggestion")
         if sug:
@@ -519,7 +535,35 @@ class _WrapTable(QTableWidget):
 
     Not recursive: `resizeRowsToContents` changes row heights only. It can add or remove the
     vertical scrollbar, which resizes the viewport once more; that second pass computes the
-    same heights and stops."""
+    same heights and stops.
+
+    `sectionResized` is emitted while the header is still mid-update: `columnWidth()` inside
+    the handler returns the OLD width (measured: signal 856 -> 756, `columnWidth(1)` 856).
+    Recomputing synchronously there therefore sized every row for the width the column just
+    LEFT. It bites when only the viewport changes -- the vertical scrollbar appearing after a
+    repopulate shrinks the stretch column with no view resize at all -- and on Windows at the
+    default 1100 px window that left the κ_ph row one line tall where it needs two, clipping
+    the caveat. So the recompute hangs off `updateGeometries()` instead: QTableView runs it
+    from its own column-resize timer, i.e. after the header has settled, and it fires only
+    when a column width actually changed. (A first version queued a Python slot on
+    `sectionResized`; it worked, but posted Python callbacks are one more thing that can be
+    pending when widgets are torn down, so this needs neither a signal nor a posted call.)"""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._fitted_widths = None
+        self._fitting = False
+
+    def updateGeometries(self):
+        super().updateGeometries()
+        widths = tuple(self.columnWidth(c) for c in range(self.columnCount()))
+        if widths != self._fitted_widths and not self._fitting:
+            self._fitting = True
+            try:
+                self.resizeRowsToContents()
+            finally:
+                self._fitting = False
+            self._fitted_widths = widths
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -719,7 +763,7 @@ class OutputPanel(QWidget):
         # ElideNone belongs WITH the wrap: eliding is what silently drops the tail of a value,
         # and with correct row heights (see _WrapTable) there is nothing left to elide.
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
-        hh.sectionResized.connect(lambda *_: self.table.resizeRowsToContents())
+        # (row heights on column resize: deferred inside _WrapTable -- see its docstring)
         root.addWidget(self.table)
 
         # test/back-compat hooks
@@ -729,8 +773,12 @@ class OutputPanel(QWidget):
         # connect toggle + navigation buttons
         self._grid_btn.clicked.connect(self._on_grid_mode)
         self._focus_btn.clicked.connect(self._on_focus_mode)
-        self._focus_prev_btn.clicked.connect(lambda: self._step_focus(-1))
-        self._focus_next_btn.clicked.connect(lambda: self._step_focus(+1))
+        # Bound methods, not `lambda: self._step_focus(...)`: a lambda closing over `self` that
+        # is stored in a child's connection is a cycle through C++ that Python's gc cannot see,
+        # so every OutputPanel ever built lived until interpreter exit and was torn down during
+        # finalization -- which aborted the process (0xC0000409) after a passing test run.
+        self._focus_prev_btn.clicked.connect(self._focus_prev)
+        self._focus_next_btn.clicked.connect(self._focus_next)
         self._update_nav()
 
     # ── mode handlers ─────────────────────────────────────────────────────────
@@ -757,6 +805,12 @@ class OutputPanel(QWidget):
         if self._mode == "focus":
             return self._cards[max(0, min(self._focus_index, n - 1))].figure
         return next((c.figure for c in self._cards if c.figure is not None), None)
+
+    def _focus_prev(self):
+        self._step_focus(-1)
+
+    def _focus_next(self):
+        self._step_focus(+1)
 
     def _step_focus(self, delta: int):
         """Move the focused card by delta (wraps); only acts in Focus mode."""
