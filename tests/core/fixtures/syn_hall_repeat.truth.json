@@ -1,0 +1,402 @@
+{
+ "channels": {
+  "1": "hall",
+  "2": "long"
+ },
+ "events": [
+  {
+   "expected": "flag",
+   "kind": "collapsed_current_block",
+   "rows": [
+    0,
+    6
+   ]
+  },
+  {
+   "expected": "flag",
+   "kind": "mixed_current",
+   "loop": 0,
+   "row": 17
+  }
+ ],
+ "fixture": "syn_hall_repeat",
+ "generator_version": 2,
+ "geometry_mm": {
+  "1": [
+   1.0,
+   1.0
+  ],
+  "2": [
+   0.2,
+   1.5
+  ]
+ },
+ "loops": [
+  {
+   "B_max_T": 3.5,
+   "H_c_T": 0.0,
+   "R_H_apparent_m3_per_C": 2.2432183193927626e-10,
+   "branch_points": {
+    "down": 20,
+    "up": 10,
+    "virgin": 11
+   },
+   "butterfly": {
+    "2": null
+   },
+   "drift_class": "none",
+   "drift_ohm_per_h": 0.0,
+   "drift_quad_ohm_per_h2": 0.0,
+   "hall_slope_ohm_per_T": 1.1216091596963812e-06,
+   "hc_within_one_step": true,
+   "index": 0,
+   "initial_state": "virgin_zero_field",
+   "label": "series 1, mixed current",
+   "lag": false,
+   "lag_label": {
+    "1": "clean",
+    "2": "clean"
+   },
+   "mr_even_at_bmax_percent": -0.4639857410290274,
+   "offset_T": 0.0,
+   "ordered": false,
+   "pattern": "V",
+   "rows": [
+    6,
+    47
+   ],
+   "sample": "A",
+   "setpoint_K": 128.0,
+   "start_field_T": 0.0,
+   "step_T": 0.35
+  },
+  {
+   "B_max_T": 3.48,
+   "H_c_T": 0.2443709474054777,
+   "ahe": {
+    "R0_highfield_m3_per_C": 2.0474031959621823e-10,
+    "m_at_window": [
+     0.8754497900997673,
+     0.8707091995067966
+    ],
+    "rho_AHE_intercept_ohm_m": 1.0346352703224564e-09,
+    "rho_AHE_model_ohm_m": 1.2e-09,
+    "window_T": [
+     2.088,
+     3.48
+    ]
+   },
+   "branch_points": {
+    "down": 58,
+    "up": 29,
+    "virgin": 30
+   },
+   "butterfly": {
+    "2": true,
+    "2_contrast_ohm": 9.91414776972373e-06
+   },
+   "drift_class": "below_gate",
+   "drift_ohm_per_h": 1e-06,
+   "drift_quad_ohm_per_h2": 0.0,
+   "hc_within_one_step": false,
+   "index": 1,
+   "initial_state": "virgin_zero_field",
+   "label": "series 1",
+   "lag": false,
+   "lag_label": {
+    "1": "thermal_lag_untestable_hysteretic",
+    "2": "thermal_lag_untestable_hysteretic"
+   },
+   "offset_T": 0.0,
+   "ordered": true,
+   "pattern": "V",
+   "rows": [
+    52,
+    169
+   ],
+   "sample": "A",
+   "setpoint_K": 63.0,
+   "start_field_T": 0.0,
+   "step_T": 0.12
+  },
+  {
+   "B_max_T": 3.48,
+   "H_c_T": 0.9299647971741122,
+   "ahe": {
+    "R0_highfield_m3_per_C": 2.000021364770097e-10,
+    "m_at_window": [
+     0.9999785249474669,
+     0.9999763882395956
+    ],
+    "rho_AHE_intercept_ohm_m": 1.199967069477899e-09,
+    "rho_AHE_model_ohm_m": 1.2e-09,
+    "window_T": [
+     2.088,
+     3.48
+    ]
+   },
+   "branch_points": {
+    "down": 58,
+    "up": 29,
+    "virgin": 30
+   },
+   "butterfly": {
+    "2": true,
+    "2_contrast_ohm": 6.39210312709847e-06
+   },
+   "drift_class": "none",
+   "drift_ohm_per_h": 0.0,
+   "drift_quad_ohm_per_h2": 0.0,
+   "hc_within_one_step": false,
+   "index": 2,
+   "initial_state": "virgin_zero_field",
+   "label": "series 1",
+   "lag": false,
+   "lag_label": {
+    "1": "thermal_lag_untestable_hysteretic",
+    "2": "thermal_lag_untestable_hysteretic"
+   },
+   "offset_T": 0.0,
+   "ordered": true,
+   "pattern": "V",
+   "rows": [
+    174,
+    291
+   ],
+   "sample": "A",
+   "setpoint_K": 17.0,
+   "start_field_T": 0.0,
+   "step_T": 0.12
+  },
+  {
+   "B_max_T": 3.48,
+   "H_c_T": 0.2443709474054777,
+   "ahe": {
+    "R0_highfield_m3_per_C": 2.0474031959621823e-10,
+    "m_at_window": [
+     0.8754497900997673,
+     0.8707091995067966
+    ],
+    "rho_AHE_intercept_ohm_m": 1.0346352703224564e-09,
+    "rho_AHE_model_ohm_m": 1.2e-09,
+    "window_T": [
+     2.088,
+     3.48
+    ]
+   },
+   "branch_points": {
+    "down": 58,
+    "up": 29,
+    "virgin": 30
+   },
+   "butterfly": {
+    "2": true,
+    "2_contrast_ohm": 9.91414776972373e-06
+   },
+   "drift_class": "below_gate",
+   "drift_ohm_per_h": -1e-06,
+   "drift_quad_ohm_per_h2": 0.0,
+   "hc_within_one_step": false,
+   "index": 3,
+   "initial_state": "virgin_zero_field",
+   "label": "series 2",
+   "lag": false,
+   "lag_label": {
+    "1": "thermal_lag_untestable_hysteretic",
+    "2": "thermal_lag_untestable_hysteretic"
+   },
+   "offset_T": 0.0,
+   "ordered": true,
+   "pattern": "V",
+   "rows": [
+    296,
+    413
+   ],
+   "sample": "A",
+   "setpoint_K": 63.0,
+   "start_field_T": 0.0,
+   "step_T": 0.12
+  },
+  {
+   "B_max_T": 3.48,
+   "H_c_T": 0.2443709474054777,
+   "ahe": {
+    "R0_highfield_m3_per_C": 2.0474031959621823e-10,
+    "m_at_window": [
+     0.8754497900997673,
+     0.8707091995067966
+    ],
+    "rho_AHE_intercept_ohm_m": 1.0346352703224564e-09,
+    "rho_AHE_model_ohm_m": 1.2e-09,
+    "window_T": [
+     2.088,
+     3.48
+    ]
+   },
+   "branch_points": {
+    "down": 58,
+    "up": 29,
+    "virgin": 30
+   },
+   "butterfly": {
+    "2": true,
+    "2_contrast_ohm": 9.91414776972373e-06
+   },
+   "drift_class": "none",
+   "drift_ohm_per_h": 0.0,
+   "drift_quad_ohm_per_h2": 0.0,
+   "hc_within_one_step": false,
+   "index": 4,
+   "initial_state": "virgin_zero_field",
+   "label": "series 2, repeated",
+   "lag": false,
+   "lag_label": {
+    "1": "thermal_lag_untestable_hysteretic",
+    "2": "thermal_lag_untestable_hysteretic"
+   },
+   "offset_T": 0.0,
+   "ordered": true,
+   "pattern": "V",
+   "rows": [
+    413,
+    530
+   ],
+   "sample": "A",
+   "setpoint_K": 63.0,
+   "start_field_T": 0.0,
+   "step_T": 0.12
+  },
+  {
+   "B_max_T": 3.48,
+   "H_c_T": 0.9299647971741122,
+   "ahe": {
+    "R0_highfield_m3_per_C": 2.000021364770097e-10,
+    "m_at_window": [
+     0.9999785249474669,
+     0.9999763882395956
+    ],
+    "rho_AHE_intercept_ohm_m": 1.199967069477899e-09,
+    "rho_AHE_model_ohm_m": 1.2e-09,
+    "window_T": [
+     2.088,
+     3.48
+    ]
+   },
+   "branch_points": {
+    "down": 58,
+    "up": 29,
+    "virgin": 30
+   },
+   "butterfly": {
+    "2": true,
+    "2_contrast_ohm": 6.39210312709847e-06
+   },
+   "drift_class": "below_gate",
+   "drift_ohm_per_h": 1e-06,
+   "drift_quad_ohm_per_h2": 0.0,
+   "hc_within_one_step": false,
+   "index": 5,
+   "initial_state": "virgin_zero_field",
+   "label": "series 2",
+   "lag": false,
+   "lag_label": {
+    "1": "thermal_lag_untestable_hysteretic",
+    "2": "thermal_lag_untestable_hysteretic"
+   },
+   "offset_T": 0.0,
+   "ordered": true,
+   "pattern": "V",
+   "rows": [
+    535,
+    652
+   ],
+   "sample": "A",
+   "setpoint_K": 17.0,
+   "start_field_T": 0.0,
+   "step_T": 0.12
+  }
+ ],
+ "margin_sigma": 10.0,
+ "ramps": [],
+ "roles": {
+  "AHE_ratio": [
+   "AHE_ratio",
+   6.0
+  ],
+  "A_over_L": [
+   "A_over_L",
+   0.13333333333333333
+  ],
+  "H_c_low": [
+   "H_c_low_T",
+   1.166099302731745
+  ],
+  "MR_near_TC": [
+   "MR_even_near_TC",
+   -2.7345840167584448
+  ],
+  "R0": [
+   "R0",
+   2e-10
+  ],
+  "RRR": [
+   "RRR",
+   2.5998650134986496
+  ],
+  "T_C": [
+   "T_C",
+   95.0
+  ],
+  "a_ph": [
+   "a_ph",
+   9e-08
+  ],
+  "beta": [
+   "critical_exponent_beta",
+   0.5
+  ],
+  "carrier_density": [
+   "carrier_density",
+   3.1207545372303814e+28
+  ],
+  "hall_angle": [
+   "hall_angle",
+   0.005999951018259635
+  ],
+  "hall_thickness": [
+   "hall_thickness",
+   0.0002
+  ],
+  "rho0": [
+   "rho0",
+   2e-05
+  ],
+  "rho_300K": [
+   "rho_300K",
+   5.1997300269973e-05
+  ],
+  "rho_AHE": [
+   "rho_AHE",
+   1.2e-09
+  ],
+  "rho_sd": [
+   "rho_sd",
+   5e-06
+  ],
+  "sigma_AHE": [
+   "sigma_AHE",
+   299.995101845957
+  ],
+  "sigma_xx": [
+   "sigma_xx",
+   49999.5918188303
+  ]
+ },
+ "rows": 652,
+ "sample": "A",
+ "tolerances": {
+  "R_H_k_sigma": 4.0,
+  "curie_weiss_k_sigma": 4.0,
+  "mr_even_abs_percent": 0.01
+ }
+}
