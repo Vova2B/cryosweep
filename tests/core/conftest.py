@@ -98,6 +98,73 @@ def require_real_keyed(request, key):
     return require_real(key)
 
 
+#: the oracle layout this suite reads (`real_data_oracle.json`, local only, key `fm_oracle`)
+ORACLE_VERSION = 2
+KEYED_PREFIX = "test_realdata_"
+
+
+def real_oracle():
+    """The parsed local oracle, or None when it is not available.
+
+    The oracle (map key `fm_oracle`) holds what the keyed tests compare against: the sha256 of
+    every local real-data source, row windows, baseline signatures, per-topic entries and the
+    distance-from-real guard's section. It is built locally and never committed."""
+    p = real_data("fm_oracle")
+    if p is None:
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def require_oracle_entry(request, key, entry):
+    """`require_real_keyed(request, key)` first (records the key; skips when the file is
+    absent), then the oracle entry `entries.<topic>.<entry>`, where the topic is the module
+    name after `test_realdata_fm_`. A missing or wrong-version oracle, or a missing entry, FAILS:
+    once the data file is present, the reference to compare it with must be too.
+
+    Returns the entry (a copy) with the resolved file under `path`."""
+    __tracebackhide__ = True
+    path = require_real_keyed(request, key)
+    oracle = real_oracle()
+    if oracle is None or oracle.get("version") != ORACLE_VERSION:
+        pytest.fail("the local oracle is missing or has the wrong version", pytrace=False)
+    topic = request.module.__name__.rsplit(".", 1)[-1].removeprefix(KEYED_PREFIX + "fm_")
+    found = oracle.get("entries", {}).get(topic, {}).get(entry)
+    if found is None:
+        pytest.fail(f"the local oracle has no entry {topic}.{entry}", pytrace=False)
+    out = dict(found)
+    out["path"] = path
+    return out
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Output sanitiser for keyed tests (`test_realdata_*` modules).
+
+    A failure report of a keyed test carries only the AssertionError's own message (keyed
+    modules disable assertion rewriting and assert with labels or `assert_within_sigma`, so
+    the message is a label or a sigma-delta) or `"<ExceptionType> (details suppressed)"`. So
+    `-l/--showlocals`, `--tb=long` and exception texts never print oracle content or raw values
+    into the terminal or the junit file; captured output is dropped for the same reason."""
+    outcome = yield
+    rep = outcome.get_result()
+    module = getattr(item, "module", None)
+    name = getattr(module, "__name__", "").rsplit(".", 1)[-1]
+    if not name.startswith(KEYED_PREFIX) or not rep.failed:
+        return
+    exc = call.excinfo.value if call.excinfo is not None else None
+    if isinstance(exc, pytest.fail.Exception):
+        msg = str(exc.msg)
+    elif type(exc) is AssertionError:
+        msg = str(exc.args[0]) if exc.args else "assertion failed"
+    else:
+        msg = f"{type(exc).__name__} (details suppressed)"
+    rep.longrepr = f"{item.nodeid}: {msg}"
+    rep.sections = []
+
+
 def assert_within_sigma(actual, expected, sigma, k=1.0, label=""):
     """Assert |actual - expected| <= k*sigma, reporting only the sigma-delta.
 
