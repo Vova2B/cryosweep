@@ -220,27 +220,43 @@ def test_one_keyed_local_only_skip_fails_the_keyed_gate(tmp_path):
 
 
 def test_zero_keyed_tests_before_any_keyed_module_exists_are_a_note(tmp_path):
-    """Before the first keyed module lands (this checkout has no tests/**/test_realdata_*.py)
-    zero keyed tests is the expected state: NOT RUN (keyed ...) as a note, gates PASS, so a
-    PR can paste the data-tree block. Releases stay strict (check_pr_verification)."""
-    assert not list(TOOL.parent.parent.glob("tests/**/test_realdata_*.py"))
-    r = _keyed(tmp_path, _legacy_skips(3), "--require-real-data-keys", "fm_*")
+    """Before the first keyed module lands (a checkout with no tests/**/test_realdata_*.py --
+    built here, since this checkout has keyed modules since F0) zero keyed tests is the
+    expected state: NOT RUN (keyed ...) as a note, gates PASS, so a PR can paste the
+    data-tree block. Releases stay strict (check_pr_verification)."""
+    tool = _checkout(tmp_path / "pre_f0", keyed_module=False)
+    assert not list(tool.parent.parent.glob("tests/**/test_realdata_*.py"))
+    xml = _keyed_xml(tmp_path, _legacy_skips(3))
+    r = subprocess.run([sys.executable, str(tool), str(xml), "--max-skipped", "215",
+                        "--min-total", "2000", "--verify-block",
+                        "--require-real-data-keys", "fm_*"],
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     assert "- real-data tests: NOT RUN (keyed fm_*) — no keyed tests collected" in r.stdout
     assert "- gates: PASS" in r.stdout
 
 
-def _checkout_with_a_keyed_module(tmp_path):
-    """A copy of the tool in a checkout that HAS a keyed module (the state after F0)."""
+def _checkout(root, keyed_module):
+    """A copy of the tool in a checkout with or without a keyed module."""
     import shutil
-    root = tmp_path / "checkout"
     (root / "tools").mkdir(parents=True)
     (root / "tests" / "core").mkdir(parents=True)
     for f in ("suite_report.py", "real_data_required_keys.txt"):
         shutil.copy(TOOL.parent / f, root / "tools" / f)
-    (root / "tests" / "core" / "test_realdata_fm_demo.py").write_text(
-        "def test_k(request):\n    pass\n", encoding="utf-8")
+    if keyed_module:
+        (root / "tests" / "core" / "test_realdata_fm_demo.py").write_text(
+            "def test_k(request):\n    pass\n", encoding="utf-8")
     return root / "tools" / "suite_report.py"
+
+
+def _checkout_with_a_keyed_module(tmp_path):
+    """A copy of the tool in a checkout that HAS a keyed module (the state after F0)."""
+    return _checkout(tmp_path / "checkout", keyed_module=True)
+
+
+def test_this_checkout_has_keyed_modules():
+    """Since F0 the keyed modules exist here, so zero collected keyed tests is a failure."""
+    assert list(TOOL.parent.parent.glob("tests/core/test_realdata_fm_*.py"))
 
 
 def test_zero_keyed_tests_once_a_keyed_module_exists_make_the_gate_vacuous_and_fail(tmp_path):
