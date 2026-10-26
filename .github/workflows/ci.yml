@@ -88,6 +88,37 @@ jobs:
           cryosweep analyze examples/magnetization_vsm.dat > /dev/null
           cryosweep probes > /dev/null
 
+  # The synthetic fixtures (tests/core/fixtures/syn_*.dat) are committed and must be what
+  # the generator writes on every platform and interpreter, byte for byte: the generator uses
+  # only correctly rounded operations (tests/core/test_syn_fixtures.py lints that). The two
+  # jobs above regenerate and compare as part of the suite; this one extends the check to the
+  # interpreters and the architecture the suite does not run on. Standard library only -- no
+  # numpy, no Qt, no package install, no conftest (it would import matplotlib) -- so the
+  # analysis tests in that module skip here and only the regeneration and lint tests run.
+  syn-regeneration:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.13"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: macos-latest, python: "3.12"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install pytest only
+        run: python -m pip install pytest
+
+      - name: Regenerate and compare
+        run: |
+          python tests/core/fixtures/make_syn_fixtures.py --check
+          python -m pytest --noconftest -p no:cacheprovider tests/core/test_syn_fixtures.py
+
   # The suite had never run on Windows: this workflow was ubuntu-only from the first commit,
   # and by 0.8.0-dev a Windows checkout failed 34 tests (12 even with PYTHONUTF8=1). Most were
   # tests assuming POSIX (HOME, "/tmp", LF writes, a UTF-8 locale), two were real defects
