@@ -75,8 +75,8 @@ def test_fit_params_csv_distinguishes_sigma_from_spread_and_is_not_ragged(tmp_pa
     """F2 + F9 (final-review).
 
     F2: a reader was taking `theta`, a column literally NAMED `sigma`, and publishing
-    theta = -50.27 +- 0.99 K — while `fit.quality_flags` (holding `window_sensitive`) reached
-    no column and no row of this file, and the 12.7 K window spread landed 12 rows later as a
+    theta = <value> +- <fit scatter> K — while `fit.quality_flags` (holding `window_sensitive`) reached
+    no column and no row of this file, and the window spread landed 12 rows later as a
     param row with a BLANK sigma cell, i.e. structurally another fitted parameter. U3 requires
     "spread != error bar" to hold in EVERY rendering, and this is the VSM probe's primary
     numeric export.

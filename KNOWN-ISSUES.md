@@ -477,7 +477,7 @@ published R_H(300 K) from a sound -2.7424e-10 m³/C (r² = 0.669, on the trend s
 200 K neighbour) to -1.4346e-04 m³/C (r² = 0.002) — one row in 5786 moving R_H by a factor
 of 5×10⁵. (R_H is m³/C; Ω·m is resistivity. A Hall coefficient never carries that unit.) On
 the Hall-wired file's ordinary channel, dropping row 0 with `--skip-rows 1` still moves results
-(eight of nine field-sweep points bit-identical, the ninth 3.28%, inside its own σ band) — a
+(eight of nine field-sweep points bit-identical, the ninth a few per cent off, inside its own σ band) — a
 physical row, which `auto` keeps.
 Real files only; full derivation in `docs/physics-reference.md`, which states the same
 measurement with the same file attribution.

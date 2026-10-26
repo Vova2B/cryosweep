@@ -90,7 +90,7 @@ def test_gate_file_rel_sigma_oracles(tto_real_path):
         i = int(np.argmin(T[m]))
         return abs(float(s[m][i] / v[m][i]))
 
-    # re-measured through the shipped path, pinned 3 s.f. (spec anchors 8.15/10.52/8.46 %)
+    # re-measured through the shipped path, pinned 3 s.f. (the spec's anchors)
     assert rel_at_tmin("kappa_e", "kappa_e_std") == pytest.approx(0.0815, rel=0.02)
     assert rel_at_tmin("kappa_ph", "kappa_ph_std") == pytest.approx(0.1052, rel=0.02)
     assert rel_at_tmin("lorenz_ratio", "lorenz_ratio_std") == pytest.approx(0.0846, rel=0.02)

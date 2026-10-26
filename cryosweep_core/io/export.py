@@ -829,8 +829,8 @@ def export_result(result, stem, fmt="csv") -> dict:
     # A file with NO ladder stays byte-identical to before (4-column header, 4-cell rows).
     # F2 (final-review): two more appended columns. `sigma_kind` says WHAT the sigma cell is
     # — a reader was taking `theta`, a column literally named `sigma`, and publishing
-    # theta = -50.27 +- 0.99 K, which is the exact failure this slice exists to prevent
-    # (0.99 K is fit scatter; the window moves theta by 12.7 K). `flags` carries
+    # theta = <value> +- <fit scatter> K, which is the exact failure this slice exists to prevent
+    # (the sigma is fit scatter; the window moves theta by about 13 sigma). `flags` carries
     # fit.quality_flags, which previously reached NO column and NO row of this file even
     # though it holds `window_sensitive`. The spread rows are renamed self-describingly and
     # tagged `window_spread` so they can never be read as another fitted parameter with an

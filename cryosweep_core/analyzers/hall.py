@@ -1233,7 +1233,7 @@ _REL_SIGMA_WARN = 0.5   # closed O4: flag (never drop) antisym points with rel s
 def sigma_noise_warnings(points) -> list[str]:
     """Always-on warnings for points whose R_H carries > 50 % relative sigma
     (closed O4 threshold — flag, never drop). Measured trigger: QD example ch2 300 K
-    (slope -1.43 +- 2.21 Ohm/T, rel 154 %, r2 0.0021, previously reported clean).
+    (a slope smaller than its own sigma, r2 near zero, previously reported clean).
 
     F6 (final-review): this gated on `r_h_sigma` alone, so a temperature point that has no
     antisymmetrised stage — R_H and its sigma both come from raw Stage A — was EXEMPT from a

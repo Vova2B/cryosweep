@@ -7,7 +7,7 @@ Synthetic loop sequence for segmentation:
   temperature-ramp rows between loops, so the return of one loop (up, ending at 0 T) and the
   virgin of the next (up, starting at 0 T) are row-adjacent, same direction, and only 4 K apart
   (2.6 % at 155 K);
-* at the high temperatures the virgin/return sweeps are coarse (1.25 T steps: 5 readings) while
+* at the high temperatures the virgin/return sweeps are coarse (5 readings each) while
   the down sweep is fine; below 159 K virgin/return use 0.625 T steps (9 readings).
 
 Bridge 1 = R_xy: ordinary Hall (R0 * B) plus, below T_C, an anomalous step that follows a square
@@ -37,7 +37,7 @@ _COLS = ("Comment,Time Stamp (sec),Status (code),Temperature (K),Magnetic Field 
 
 
 def coarse(T):
-    """True where the virgin/return sweeps are 1.25 T steps (5 readings)."""
+    """True where the virgin/return sweeps are coarse (5 readings)."""
     return T >= 159.0
 
 

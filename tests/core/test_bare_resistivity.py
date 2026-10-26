@@ -18,7 +18,7 @@ BARE = str(FIX / "bare_rho_synth.dat")
 # oracle from make_bare_rho.py: rho = 50 + 0.5*T uOhm-cm -> Ohm-cm at 300K = 2e-4
 RHO_300_OHM_CM = 2.0e-4
 # RRR uses the median of the 5 physical points nearest each T-extreme (not exact endpoints),
-# so it sits a little below the naive rho(300)/rho(2)=3.92; assert the sensible metallic range.
+# so it sits a little below the naive rho(300)/rho(2) ratio; assert the sensible metallic range.
 
 
 def test_load_tab_separated_bare_file_gives_two_columns():
