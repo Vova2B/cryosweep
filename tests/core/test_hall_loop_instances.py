@@ -181,9 +181,11 @@ def test_export_identifies_each_instance(tmp_path):
              if not ln.startswith("#")]
     rows = list(csv.DictReader(lines))
     assert [r["loop_index"] for r in rows] == ["0", "1"]
-    assert all(r["t_start_h"] for r in rows)
+    assert all(r["t_start (h)"] for r in rows)        # 0.8.0 contract: unit in the header
     assert {r["n_loops_at_temperature"] for r in rows} == {"2"}
-    ladder = list(csv.DictReader(pathlib.Path(outs["hall_ladder"]).read_text(encoding="utf-8").splitlines()))
+    ladder = list(csv.DictReader(
+        [ln for ln in pathlib.Path(outs["hall_ladder"]).read_text(encoding="utf-8").splitlines()
+         if not ln.startswith("#")]))
     assert {r["loop_index"] for r in ladder} == {"0", "1"}
 
 

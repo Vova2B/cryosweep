@@ -171,9 +171,21 @@ def test_refit_puts_fitted_values_in_boxes_and_stored_state(qapp):
     tab.analyze_and_render()                              # ends with the set_state restore
     ff = tab._files[0].result.data["full_fit"]
     assert ff["ok"] is True
+    # A declined parameter is null in params and kept under withheld (2026-11-14); the
+    # boxes hold the fitted MODEL either way.
+    fitted = {**((ff.get("withheld") or {}).get("params") or {}),
+              **{k: v for k, v in ff["params"].items() if v is not None}}
+    # Q12: an Einstein temperature with no resolved weight is BLANK, never the fitted number.
+    blank = {k for k in ("theta_E1", "theta_E2")
+             if k in ff.get("declined", []) or ff["params"].get(k) is None
+             or f"{k}_no_weight" in ff.get("quality_flags", [])}
     for k in _FULL_KEYS:
-        assert tab.panel._val[k].value() == pytest.approx(ff["params"][k], abs=5e-6), k
-        assert tab._files[0].state["val"][k] == pytest.approx(ff["params"][k], abs=5e-6), k
+        if k in blank:
+            assert tab.panel._is_blank(k), k
+            assert tab._files[0].state["val"][k] is None, k
+            continue
+        assert tab.panel._val[k].value() == pytest.approx(fitted[k], abs=5e-6), k
+        assert tab._files[0].state["val"][k] == pytest.approx(fitted[k], abs=5e-6), k
 
 
 def test_reanalyze_active_absorbs_on_probe_select(qapp):
@@ -280,3 +292,37 @@ def test_editing_the_curve_limit_redraws_a_shown_manual_curve(qapp):
     tab.panel.full_curve_max.editingFinished.emit()
     (ln,) = _lines_by_gid(card, "manual_model")
     assert max(ln.get_xdata()) == pytest.approx(350.0)
+
+
+# ---------------- Q12: a zero-weight Einstein term is blank, not written back ----------------
+
+def _result_zero_weight():
+    """Term 2 declined: params nulls theta_E2/m2, the numbers are kept under withheld."""
+    r = _result_with_fit()
+    ff = r.data["full_fit"]
+    ff["params"] = {**_FITTED, "theta_E2": None, "m2": None}
+    ff["withheld"] = {"params": {"theta_E2": 432.7, "m2": 0.0}, "sigma": {}}
+    ff["declined"] = ["m2", "theta_E2"]
+    ff["quality_flags"] = ["m2_at_bound", "theta_E2_no_weight"]
+    return r
+
+
+def test_zero_weight_theta_e_box_is_blank_and_seeds_default(qapp):
+    p = HCInputPanel()
+    assert p.absorb_result(_result_zero_weight()) is True
+    assert p._is_blank("theta_E2") and not p._is_blank("theta_E1")
+    assert p._val["theta_E2"].text().strip() == ""
+    assert p._val["theta_E1"].value() == pytest.approx(_FITTED["theta_E1"])
+    ov = p.build_overrides()["heatcapacity"]["full_init"]
+    assert ov["theta_E2"] == 150.0, "a declined theta_E must not seed the next fit"
+    assert p.get_state()["val"]["theta_E2"] is None
+    q = HCInputPanel(); q.set_state(p.get_state())          # survives the set_state restore
+    assert q._is_blank("theta_E2")
+
+
+def test_blank_clears_when_user_types_and_refit_unblanks(qapp):
+    p = HCInputPanel(); p.absorb_result(_result_zero_weight())
+    p.set_value("theta_E2", 300.0)
+    assert not p._is_blank("theta_E2")
+    p.absorb_result(_result_zero_weight()); p.absorb_result(_result_with_fit())
+    assert p._val["theta_E2"].value() == pytest.approx(_FITTED["theta_E2"])

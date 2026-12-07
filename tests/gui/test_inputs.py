@@ -124,13 +124,15 @@ def test_hall_panel_state_roundtrips_all_inputs(qapp):
 
 def test_hall_panel_sign_change_requests_refit(qapp):
     """Regression (owner 2026-07-09): flipping +1 -> -1 changed nothing until Analyze was
-    clicked; the panel now requests a re-analysis itself (probe_tab connects refit_requested)."""
+    clicked; the panel now requests a re-analysis itself. U3e: through the shared
+    leave-field mechanism (inputs_committed on the user-only `activated` signal)."""
     import cryosweep_gui.inputs.hall   # noqa: F401
     from cryosweep_gui.inputs.base import build_panel
     p = build_panel("hall")
+    p.wire_auto_refit()                          # ProbeTab does this
     hits = []
-    p.refit_requested.connect(lambda: hits.append(1))
-    p.geometry_sign.setCurrentText("-1")
+    p.inputs_committed.connect(lambda: hits.append(1))
+    p.geometry_sign.setCurrentText("-1"); p.geometry_sign.activated.emit(1)   # a user pick
     assert len(hits) == 1
     # programmatic state restore must NOT re-trigger analysis (analyze_and_render calls
     # set_state per file entry -> would recurse)

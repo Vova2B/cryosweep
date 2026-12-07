@@ -18,7 +18,7 @@ def write_mpms(path, n=150):
         for t, m in zip(T, moment):
             f.write(f"0,,{FIELD:.10e},{t:.10e},{m:.10e},1.0000000000e-08\n")
     return {"C": C, "theta": THETA, "field": FIELD, "mass_mg": MASS_MG,
-            "molar": MOLAR, "mu_eff": 2.827 * (C ** 0.5)}
+            "molar": MOLAR, "mu_eff": 2.82787 * (C ** 0.5)}
 
 if __name__ == "__main__":
     import pathlib

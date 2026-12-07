@@ -57,6 +57,7 @@ def find_blocks(df, cmap, cfg, whitelist=DEFAULT_WHITELIST):
             raw.append((start, i, labels[start])); start = i
     raw.append((start, n, labels[start]))
     blocks = []
+    leftovers = set()                        # recovered blocks swept by the confounder
     for s, e, lab in raw:
         if lab < 0 or e - s < cfg.stability.min_segment_len:
             continue
@@ -69,8 +70,33 @@ def find_blocks(df, cmap, cfg, whitelist=DEFAULT_WHITELIST):
         # right that the MERGED block is ambiguous; nothing had tried splitting it.
         # Strictly ADDITIVE: only blocks already being discarded reach here, so every file
         # that segments today segments identically.
-        blocks.extend(_recover_ambiguous_block(cols, axes, s, e, lab, cfg))
-    return blocks
+        pieces, rest = _recover_ambiguous_block(cols, axes, s, e, lab, cfg)
+        blocks.extend(pieces)
+        blocks.extend(rest)
+        leftovers.update(rest)
+    blocks.sort(key=lambda b: b.start)
+    return _join_leftovers(blocks, leftovers)
+
+
+def _join_leftovers(blocks, leftovers):
+    """Join each leftover block to a row-adjacent block swept along the same axis.
+
+    A leftover is usually the head of a sweep whose activity windows reached back across an
+    abrupt jump of the other axis (the virgin field sweep right after a temperature sweep
+    and a jump to 300 K); the rest of that sweep is the next block. Joined, the head and
+    its sweep are split by direction like any other block, so the turnaround reading goes
+    to the run that ends there."""
+    out, joinable = [], []
+    for b in blocks:
+        p = out[-1] if out else None
+        if (p is not None and p.end == b.start and p.swept_axis == b.swept_axis
+                and (joinable[-1] or b in leftovers)):
+            out[-1] = Block(p.start, b.end, b.swept_axis)
+            joinable[-1] = joinable[-1] and b in leftovers
+        else:
+            out.append(b)
+            joinable.append(b in leftovers)
+    return out
 
 
 def _span_dominates(cols, axes, s, e, cfg) -> bool:
@@ -107,13 +133,20 @@ def _recover_ambiguous_block(cols, axes, s, e, lab, cfg):
     ambiguous. Splitting on ITS plateaus isolates the held-setpoint stretches; each is
     then re-tested against the same guard, so nothing is admitted that the guard would
     not admit on its own.
+
+    Returns (pieces, leftovers). The rows outside the kept pieces are tested too: a
+    stretch of >= short_ramp_min_len rows over which the CONFOUNDER is the unambiguous
+    sweep (it dominates by the same guard and moves at least span_drift_ratio_min drift
+    units) is a sweep of the confounder whose rows the rolling activity gave to the
+    winner -- the windows of a short field sweep right after an abrupt temperature jump
+    span the jump. It is returned as a leftover block swept by the confounder.
     """
     win = axes[lab]
     ranked = sorted(axes, key=lambda a: normalized_span(cols[a][s:e], _axis_tol(a, cfg)),
                     reverse=True)
     confounder = next((a for a in ranked if a != win), None)
     if confounder is None:
-        return []
+        return [], []
     runs = _plateau_runs(cols[confounder][s:e], _axis_tol(confounder, cfg),
                          cfg.stability.min_segment_len)
     out = []
@@ -121,7 +154,17 @@ def _recover_ambiguous_block(cols, axes, s, e, lab, cfg):
         s2, e2 = s + a, s + b
         if _span_dominates(cols, axes, s2, e2, cfg):
             out.append(Block(s2, e2, win))
-    return out
+    st = cfg.stability
+    rest = []
+    for g0, g1 in zip([s] + [b.end for b in out], [b.start for b in out] + [e]):
+        if g1 - g0 < st.short_ramp_min_len:
+            continue
+        spans = {a: normalized_span(cols[a][g0:g1], _axis_tol(a, cfg)) for a in axes}
+        if (max(spans, key=spans.get) == confounder
+                and spans[confounder] >= st.span_drift_ratio_min
+                and _span_dominates(cols, axes, g0, g1, cfg)):
+            rest.append(Block(g0, g1, confounder))
+    return out, rest
 
 def select_swept_axis(df, cmap, cfg, whitelist=DEFAULT_WHITELIST):
     axes = _candidate_axes(cmap, whitelist)

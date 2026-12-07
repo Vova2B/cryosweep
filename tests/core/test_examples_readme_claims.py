@@ -19,6 +19,24 @@ from cryosweep_core.config import RunConfig
 from cryosweep_core.io.loader import load_dat
 from cryosweep_core.registry import build_default_registry
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 EXAMPLES = pathlib.Path(__file__).resolve().parents[2] / "examples"
 README = EXAMPLES / "README.md"
 
@@ -84,13 +102,17 @@ def test_resistivity_example_matches_its_advertised_tc_and_rrr(tmp_path):
     from cryosweep_cli.__main__ import main
     stem = tmp_path / "r"
     main(["export", str(EXAMPLES / "resistivity_superconductor.dat"), "--out", str(stem)])
-    rows = list(csv.DictReader(open(f"{stem}.derived.csv")))
+    rows = list(_DR(open(f"{stem}.derived.csv")))
     ch1 = next(r for r in rows if r.get("tc_mid_k"))
     assert float(ch1["tc_onset_k"]) == pytest.approx(8.8, abs=0.1)
     assert float(ch1["tc_mid_k"]) == pytest.approx(8.0, abs=0.1)
     assert float(ch1["tc_zero_k"]) == pytest.approx(7.5, abs=0.1)
-    assert float(ch1["rrr"]) == pytest.approx(86.7, abs=1.0)
+    # 2026-11-14 review D2: RRR divides by rho_N above T_c, not the zero-resistance floor
+    # (which gave 86.7).
+    assert float(ch1["rrr"]) == pytest.approx(1.08, abs=0.03)
+    assert ch1["rrr_basis"] == "normal_state_above_tc"
     assert "onset 8.8 / mid 8.0 / zero 7.5 K" in _readme()
+    assert "RRR ~ 1.08" in _readme()
 
 
 def test_every_shipped_example_has_a_readme_section():

@@ -37,7 +37,7 @@ def row_sigma_R(df, cmap, channel: int):
 
     sigma_R = std_column * (Resistance/Resistivity), using the file's own exact geometry
     factor. The std column is first brought into the resistivity column's unit (MultiVu
-    writes both in the sample's configured unit, Ohm-m or Ohm-cm -- KNOWN-ISSUES 43), so
+    writes both in the sample's configured unit, Ohm-m or Ohm-cm -- KNOWN-ISSUES 52), so
     the result is in Ohm whichever unit the file uses. Returns None -- never a shaky
     number -- when a needed column is absent, either unit is unrecognised, or the ratio's
     relative spread exceeds RATIO_CONSTANCY_TOL.
@@ -278,10 +278,12 @@ def skip_row_warning(df, cmap, channel: int, skip_rows: int) -> str | None:
     return None
 
 
-def slope_sigma_ols(B, sigma_y):
+def slope_sigma_ols(B, sigma_y, through_origin=False):
     """sigma of an OLS-with-intercept slope from per-point sigma of y.
 
     w_i = (B_i - Bbar) / sum((B - Bbar)^2);  var(slope) = sum(w_i^2 * sigma_i^2).
+    `through_origin` (the Hall origin fit): w_i = B_i / sum(B^2), the same propagation
+    for the one-parameter line, so both sigma families describe the same estimator.
     Returns None on a degenerate design (zero x-spread) or any non-finite input.
     """
     B = np.asarray(B, float)
@@ -290,7 +292,7 @@ def slope_sigma_ols(B, sigma_y):
         return None
     if not (np.isfinite(B).all() and np.isfinite(S).all()):
         return None
-    dev = B - float(B.mean())
+    dev = B if through_origin else B - float(B.mean())
     denom = float(np.sum(dev ** 2))
     if denom <= 0:
         return None

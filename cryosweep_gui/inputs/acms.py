@@ -31,4 +31,11 @@ class ACMSInputPanel(InputPanel):
         self.molar_mass_edit.setText(state.get("molar_mass", ""))
         self.mass_mg_edit.setText(state.get("mass_mg", ""))
 
+    def validation_rules(self) -> list:
+        return [(self.molar_mass_edit, "Molar mass", "pos"),
+                (self.mass_mg_edit, "Sample mass", "pos")]
+
+    def clear_sample_inputs(self) -> None:
+        self.molar_mass_edit.clear(); self.mass_mg_edit.clear()
+
 register_panel("acms", ACMSInputPanel)

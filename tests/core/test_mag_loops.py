@@ -276,12 +276,22 @@ def test_mpms_zfc_fc_two_ramps_in_field_group(mpms_real_path):
 #   quality_flags row whenever the plain fit carries flags -- mpms.derived.golden gains
 #   "quality_flags,window_sensitive,,,curie_weiss" after its three CW rows; every other row is
 #   byte-identical. vsm_synth's fit is unflagged, so its goldens are unchanged.
+# cw-fit-window merge into the 0.8.0 line (2026-11-19): the stricter D5 decline wins -- any
+#   declined modified-CW parameter (vsm_synth: chi0_unresolved) means NO modified curve, so
+#   vsm_synth.model_curves.golden holds the plain curve only and inverse_chi.png reads
+#   "modified CW declined (χ₀ unresolved)"; vsm_synth.derived.golden keeps the 0.8.0 CODATA
+#   plain rows byte-identical and appends the modified rows. mpms.derived.golden: plain rows
+#   from 0.8.0, modified rows from cw-fit-window with mu_eff rescaled by k_new/k_old
+#   (1.000307) -- GREEN-UNCONFIRMED (the real input is not in this machine's data map; the
+#   test skips here). mpms.model_curves.golden was dropped: no test reads it.
 _NEW_KEYS = ("loops", "ramps", "fit_modified", "t_blocks",
              # 2026-08-10 uncertainty-honesty additive fields (CW ladder, spec §1.2):
              "cw_ladder", "theta_spread_k", "mu_eff_spread",
              # 2026-09-06: which molar mass / sample mass produced this mu_eff, and whether
              # a person supplied it. Additive -- the oracle's own numbers are untouched.
              "sample_inputs",
+             # 0.8.0 D14: what this result provides. Additive; numbers untouched.
+             "capabilities",
              # 2026-10-01: the drawn 1/chi curve of each fit (theta -> top of the data).
              # Additive dicts; the fitted numbers themselves are untouched.
              "fit_curve", "fit_modified_curve")
@@ -296,9 +306,15 @@ def _export_csvs(res, tmp):
     # The `meta` sidecar embeds the invocation file path + sha (not analysis data), so it
     # is excluded from the byte oracle; the substantive CSVs (points/fit_params/derived)
     # carry no path and are compared byte-for-byte against the base-code goldens.
+    # 0.8.0 export contract: the '#' run-warning block (value-bearing tables of a warned run)
+    # and the new sibling tables (t_blocks, loops, capabilities, warnings.txt) are not part of
+    # the numeric oracle; the three golden tables' data lines are compared unchanged.
     from cryosweep_core.io.export import export_result
     outs = export_result(res, str(tmp / "e"))
-    return {kind: pathlib.Path(p).read_bytes() for kind, p in outs.items() if kind != "meta"}
+    keep = ("points", "fit_params", "derived")
+    return {kind: b"".join(ln for ln in pathlib.Path(p).read_bytes().splitlines(keepends=True)
+                           if not ln.startswith(b"#"))
+            for kind, p in outs.items() if kind in keep}
 
 
 # ---------------- oracle comparison: exact on structure, tolerant on floats ----------
@@ -433,7 +449,7 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
     # version this block SKIPS rather than fails: the numeric oracle (JSON/CSV/report,
     # asserted above) is the contract; the PNG bytes are a same-version regression pin.
     import matplotlib
-    _GOLDEN_MPL = "3.11.0"
+    _GOLDEN_MPL = "3.11.2"   # regenerated 2026-12-07: inverse_chi fit-window band, 2 K-bin house style, axis-label subscripts, tick fonts
     if matplotlib.__version__ != _GOLDEN_MPL:
         pytest.skip(f"PNG goldens are pinned to matplotlib {_GOLDEN_MPL} "
                     f"(running {matplotlib.__version__}); numeric oracle already asserted")

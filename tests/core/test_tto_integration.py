@@ -21,6 +21,24 @@ from cryosweep_core.registry import build_default_registry
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 from tests.core.conftest import repo_root
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 REPO = repo_root()   # the repo root (docs/, skill/ and the real data live there, not in the app folder)
 
 TTO_KINDS = ("tto_summary_t", "tto_kappa_t", "tto_seebeck_t", "tto_zt_t", "tto_wf_t")
@@ -239,7 +257,7 @@ def test_real_file_summary_csv_carries_the_twenty_columns(tmp_path, tto_real_pat
     import csv as _csv
     out = export_result(_analyze(tto_real_path), tmp_path / "real")
     with open(out["tto_summary"], newline="") as f:
-        rows = list(_csv.DictReader(f))
+        rows = list(_DR(f))
     assert len(rows[0]) == 20
     assert float(rows[0]["kappa_ph_n"]) == pytest.approx(2.0266, rel=1e-3)
     assert float(rows[0]["rrr_std"]) == pytest.approx(0.01742, rel=1e-3)

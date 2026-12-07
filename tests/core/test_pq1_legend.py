@@ -26,7 +26,11 @@ def test_legend_off_per_plot():
 
 def test_legend_forced_outside():
     ax = render_kind(_res(), "resistivity_rho_t", PlotSpec(), GlobalStyle(legend_loc="outside")).axes[0]
-    leg = ax.get_legend()
-    anchor = leg.get_bbox_to_anchor()
-    frac_x = ax.transAxes.inverted().transform((anchor.x1, anchor.y1))[0]
-    assert frac_x > 1.0
+    # owner decision 2026-11-16: the legend is anchored at the CANVAS edge (figure fraction),
+    # fitted into the canvas; "outside" means off the plot -- right of it, or below it when
+    # the labels do not fit the right-hand budget
+    fig = ax.get_figure()
+    fig.canvas.draw()
+    lb, ab = ax.get_legend().get_window_extent(), ax.get_window_extent()
+    assert lb.x0 >= ab.x1 - 1 or lb.y1 <= ab.y0 + 1
+    assert lb.x1 <= fig.bbox.x1 + 1 and lb.y0 >= fig.bbox.y0 - 1

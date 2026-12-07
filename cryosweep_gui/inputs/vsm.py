@@ -74,4 +74,11 @@ class VSMInputPanel(InputPanel):
         for sk, attr, _ in _WINDOW_BOXES:
             getattr(self, attr).setText(state.get(sk, ""))
 
+    def validation_rules(self) -> list:
+        return [(self.molar_mass_edit, "Molar mass", "pos"),
+                (self.mass_mg_edit, "Sample mass", "pos")]
+
+    def clear_sample_inputs(self) -> None:
+        self.molar_mass_edit.clear(); self.mass_mg_edit.clear()
+
 register_panel("vsm", VSMInputPanel)

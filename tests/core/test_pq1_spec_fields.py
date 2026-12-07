@@ -5,7 +5,7 @@ def test_globalstyle_journal_defaults():
     assert s.tick_direction == "in"
     assert s.minor_ticks is True and s.ticks_top is True and s.ticks_right is True
     assert s.grid is False and s.grid_style == "--"
-    assert s.connect_lines is True
+    assert s.connect_lines is None          # auto since O6i G1 (role decides; True off-role)
     assert s.legend_on is True and s.legend_loc == "best" and s.legend_frame is False
     assert s.fit_color is None and s.fit_linestyle == "-"
     assert s.thousands_sep is False

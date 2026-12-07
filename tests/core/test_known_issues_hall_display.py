@@ -28,7 +28,7 @@ STD_FIXTURE = "hall_tdep_std_synth.dat"
 
 
 #: hall_mixed_sweeps.dat's +-9 T pair was measured cooling at +9 T and warming at -9 T, so
-#: hall-tdep withholds every carrier density by default (pair_mixes_runs, KNOWN-ISSUES 47)
+#: hall-tdep withholds every carrier density by default (pair_mixes_runs, KNOWN-ISSUES 57)
 #: and the mobility axis these layout tests measure would have nothing on it. They are
 #: about layout, so they accept the mixed pair explicitly.
 _MIXED_PAIR_NOTE = "tdep_allow_mixed_pairs"
@@ -57,11 +57,16 @@ def test_fallback_estimator_is_drawn_open_and_dashed():
     by_label = {ln.get_label(): ln for ln in ax.lines if not ln.get_label().startswith("_")}
     anti = by_label["R_H (antisym)"]
     twop = by_label["R_H (0-field+1)"]
-    # the fallback is visually secondary: open (hollow) markers + dashed connector, vs the
-    # trusted estimator's filled markers + solid line
+    # the fallback is visually secondary: open (hollow) markers vs the trusted estimator's
+    # filled ones. Since O6i step 6 (owner, 2026-11-15) R_H(T) draws markers only by
+    # default, so the fill alone carries it; with connect on, the dashed connector returns.
     assert twop.get_markerfacecolor() == "none"
     assert anti.get_markerfacecolor() != "none"
-    assert twop.get_linestyle() != anti.get_linestyle()
+    assert twop.get_linestyle() == anti.get_linestyle() == "None"
+    from cryosweep_core.plotting.spec import GlobalStyle
+    fig = render_kind(_tdep_result(), "hall_tdep_RH_T", style=GlobalStyle(connect_lines=True))
+    by_label = {ln.get_label(): ln for ln in fig.axes[0].lines if not ln.get_label().startswith("_")}
+    assert by_label["R_H (0-field+1)"].get_linestyle() != by_label["R_H (antisym)"].get_linestyle()
 
 
 @pytest.mark.parametrize("kind", ["hall_tdep_RH_T"])

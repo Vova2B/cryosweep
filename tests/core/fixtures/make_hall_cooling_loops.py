@@ -51,10 +51,21 @@ def loop_fields(T):
     return virgin, down, ret
 
 
-def write_hall_cooling_loops(path, temps=TEMPS, seed=0):
+def write_hall_cooling_loops(path, temps=TEMPS, seed=0, t_sweep=None):
+    """`t_sweep=(T_start, T_end, n_readings, B_tesla)` prepends a temperature sweep at a held
+    field; the first loop then follows with no settle rows, after an abrupt temperature jump."""
     rng = np.random.default_rng(seed)
     lines = [_HEADER, _COLS]
     t_sec = 0.0
+    if t_sweep is not None:
+        t0, t1, n, B = t_sweep
+        m = 1.0 if B >= H_C_T else 0.0
+        for T in np.linspace(t0, t1, n):
+            r_xy = SLOPE_OHM_PER_T * B + (R_AHE * m if T < T_C else 0.0)
+            r_xy += 1.0e-6 * rng.standard_normal()
+            t_sec += 10.0
+            lines.append(f",{t_sec:.1f},,{T:.4f},{B * 1e4:.4f},90.0,"
+                         f"{r_xy:.8e},{R_XX:.8e},25,{r_xy:.8e},{R_XX:.8e}\n")
     for T in temps:
         virgin, down, ret = loop_fields(T)
         m = 0.0                                   # demagnetized before the virgin sweep

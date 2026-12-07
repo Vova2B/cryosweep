@@ -15,11 +15,44 @@ usual protocol); `comp` is the opposite-direction branch: the return sweep after
 for fields the return does not reach - the virgin curve before it (flag `virgin_branch_paired`;
 below the coercive field the virgin state is not the mirror of the main branch).
 
-rho(0) is the MEASURED zero-field even value [R_main(0) + R_return(0)]/2: the two readings are
-in opposite remanent states, so the odd part cancels. Interpolating E(B) across the coarse
-low-field points would cut through the low-field cusp; it is used only when a branch has no
-reading at |B| <= zero_tol (flag `rho0_interpolated`); zero_tol defaults to half the
-main-branch field step near 0 T, capped at 500 Oe.
+rho(0) is the MEASURED zero-field even value [R_down(0) + R_return(0)]/2: the two readings are
+in opposite remanent states, so the odd part cancels. Two baselines (`rho0_baseline`):
+
+* "remanent_pair" (default, 0.8.0): the time-reversal pair of remanent states - the full
+  branch at B = 0 (the descending branch in the usual protocol) and the return branch's
+  ARRIVAL at B = 0 (its first reading at |B| <= zero_tol). Readings after the arrival (a dwell
+  at 0 T, relaxing remanence) are not the mirror of a mid-sweep reading and are never used.
+  down(0) (`rho0_down`): "interpolate" (default) = linear interpolation to B = 0 between the two
+  CONSECUTIVE down-branch readings that bracket 0, accepted when they are at most
+  _BRACKET_STEPS x the local main-branch field step near 0 apart (a reading at exactly 0 T is
+  used as is); a gap around 0 (`rho0_down_gap_at_zero`) or no crossing
+  (`rho0_down_no_bracket`) -> declined, never extrapolated or bridged. With the nearer reading
+  within zero_tol the rho(0) counts as measured; otherwise it is a flagged interpolation
+  (`rho0_interpolated`). "nearest" = the reading nearest 0 Oe
+  (below the ordering temperature that reading may already sit past zero, where rho(B) is
+  steep).
+* "main_post_mean" (the pre-R9 rule): on each branch the reading nearest 0 Oe.
+
+Both values are reported (`rho0_remanent_pair`, `rho0_main_post_mean`); the one chosen is
+`rho_zero_field`, with the readings behind it in `rho0_readings`. The virgin branch is never
+used. Interpolating E(B) across the coarse low-field points would cut through the low-field
+cusp; each branch is interpolated to B = 0 on its own only when it has no reading at |B| <=
+zero_tol (flag `rho0_interpolated`); zero_tol defaults to half the main-branch field step near
+0 T, capped at 500 Oe. A missing remanent reading declines the MR (`rho0_remanent_pair_missing`,
+`rho0_unavailable`): the other baseline needs the same two branches, so it is no fallback.
+Owner-decided fallback (remanent_pair only, per loop): where the pair is missing, rho(0) = the
+mean of the zero-field reading(s) taken BEFORE the loop - the readings that lead the loop at
+|B| <= zero_tol before the field first leaves zero - flagged `rho0_preloop_fallback` (and still
+`rho0_remanent_pair_missing`). Guard: each must be at the loop's held temperature (median of
+the full branch) within `temp_tol_k`, else the MR declines (`rho0_preloop_off_temperature`).
+No temperatures given, or no such reading -> declined as above. Its band is the one value.
+Drift extrapolation (owner: "Corrected, band + flag"): a rho(0) reading taken outside the
+drift-fit window (the time span of the saturated readings the drift is fitted on) by MORE than
+its own branch's sweep time from b_sat to 0 (b_sat / median |dB/dt| of that branch) carries an
+extrapolated drift correction. rho_zero_field keeps the corrected value; `rho0_uncorrected` is
+the same rho(0) with those readings uncorrected, the band (rho0_band_min/max) spans both, flag
+`rho0_drift_extrapolated`, `rho0_drift_rel_shift` = rho0_uncorrected / rho_zero_field - 1. A
+return(0) reached by the continuing sweep (just after the last saturated reading) is not one.
 
 Linear time drift is fitted first from repeated saturated readings (|B| >= b_sat on a side
 visited by two branches): R = f_side(B) + k*(t - t_mean), f a per-side quadratic shared by the
@@ -42,6 +75,14 @@ _RUN_FRAC = 0.05               # zig-zag threshold for counting sweep runs (frac
 _BIPOLAR_FRAC = 0.5             # each polarity must reach >= 50 % of max|B|
 _ODD_SIGMA = 3.0                # odd point resolved when |O| > 3 sigma_O + interpolation bound
 _ODD_MIN_POINTS = 2             # ... at >= 2 readings (one 3-sigma excursion is not evidence)
+RHO0_BASELINES = ("remanent_pair", "main_post_mean")
+DEFAULT_RHO0_BASELINE = "remanent_pair"
+RHO0_DOWN_METHODS = ("interpolate", "nearest")
+_BRACKET_STEPS = 1.5            # down(0) bracket: consecutive readings <= 1.5 local steps apart
+_SWEEP_STEP_REL = 0.25          # a return arrival whose step differs from the return's own step
+                                # by more than 25 % is a separate end reading, not a swept one
+END0_REL_TOL = 0.005            # rho0_end_reading_differs: |rho0_end0 / rho0 - 1| > 0.5 %
+DEFAULT_RHO0_DOWN = "interpolate"
 
 
 class FieldSymmetrization(BaseModel):
@@ -63,10 +104,41 @@ class FieldSymmetrization(BaseModel):
     b_sat_oe: float | None = None
     zero_field_tol_oe: float | None = None       # |B| tolerance a "measured" rho(0) used
     zero_field_tol_source: str = ""              # "auto" (half the step near 0 T) | "config"
+    rho0_baseline: str = ""                      # "remanent_pair" | "main_post_mean" (chosen)
+    rho0_down_method: str = ""                   # "interpolate" | "nearest" (down(0) reading)
+    rho0_readings: list[dict] = []               # the readings behind the chosen rho(0)
+    rho0_remanent_pair: float | None = None      # both baselines, side by side (never merged)
+    rho0_main_post_mean: float | None = None
+    # owner decision "both, swept is main": rho_zero_field uses the return's last SWEPT reading
+    # (held); rho0_end0 the separate 0 T end reading taken after the magnet stopped. Equal
+    # (band zero) when the return reaches 0 T on its own sweep step (rho0_end_reading None).
+    rho0_end0: float | None = None
+    rho0_band_min: float | None = None
+    rho0_band_max: float | None = None
+    rho0_end_reading_rel_diff: float | None = None   # rho0_end0 / rho_zero_field - 1
+    rho0_end_reading: dict | None = None         # the 0 T end reading, or None
+    mr_percent_at_max_field_end0: float | None = None
+    mr_percent_end0: list[float] = []
+    # drift extrapolation (flag rho0_drift_extrapolated): rho(0) with the readings that lie
+    # outside the drift-fit window by more than their branch's sweep time from b_sat to 0
+    # uncorrected; None when no reading does
+    rho0_uncorrected: float | None = None
+    rho0_drift_rel_shift: float | None = None    # rho0_uncorrected / rho_zero_field - 1
+    mr_percent_at_max_field_uncorrected: float | None = None
     field: list[float] = []                     # Oe, main-branch fields with a mirror reading
     rho_even: list[float] = []
     rho_odd: list[float] = []
     mr_percent: list[float] = []
+    # per `field` point: where its mirror reading at -B came from - "return" (a genuine
+    # time-reversal pair) | "virgin" (completed from the virgin curve, flag virgin_branch_paired)
+    # | "return_gap" (on the return, but interpolated across a hole wider than 1.5 of the
+    # return's local steps: not a measured pair, never used)
+    pair_source: list[str] = []
+    # main-branch fields (Oe) whose mirror value is interpolated on the opposite branch ACROSS
+    # that branch's switching (its steepest step): a genuine pair on a coarse return, kept and
+    # flagged (both_pairs_interp_across_switch), never dropped
+    interp_across_switch_oe: list[float] = []
+    main_branch: str = ""                        # "down" | "up": the full branch's direction
 
 
 def _declined(reason, flags, **kw) -> FieldSymmetrization:
@@ -146,6 +218,17 @@ def _drift(groups, b_sat):
     return None, None
 
 
+def _drift_window(groups, b_sat):
+    """(t_first, t_last) of the saturated readings _drift fits on (sides visited by >= 2
+    branches at |B| >= b_sat), or None."""
+    ts = []
+    for side in (+1, -1):
+        visits = [tt[side * H >= b_sat] for H, _R, tt in groups if np.any(side * H >= b_sat)]
+        if len(visits) >= 2:
+            ts.extend(float(x) for v in visits for x in v)
+    return (min(ts), max(ts)) if ts else None
+
+
 def _noise(R):
     """Single-reading scatter from robust second differences along the sweep (sigma*sqrt(6))."""
     if R.size < 5:
@@ -175,20 +258,84 @@ def _interp_bound(cB, cR, x):
     return np.abs(out)
 
 
+_SWITCH_STEP_RATIO = 4.0         # a switching: the branch's largest |dR| >= 4x its median |dR|
+
+
+def _across_switch(Bp, cB, cR, jitter):
+    """True where the mirror field -Bp is interpolated (not itself a reading, within the
+    setpoint jitter) inside the bracket of the opposite branch's switching: its steepest step
+    |dR| between consecutive readings, counted as a switching only when it is at least
+    _SWITCH_STEP_RATIO times the branch's median |dR| (a smooth, non-hysteretic branch has no
+    such step). Linear interpolation across it cuts through the reversal."""
+    out = np.zeros(Bp.size, bool)
+    if cB.size < 4:
+        return out
+    dR = np.abs(np.diff(cR))
+    js = int(np.argmax(dR))
+    med = float(np.median(dR))
+    if not (dR[js] > 0 and dR[js] >= _SWITCH_STEP_RATIO * med):
+        return out
+    lo, hi = cB[js], cB[js + 1]
+    m = -Bp
+    inside = (m > lo + jitter) & (m < hi - jitter)
+    return inside
+
+
+def _mirror_gaps(Bp, cB, jitter):
+    """The down(0) bracket rule applied to every mirror: True where the mirror field -Bp is
+    not an opposite-branch reading itself (within the setpoint jitter) and its two bracketing
+    readings (cB, sorted) are more than _BRACKET_STEPS local steps of THAT branch apart -- a
+    hole in the return, never bridged. The local step: median spacing of the neighbouring
+    readings, the bracket itself excluded. A uniformly coarse return is not a hole."""
+    d = np.diff(cB)
+    out = np.zeros(Bp.size, bool)
+    if d.size < 2:
+        return out
+    for i, b in enumerate(Bp):
+        m = -b
+        j = int(np.searchsorted(cB, m))
+        if j <= 0 or j >= cB.size:
+            continue                                  # at or beyond the end: no bracket
+        lo, hi = cB[j - 1], cB[j]
+        if min(m - lo, hi - m) <= jitter:
+            continue                                  # the mirror IS a reading
+        nb = np.concatenate([d[max(0, j - 4): j - 1], d[j: j + 3]])
+        nb = nb[nb > jitter]
+        if not nb.size:
+            continue
+        out[i] = (hi - lo) > _BRACKET_STEPS * float(np.median(nb)) + jitter
+    return out
+
+
 def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
-                          zero_tol_oe: float | None = DEFAULT_ZERO_TOL_OE) -> FieldSymmetrization:
+                          zero_tol_oe: float | None = DEFAULT_ZERO_TOL_OE,
+                          rho0_baseline: str = DEFAULT_RHO0_BASELINE,
+                          rho0_down: str = DEFAULT_RHO0_DOWN, temp=None,
+                          temp_tol_k: float | None = None) -> FieldSymmetrization:
     """Odd/even separation of one field loop. H (Oe), R (any resistance/resistivity unit;
-    results carry the same unit), t (s) - all in acquisition order. Non-finite rows dropped."""
+    results carry the same unit), t (s) - all in acquisition order. Non-finite rows dropped.
+    rho0_baseline: "remanent_pair" | "main_post_mean"; rho0_down: "interpolate" | "nearest"
+    (down(0) of the remanent pair; module docstring). temp (K, acquisition order) and
+    temp_tol_k: only for the pre-loop rho(0) fallback (module docstring); None -> no fallback."""
+    if rho0_baseline not in RHO0_BASELINES:
+        raise ValueError(f"rho0_baseline must be one of {RHO0_BASELINES}, got {rho0_baseline!r}")
+    if rho0_down not in RHO0_DOWN_METHODS:
+        raise ValueError(f"rho0_down must be one of {RHO0_DOWN_METHODS}, got {rho0_down!r}")
     H = np.asarray(H, float); R = np.asarray(R, float)
     tt = None if t is None else np.asarray(t, float)
+    TT = None if temp is None or temp_tol_k is None else np.asarray(temp, float)
     ok = np.isfinite(H) & np.isfinite(R)
     if tt is not None:
         ok &= np.isfinite(tt)
     H, R = H[ok], R[ok]
+    if TT is not None:
+        TT = TT[ok]
     if tt is not None:
         tt = tt[ok]
         order = np.argsort(tt, kind="stable")
         H, R, tt = H[order], R[order], tt[order]
+        if TT is not None:
+            TT = TT[order]
     flags: list[str] = []
     if H.size < 6:
         return _declined("fewer than 6 readings in the loop", flags)
@@ -229,6 +376,7 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
 
     # ---- drift (repeated saturated readings), removed before any pairing ----
     k = sk = None
+    dwin = None
     if tt is None:
         flags.append("drift_not_estimable")
     else:
@@ -237,9 +385,146 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
         k, sk = _drift(groups, b_sat_oe)
         if k is None:
             flags.append("drift_not_estimable")
+        else:
+            dwin = _drift_window(groups, b_sat_oe)
     Rc = R.copy()
     if k is not None:
         Rc = R - k * (tt - tt.mean())
+
+    # ---- rho(0): measured zero-field readings of opposite remanent state ----
+    # Each branch keeps its own remanent state, so the two zero-field values are taken (or, as
+    # a flagged fallback, interpolated) PER BRANCH and only then averaged. E(B) itself is never
+    # interpolated across B = 0: between the coarse low-field mirror readings it cuts through
+    # the reversal and the low-field cusp.
+    # Tolerance: half the main-branch field step near 0 T (a reading within half a step IS the
+    # sweep's zero-field point), capped at ZERO_TOL_CAP_OE; an explicit zero_tol_oe overrides.
+    # local main-branch field step near 0 T (the auto tolerance and the down(0) bracket use it)
+    hm = H[main]
+    j0 = int(np.argmin(np.abs(hm)))
+    steps = np.abs(np.diff(hm[max(0, j0 - 2): j0 + 3]))
+    steps = steps[steps > 0]
+    step = float(np.median(steps)) if steps.size else float("nan")
+    if zero_tol_oe is None:
+        zero_tol_oe = min(0.5 * step, ZERO_TOL_CAP_OE) if np.isfinite(step) else ZERO_TOL_CAP_OE
+        tol_src = "auto"
+    else:
+        zero_tol_oe, tol_src = float(zero_tol_oe), "config"
+
+    def _reading(j, branch):
+        return {"branch": branch, "how": "measured",
+                "time_s": (None if tt is None else float(tt[j])),
+                "field_oe": float(H[j]), "value": float(Rc[j]),
+                "value_uncorrected": float(R[j])}
+
+    def _interp(jn, jp, branch):
+        """Per-branch linear interpolation to B = 0 between readings jn (B < 0), jp (B > 0)."""
+        w = -H[jn] / (H[jp] - H[jn])
+        return {"branch": branch, "how": "interpolated",
+                "time_s": (None if tt is None else float(tt[jn] + w * (tt[jp] - tt[jn]))),
+                "field_oe": 0.0, "value": float(Rc[jn] + w * (Rc[jp] - Rc[jn])),
+                "value_uncorrected": float(R[jn] + w * (R[jp] - R[jn])),
+                "between_fields_oe": [float(H[jn]), float(H[jp])]}
+
+    def _nearest(ix, branch):
+        """main_post_mean: the reading nearest 0 Oe on the branch (|B| <= zero_tol), else the
+        branch interpolated to 0 between its nearest negative and positive readings."""
+        if ix.size == 0:
+            return None
+        j = ix[np.argmin(np.abs(H[ix]))]
+        if abs(H[j]) <= zero_tol_oe:
+            return _reading(j, branch)
+        hb = H[ix]
+        neg, pos = hb < 0, hb > 0
+        if neg.any() and pos.any():
+            jn = ix[np.flatnonzero(neg)[np.argmax(hb[neg])]]
+            jp = ix[np.flatnonzero(pos)[np.argmin(hb[pos])]]
+            return _interp(jn, jp, branch)
+        return None
+
+    def _arrival(ix, branch):
+        """remanent_pair: the branch's FIRST reading (time order) at |B| <= zero_tol - its
+        arrival at / crossing of B = 0 - else interpolation across its first sign change."""
+        if ix.size == 0:
+            return None
+        hit = np.flatnonzero(np.abs(H[ix]) <= zero_tol_oe)
+        if hit.size:
+            return _reading(ix[hit[0]], branch)
+        sg = np.sign(H[ix])
+        ch = np.flatnonzero(sg[:-1] * sg[1:] < 0)
+        if ch.size:
+            a_, b_ = ix[ch[0]], ix[ch[0] + 1]
+            jn, jp = (a_, b_) if H[a_] < 0 else (b_, a_)
+            return _interp(jn, jp, branch)
+        return None
+
+    down_fail = []                                # why the bracket was declined
+
+    def _bracket(ix, branch):
+        """remanent_pair down(0), "interpolate": linear interpolation to B = 0 between the two
+        consecutive readings (time order) that bracket 0, at most _BRACKET_STEPS local steps
+        apart; a reading at exactly 0 T is used as is. None (reason in down_fail) otherwise -
+        no extrapolation, no bridging of a gap."""
+        if ix.size == 0:
+            down_fail.append("rho0_down_no_bracket")
+            return None
+        z = np.flatnonzero(H[ix] == 0.0)
+        if z.size:
+            return _reading(ix[z[0]], branch)
+        sg = np.sign(H[ix])
+        ch = np.flatnonzero(sg[:-1] * sg[1:] < 0)
+        if not ch.size:
+            down_fail.append("rho0_down_no_bracket")
+            return None
+        a_, b_ = ix[ch[0]], ix[ch[0] + 1]
+        if not (np.isfinite(step) and abs(H[b_] - H[a_]) <= _BRACKET_STEPS * step):
+            down_fail.append("rho0_down_gap_at_zero")
+            return None
+        w = (0.0 - H[a_]) / (H[b_] - H[a_])
+        return {"branch": branch, "how": "bracket",
+                "time_s": (None if tt is None else float(tt[a_] + w * (tt[b_] - tt[a_]))),
+                "field_oe": 0.0, "value": float(Rc[a_] + w * (Rc[b_] - Rc[a_])),
+                "value_uncorrected": float(R[a_] + w * (R[b_] - R[a_])),
+                "between_fields_oe": [float(H[a_]), float(H[b_])],
+                "between_values": [float(Rc[a_]), float(Rc[b_])],
+                "between_times_s": (None if tt is None else [float(tt[a_]), float(tt[b_])]),
+                "nearer_abs_oe": float(min(abs(H[a_]), abs(H[b_])))}
+
+    ret_fail = []                                 # why the swept return(0) was declined
+    end_idx = []                                  # index of a separate 0 T end reading
+
+    def _return0(ix):
+        """remanent_pair return(0) -> (main, end). main = the return SWEEP's reading at B = 0:
+        its arrival when that reading follows the return's own field step (within
+        _SWEEP_STEP_REL), else - the arrival came after the magnet stopped (a shorter or longer
+        last step): a separate end reading - the last swept reading before it, HELD (not
+        extrapolated), accepted at most _BRACKET_STEPS local steps from 0 (the down(0) rule).
+        end = that separate end reading, or None."""
+        if ix.size == 0:
+            return None, None
+        hit = np.flatnonzero(np.abs(H[ix]) <= zero_tol_oe)
+        if not hit.size:
+            return _arrival(ix, "return"), None
+        p = int(hit[0])
+        if p >= 3:
+            st = np.abs(np.diff(H[ix[max(0, p - 4):p]]))
+            st = st[st > 0]
+            sr = float(np.median(st)) if st.size else float("nan")
+            last = abs(H[ix[p]] - H[ix[p - 1]])
+            if np.isfinite(sr) and abs(last - sr) > _SWEEP_STEP_REL * sr:
+                end = dict(_reading(ix[p], "return"), role="end_reading")
+                end_idx.append(int(ix[p]))
+                q = ix[p - 1]
+                if not (np.isfinite(step) and abs(H[q]) <= _BRACKET_STEPS * step):
+                    ret_fail.append("rho0_return_swept_beyond_bracket")
+                    return None, end
+                return dict(_reading(q, "return"), how="held"), end
+        return _reading(ix[p], "return"), None
+
+    ret_main, ret_end = _return0(post[1:])
+    # a separate end reading (taken after the magnet stopped) is not a swept reading: like a
+    # dwell reading it is not the time-reversal mirror of a mid-sweep down reading, so it is
+    # left out of the pairing (it enters only rho0_end0)
+    cidx = np.array([j for j in cidx if j not in end_idx], dtype=int)
 
     # ---- pairing ----
     cB, cR = H[cidx], Rc[cidx]
@@ -263,54 +548,133 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
     O = 0.5 * (Rm - Rmirror)
     srt = np.argsort(Bp, kind="stable")
     Bp, E, O, Rmirror_b = Bp[srt], E[srt], O[srt], -Bp[srt]
+    hp = H[[j for j in post if j not in end_idx]]
+    rlo, rhi = float(hp.min()) - mtol, float(hp.max()) + mtol
+    pair_src = np.where((-Bp >= rlo) & (-Bp <= rhi), "return", "virgin")
+    # A mirror value interpolated across a HOLE in the opposite branch (bracketing readings
+    # more than _BRACKET_STEPS of that branch's local steps apart) is not a measured pair:
+    # the down(0) bracket rule, applied to every mirror -> "return_gap", never used.
+    gap = _mirror_gaps(Bp, cB, mtol)
+    if np.any(gap & (pair_src == "return")):
+        pair_src = np.where(gap & (pair_src == "return"), "return_gap", pair_src)
+        flags.append("return_gap_pairs_declined")
+    # a genuine pair whose mirror is interpolated across the return's switching: kept (it is
+    # measured pairing on a coarse return, not a hole) and named per field
+    sw = _across_switch(Bp, cB, cR, mtol) & (pair_src == "return")
+    if np.any(sw):
+        flags.append("both_pairs_interp_across_switch")
 
-    # ---- rho(0): measured zero-field readings of opposite remanent state ----
-    # Each branch keeps its own remanent state, so the two zero-field values are taken (or, as
-    # a flagged fallback, interpolated) PER BRANCH and only then averaged. E(B) itself is never
-    # interpolated across B = 0: between the coarse low-field mirror readings it cuts through
-    # the reversal and the low-field cusp.
-    # Tolerance: half the main-branch field step near 0 T (a reading within half a step IS the
-    # sweep's zero-field point), capped at ZERO_TOL_CAP_OE; an explicit zero_tol_oe overrides.
-    if zero_tol_oe is None:
-        hm = H[main]
-        j0 = int(np.argmin(np.abs(hm)))
-        steps = np.abs(np.diff(hm[max(0, j0 - 2): j0 + 3]))
-        steps = steps[steps > 0]
-        step = float(np.median(steps)) if steps.size else float("nan")
-        zero_tol_oe = min(0.5 * step, ZERO_TOL_CAP_OE) if np.isfinite(step) else ZERO_TOL_CAP_OE
-        tol_src = "auto"
-    else:
-        zero_tol_oe, tol_src = float(zero_tol_oe), "config"
+    main_branch = "down" if s0 > 0 else "up"
+    down0 = (_bracket(main, main_branch) if rho0_down == "interpolate"
+             else _nearest(main, main_branch))
+    pair = {"remanent_pair": (down0, ret_main),
+            "main_post_mean": (_nearest(main, main_branch), _nearest(post[1:], "return"))}
 
-    def _zero(ix):
-        """(value, how) at B = 0 on one branch: 'measured' (|B| <= zero_tol) | 'interpolated'
-        (readings bracket 0) | (None, '')."""
-        if ix.size == 0:
-            return None, "", None
-        j = ix[np.argmin(np.abs(H[ix]))]
-        if abs(H[j]) <= zero_tol_oe:
-            return float(Rc[j]), "measured", float(abs(H[j]))
-        hb, rb = H[ix], Rc[ix]
-        neg, pos = hb < 0, hb > 0
-        if neg.any() and pos.any():
-            jn = np.flatnonzero(neg)[np.argmax(hb[neg])]
-            jp = np.flatnonzero(pos)[np.argmin(hb[pos])]
-            w = -hb[jn] / (hb[jp] - hb[jn])
-            return float(rb[jn] + w * (rb[jp] - rb[jn])), "interpolated", None
-        return None, "", None
-    z_main, h_main, b_main = _zero(main)
-    z_post, h_post, b_post = _zero(post[1:])
-    rho0, src, b0 = None, "", None
-    if z_main is not None and z_post is not None:
-        rho0 = 0.5 * (z_main + z_post)
-        src = "measured" if h_main == h_post == "measured" else "interpolated"
+    def _mean(rd):
+        a_, b_ = rd
+        if a_ is None or b_ is None:
+            return None
+        v = 0.5 * (a_["value"] + b_["value"])
+        return float(v) if np.isfinite(v) and v > 0 else None
+
+    rho0_alt = {k: _mean(v) for k, v in pair.items()}
+    used = [r for r in pair[rho0_baseline] if r is not None]
+    rho0, src, b0 = rho0_alt[rho0_baseline], "", None
+    missing = [nm for nm, r in zip((main_branch, "return"), pair[rho0_baseline]) if r is None]
+    # owner-decided fallback: remanent pair missing -> the zero-field reading(s) taken before
+    # the loop, at the loop's held temperature (module docstring)
+    pre_fail, preloop = [], []
+    if rho0 is None and missing and rho0_baseline == "remanent_pair" and TT is not None:
+        lead = []
+        for j in range(a):                        # readings before the full branch starts ...
+            if abs(H[j]) > zero_tol_oe:           # ... until the field first leaves zero
+                break
+            lead.append(j)
+        if lead:
+            t_held = float(np.nanmedian(TT[main]))
+            good = [j for j in lead if np.isfinite(TT[j]) and abs(TT[j] - t_held) <= temp_tol_k]
+            if good:
+                v = float(np.mean(Rc[good]))
+                if np.isfinite(v) and v > 0:
+                    preloop = [dict(_reading(j, "pre_loop"), temperature_k=float(TT[j]))
+                               for j in good]
+                    rho0, used = v, preloop
+            else:
+                pre_fail.append("rho0_preloop_off_temperature")
+    if preloop:
+        flags.append("rho0_remanent_pair_missing")
+        if main_branch in missing:
+            flags.extend(down_fail)
+        if "return" in missing:
+            flags.extend(ret_fail)
+        flags.append("rho0_preloop_fallback")
+    if rho0 is not None:
+        # "bracket" is the chosen down(0) method within the tolerance, not a fallback
+        src = ("measured" if all(r["how"] in ("measured", "held") or (
+                   r["how"] == "bracket" and r["nearer_abs_oe"] <= zero_tol_oe) for r in used)
+               else "interpolated")
         if src == "interpolated":
             flags.append("rho0_interpolated")
         else:
-            b0 = max(b_main, b_post)
-    if rho0 is None or not np.isfinite(rho0) or rho0 <= 0:
-        rho0, src = None, ""
+            b0 = max(r.get("nearer_abs_oe", abs(r["field_oe"])) for r in used)
+    else:
+        if missing and rho0_baseline == "remanent_pair":
+            flags.append("rho0_remanent_pair_missing")
+            if main_branch in missing:
+                flags.extend(down_fail)
+            if "return" in missing:
+                flags.extend(ret_fail)
+            flags.extend(pre_fail)
         flags.append("rho0_unavailable")
+    down_method = rho0_down if rho0_baseline == "remanent_pair" else "nearest"
+    # the band: second value from the 0 T end reading (remanent pair only); none -> coincide
+    # (a pre-loop fallback has no band: one value)
+    end_rd = ret_end if rho0_baseline == "remanent_pair" and not preloop else None
+    rho0_end0 = _mean((down0, end_rd)) if end_rd is not None else rho0
+    band = {}
+    if rho0 is not None and rho0_end0 is not None:
+        rel = float(rho0_end0 / rho0 - 1.0)
+        band = dict(rho0_band_min=min(rho0, rho0_end0), rho0_band_max=max(rho0, rho0_end0),
+                    rho0_end_reading_rel_diff=rel)
+        if abs(rel) > END0_REL_TOL:
+            flags.append("rho0_end_reading_differs")
+    # drift extrapolation (module docstring): readings outside the drift-fit window by more
+    # than their branch's own sweep time from b_sat to 0
+    rho0_unc = None
+    if rho0 is not None and dwin is not None:
+        br_ix = {main_branch: main, "return": post[1:], "pre_loop": pre}
+
+        def _sweep_s(ix):
+            if ix.size < 2:
+                return 0.0
+            dh, dt_ = np.abs(np.diff(H[ix])), np.diff(tt[ix])
+            ok_ = (dt_ > 0) & (dh > 0)
+            return float(b_sat_oe / np.median(dh[ok_] / dt_[ok_])) if ok_.any() else 0.0
+
+        def _beyond(r):
+            ts_ = r.get("time_s")
+            if ts_ is None:
+                return False
+            d = max(dwin[0] - ts_, ts_ - dwin[1], 0.0)
+            return d > _sweep_s(br_ix.get(r["branch"], np.arange(0)))
+
+        ext = [_beyond(r) for r in used]
+        if any(ext):
+            v = float(np.mean([r["value_uncorrected"] if e else r["value"]
+                               for r, e in zip(used, ext)]))
+            if np.isfinite(v) and v > 0:
+                rho0_unc = v
+                flags.append("rho0_drift_extrapolated")
+                lo_, hi_ = band.get("rho0_band_min", rho0), band.get("rho0_band_max", rho0)
+                band.update(rho0_band_min=min(lo_, v), rho0_band_max=max(hi_, v))
+    rho0_info = dict(rho0_baseline=rho0_baseline, rho0_down_method=down_method,
+                     rho0_uncorrected=rho0_unc,
+                     rho0_drift_rel_shift=(None if rho0_unc is None
+                                           else float(rho0_unc / rho0 - 1.0)),
+                     rho0_readings=used,
+                     rho0_remanent_pair=rho0_alt["remanent_pair"],
+                     rho0_main_post_mean=rho0_alt["main_post_mean"],
+                     rho0_end0=rho0_end0, rho0_end_reading=end_rd, **band)
 
     # ---- odd part as a diagnostic; resolved only above noise and the interpolation bound ----
     sigma = _noise(Rc[main])
@@ -329,17 +693,33 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
                   drift_sigma_per_hour=(None if sk is None else sk * 3600.0),
                   b_sat_oe=float(b_sat_oe),
                   zero_field_tol_oe=float(zero_tol_oe), zero_field_tol_source=tol_src,
-                  field=Bp.tolist(), rho_even=E.tolist(), rho_odd=O.tolist())
+                  field=Bp.tolist(), rho_even=E.tolist(), rho_odd=O.tolist(),
+                  pair_source=pair_src.tolist(),
+                  interp_across_switch_oe=Bp[sw].tolist(),
+                  main_branch=main_branch, **rho0_info)
     if rho0 is None:
         # the separation itself stands (odd diagnostic, contamination verdict); the MR does not
         return FieldSymmetrization(
             applicable=True, flags=sorted(set(flags)),
-            reason=("branch-paired even part; MR not reported: the main and the return branch "
-                    "do not both reach or bracket B = 0, and interpolating the even part "
-                    "across the low-field reversal would cut through the cusp"),
+            reason=("branch-paired even part; MR not reported: "
+                    + (f"no zero-field reading on the {' or '.join(missing)} branch "
+                       f"(rho(0) baseline {rho0_baseline}: the {main_branch} branch and the "
+                       "return branch must each reach or cross B = 0"
+                       + ("; down(0) by interpolation needs two consecutive readings "
+                          f"bracketing 0 at most {_BRACKET_STEPS:g} field steps "
+                          f"({_BRACKET_STEPS * step:g} Oe) apart"
+                          if main_branch in missing and down_fail else "")
+                       + ")" if missing else
+                       "the zero-field value is not positive")
+                    + ("; the zero-field reading(s) before the loop are not at the loop's "
+                       f"held temperature (more than {temp_tol_k:g} K off), so the pre-loop "
+                       "fallback is declined" if pre_fail else "")
+                    + "; interpolating the even part across the low-field reversal would "
+                      "cut through the cusp, and the virgin branch is not a remanent state"),
             **common)
 
     mr = (E / rho0 - 1.0) * 100.0
+    mr_end0 = (E / rho0_end0 - 1.0) * 100.0
     # MR at the largest field reached on BOTH signs (no extrapolation); average of +b and -b
     bpos, bneg = float(Bp.max()), float(-Bp.min())
     if bpos > 0 and bneg > 0:
@@ -350,12 +730,25 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
         e_rep = float(E[np.argmax(np.abs(Bp))])
         flags.append("one_sided_even_part")
     mr_max = (e_rep / rho0 - 1.0) * 100.0
-    reason = "branch-paired even part; rho(0) " + (
+    mr_max_end0 = (e_rep / rho0_end0 - 1.0) * 100.0
+    if preloop:
+        reason = ("branch-paired even part; rho(0) FALLBACK: no remanent pair (no zero-field "
+                  f"reading on the {' or '.join(missing)} branch), so rho(0) = the mean of the "
+                  f"{len(preloop)} zero-field reading(s) taken before the loop (pre-loop, |B| <= "
+                  f"{b0:g} Oe, within {temp_tol_k:g} K of the loop's held temperature)")
+    else:
+        reason = f"branch-paired even part; rho(0) ({rho0_baseline.replace('_', ' ')}) " + (
         "measured at B = 0 on both branches" if src == "measured" else
         "interpolated to B = 0 separately on each branch (no reading at |B| <= "
-        f"{zero_tol_oe:g} Oe on both)")
+        f"{zero_tol_oe:g} Oe on both)") + (
+        f"; return(0) held at its last swept reading ({used[-1]['field_oe']:.0f} Oe), the 0 T end "
+        "reading gives rho0_end0" if end_rd is not None else "")
     return FieldSymmetrization(
         applicable=True, reason=reason, flags=sorted(set(flags)),
         rho_zero_field=float(rho0), rho_zero_field_source=src, rho_zero_field_max_abs_oe=b0,
         mr_percent_at_max_field=float(mr_max), max_abs_field_oe=float(brep),
-        mr_percent=mr.tolist(), **common)
+        mr_percent=mr.tolist(), mr_percent_at_max_field_end0=float(mr_max_end0),
+        mr_percent_end0=mr_end0.tolist(),
+        mr_percent_at_max_field_uncorrected=(None if rho0_unc is None
+                                             else float((e_rep / rho0_unc - 1.0) * 100.0)),
+        **common)

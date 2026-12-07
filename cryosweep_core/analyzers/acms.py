@@ -51,6 +51,7 @@ from pydantic import BaseModel, ConfigDict
 from cryosweep_core.io.columns import canonicalize_columns
 from cryosweep_core.io.header import sample_input_provenance
 from cryosweep_core.detect.vsm_blocks import ramps_from_temps
+from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Result, Gate, Provenance
 from cryosweep_core.registry import Need
 from cryosweep_core.units import ZERO_FIELD_OE as _ZERO_FIELD_OE
@@ -101,6 +102,10 @@ class Capability(BaseModel):
     name: str
     applicable: bool
     reason: str = ""
+    # Review D12 (additive): set only where a user input can make this capability
+    # applicable -- the structured remedy (cryosweep_core.remedy) for that input. Empty
+    # means nothing the user can type changes it, so a front end must not suggest one.
+    remedy: dict[str, str] = {}
 
 
 class ACMSData(BaseModel):
@@ -373,7 +378,10 @@ class ACMSAnalyzer:
                        reason="chi'' peak detected" if peaks else "no chi'' peak"),
             Capability(name="molar_normalization", applicable=molar_on,
                        reason="mass + molar mass supplied" if molar_on
-                       else "molar chi: supply --molar-mass/--mass-mg"),
+                       else "molar chi needs the molar mass and the sample mass"
+                       + cli_hint("--molar-mass M --mass-mg m"),
+                       remedy=({} if molar_on else
+                               remedy_for("molar_mass" if mol is None else "sample_mass"))),
             Capability(name="dc_magnetization", applicable=has_mdc,
                        reason="M-DC data present" if has_mdc else "no M-DC data"),
         ]
@@ -385,6 +393,10 @@ class ACMSAnalyzer:
         # chi_mol scales with both inputs; record which of them a person supplied.
         data["sample_inputs"] = sample_input_provenance(header)
         warnings = ([f"{n_dropped_rows} non-finite/sentinel rows dropped"] if n_dropped_rows else [])
-        return Result(status="ok", confidence=0.7,
-                      confidence_parts={"detector": 1.0, "grouping": 1.0},
-                      warnings=warnings, data=data, provenance=prov)
+        # Q17a: 0.7 is a fixed prior, not a measurement -- labelled in the parts, and
+        # named in a warning whenever it is what drives the status.
+        parts = {"detector": 1.0, "grouping": 1.0, FIXED_PRIOR: 0.7}
+        status, why = status_from_confidence(0.7, cfg.confidence_min, parts,
+                                             "ACMS has no fit-quality measure")
+        return Result(status=status, confidence=0.7, confidence_parts=parts,
+                      warnings=[*warnings, *why], data=data, provenance=prov)

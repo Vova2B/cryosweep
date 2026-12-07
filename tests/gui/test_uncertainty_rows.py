@@ -52,7 +52,8 @@ def test_clean_cw_row_unchanged_from_today():
     # exactly as today (str(param)); no dedicated CW row is added.
     rows = dict(flatten_rows(_vsm_data(False)))
     assert "Curie-Weiss θ" not in rows
-    assert rows["fit.theta"] == "-50.27"
+    # U2a (GUI batch 2) puts the statistical σ beside the value; the value itself is unchanged
+    assert rows["fit θ"].split(" ± ")[0] == "-50.27"
 
 
 def test_hall_point_rows_sigma_labels():
@@ -120,9 +121,9 @@ def test_resistivity_powerlaw_row_tto_idiom_and_rrr_pm():
     rows = dict(flatten_rows(data))
     # F13 (final-review): rrr_std is instrument-derived, so U5/O4 require it labeled as
     # instrument noise — a bare ± was the one unqualified error bar left in the slice.
-    assert rows["ch1.RRR"] == ("18.52 ± 0.35 (σ_inst — instrument noise; "
+    assert rows["Ch1 RRR"] == ("18.52 ± 0.35 (σ_inst — instrument noise; "
                                "excludes ramp/endpoint choice)")
-    row = rows["ch1.ρ = ρ₀ + A·Tⁿ"]
+    row = rows["Ch1 ρ = ρ₀ + A·Tⁿ"]
     assert row.startswith("n ≈ 0.8")                     # 1 dp when window-sensitive
     assert "WINDOW-SENSITIVE" in row
     assert "flags: window_sensitive" in row

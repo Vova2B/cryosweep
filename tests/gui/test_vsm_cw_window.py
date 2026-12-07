@@ -166,7 +166,8 @@ def test_declined_modified_parameters_read_as_declined():
 def test_declined_plain_parameter_is_not_printed_as_none():
     d = _data()
     d["fit"]["params"]["mu_eff"] = None
-    assert dict(flatten_rows(d))["fit.mu_eff"] != "None"
+    row = next(v for k, v in flatten_rows(d) if k.startswith("fit ") and "μ_eff" in k)
+    assert row != "None"
 
 
 def test_inverse_chi_checklist_lists_no_fit_entries(qapp):
@@ -187,8 +188,8 @@ def test_overlay_checklist_lists_no_fit_entries(qapp):
     r = tab.analyze()
     ss = overlay_series(get_kind("inverse_chi"), [r, r],
                         [OverlayFile(0, "a"), OverlayFile(1, "b")])
-    assert {s.key for s in ss if s.role == "fit"} == {"0::cw_fit", "0::cw_modified_fit",
-                                                       "1::cw_fit", "1::cw_modified_fit"}
+    # the example's modified fit is declined (chi0), so it has no curve to list
+    assert {s.key for s in ss if s.role == "fit"} == {"0::cw_fit", "1::cw_fit"}
     from cryosweep_gui.output_panel import _CHECKLIST_HIDES_FIT
     assert "inverse_chi" in _CHECKLIST_HIDES_FIT
 
@@ -200,3 +201,15 @@ def test_plain_fit_flags_get_their_own_row():
     d["fit"]["quality_flags"] = ["window_sensitive", "theta_out_of_range"]
     assert dict(flatten_rows(d))["Curie-Weiss flags"] == "window_sensitive, theta_out_of_range"
     assert "Curie-Weiss flags" not in dict(flatten_rows(_data(sensitive=False)))
+
+
+def test_window_sensitive_row_names_a_tmax_ladder():
+    """vsm.cw_ladder_tmax_k: the rungs are T <= cutoff, so the row must not say T>=."""
+    from cryosweep_gui.output_panel import _cw_theta_row
+    data = {"fit": {"params": {"theta": -1.0}, "sigma": {"theta": 0.1},
+                    "quality_flags": ["window_sensitive"]},
+            "cw_ladder": [{"tmin_k": 3.0, "tmax_k": 30.0, "theta_k": -0.9},
+                          {"tmin_k": 3.0, "tmax_k": 150.0, "theta_k": -8.0}],
+            "theta_spread_k": 7.1}
+    row = _cw_theta_row(data)
+    assert "T≤30 K" in row and "T≤150 K" in row and "T≥" not in row

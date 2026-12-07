@@ -9,7 +9,7 @@ UNIT_MILLIOHM_CM = "mOhm-cm"
 UNIT_MICROOHM_CM = "uOhm-cm"        # micro-ohm-cm (Origin "dc rho" exports); ->Ohm-cm is x1e-6
 
 # Resistivity unit -> multiply by this to get Ohm*cm. Anything not in this table has NO
-# factor: a consumer declines rather than assuming Ohm-m (KNOWN-ISSUES 43).
+# factor: a consumer declines rather than assuming Ohm-m (KNOWN-ISSUES 52).
 _TO_OHM_CM = {UNIT_OHM_M: 100.0, UNIT_OHM_CM: 1.0,
               UNIT_MILLIOHM_CM: 1e-3, UNIT_MICROOHM_CM: 1e-6,
               "mOhm-m": 1e-1, "uOhm-m": 1e-4}
@@ -77,7 +77,7 @@ def canonicalize_columns(df, header):
             logical["time"], unit["time"] = real, _TIME[key]
         m = re.match(r"bridge (\d+) resistivity", key)
         if m:
-            # The unit is whatever the header says (Ohm-m OR Ohm-cm, KNOWN-ISSUES 43);
+            # The unit is whatever the header says (Ohm-m OR Ohm-cm, KNOWN-ISSUES 52);
             # an unrecognised one is recorded as written and has no rho_factor().
             ch = m.group(1)
             logical[f"resistivity_ch{ch}"] = real
@@ -117,7 +117,7 @@ def canonicalize_columns(df, header):
             unit[f"excitation_ch{ch}"] = "uA"
         # Instrument per-row std-dev columns (2026-08-10 spec §4): unit recorded so the
         # analyzer applies the SAME rho_factor() conversion as rho itself. MultiVu writes
-        # them in the sample's unit, Ohm-cm as readily as Ohm-m (KNOWN-ISSUES 43).
+        # them in the sample's unit, Ohm-cm as readily as Ohm-m (KNOWN-ISSUES 52).
         ms = re.match(r"bridge (\d+) std\.? ?dev\.?\s*\(", key)
         if ms:
             ch = ms.group(1)
@@ -157,7 +157,7 @@ def canonicalize_columns(df, header):
             logical["seebeck"], unit["seebeck"] = real, "uV/K"
         if key == "seebeck std.dev.":
             logical["seebeck_std"], unit["seebeck_std"] = real, "uV/K"
-        # TTO writes `Resistivity (<unit>)` in its configured unit too (KNOWN-ISSUES 43): the
+        # TTO writes `Resistivity (<unit>)` in its configured unit too (KNOWN-ISSUES 52): the
         # unit is read from the raw label; an unrecognised one leaves rho_tto unmapped (the
         # analyzer then reports rho as absent rather than in an assumed unit).
         if re.fullmatch(r"resistivity \([^()]*\)", key):

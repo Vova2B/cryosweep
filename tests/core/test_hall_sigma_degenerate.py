@@ -1,6 +1,12 @@
 # tests/core/test_hall_sigma_degenerate.py
 """A residual sigma that is float noise is not an uncertainty estimate.
 
+2026-11-14, owner decision (CLI review Q6): such a sigma is PUBLISHED with the
+`sigma_degenerate` flag, a `sigma_degenerate` derived flag on the point and a warning, the
+same treatment VSM gets -- no longer withheld. A non-finite sigma still cannot be published
+and stays None. The original rationale below is kept: it is why the flag exists.
+
+
 `is_resolved` reads `abs(sigma) < abs(R_H)`, so a residual sigma of exactly 0.0 -- which a
 zero-residual fit at n >= 3 produces -- reads as MAXIMALLY resolved: it certifies a carrier
 density to every digit of R_H from the absence of scatter, not from its presence. Measured
@@ -39,8 +45,9 @@ def test_exact_line_at_three_points_declines_its_residual_sigma():
     out = _stage_fit(H, R, 1e-4, 1)
     assert out["sigma_zero_dof"] is False, "n = 4 has residual DOF to spare"
     assert out["sigma_degenerate"] is True
-    assert out["slope_sigma_ohm_per_T"] is None
-    assert out["r_h_sigma"] is None
+    assert out["slope_sigma_ohm_per_T"] is not None          # published, flagged (Q6)
+    assert out["slope_sigma_ohm_per_T"] < 1e-6 * 5e-4
+    assert out["r_h_sigma"] is not None
     assert out["r2"] is not None, "r2 is a different claim and is kept"
 
 
@@ -72,7 +79,7 @@ def test_relative_floor_is_not_an_exact_zero_test():
     R = 1e-3 + 5e-4 * (H / 1e4) + np.array([1e-15, -1e-15, 1e-15, -1e-15, 0.0])
     out = _stage_fit(H, R, 1e-4, 1)
     assert out["sigma_degenerate"] is True
-    assert out["slope_sigma_ohm_per_T"] is None
+    assert out["slope_sigma_ohm_per_T"] is not None          # published, flagged (Q6)
 
 
 # ---- hall_tempdep's inline fit needs the identical rule --------------------------------
@@ -92,7 +99,7 @@ def test_tempdep_exact_line_declines_its_residual_sigma():
     p = pts[0]
     assert p.antisym_points == 3 and p.sigma_zero_dof is False
     assert p.sigma_degenerate is True
-    assert p.slope_sigma_ohm_per_T is None and p.r_h_sigma is None
+    assert p.slope_sigma_ohm_per_T is not None and p.r_h_sigma is not None   # Q6
     assert p.r2 is not None
 
 
@@ -119,21 +126,21 @@ def _analyze(path, probe, ch=1):
     return analyze_file(load_dat(str(path)), cfg, _REG)
 
 
-def test_noiseless_example_publishes_no_carrier_density():
-    # Oracle moved 23 -> 0 (accepted consequence): every one of the 23 antisym points'
-    # residual sigma is float noise (0.0 or 1.49e-8 relative) and the file carries no
-    # instrument std column, so nothing quantifies the uncertainty -- an unquantified
-    # uncertainty is not evidence of a small one.
+def test_noiseless_example_publishes_flagged_carrier_densities():
+    # Oracle moved 0 -> 23 (owner decision Q6, 2026-11-14; it was 23 -> 0 on 2026-09): the 23
+    # antisym points' residual sigma is float noise (0.0 or 1.49e-8 relative). They are
+    # published, each flagged sigma_degenerate, and a warning says the sigma is not an
+    # uncertainty estimate. Zero-DOF points (< 3 antisym points) stay withheld: their sigma
+    # does not exist, which is a different fact.
     res = _analyze(EXAMPLES / "hall_temperature_dependence.dat", "hall_tdep")
     pts = res.data["points"]
-    anti = [p for p in pts if p["r_h_method"] == "antisym"]
+    anti = [p for p in pts if p["r_h_method"] == "antisym" and p["sigma_degenerate"]]
     assert len(anti) == 23
-    assert all(p["sigma_degenerate"] for p in anti)
-    assert all(p["r_h_sigma"] is None for p in anti)
-    assert all(p["carrier_n"] is None for p in pts)
-    assert all("r_h_unresolved" in p["derived_flags"] for p in anti)
-    assert res.confidence == 0.0
-    assert res.status == "low_confidence"
+    assert all(p["r_h_sigma"] is not None for p in anti)
+    assert all(p["carrier_n"] is not None for p in anti)
+    assert all("sigma_degenerate" in p["derived_flags"] for p in anti)
+    assert not any("r_h_unresolved" in p["derived_flags"] for p in anti)
+    assert any("float-noise" in w for w in res.warnings)
 
 
 def test_degenerate_flag_reaches_the_field_sweep_envelope(tmp_path):
@@ -148,8 +155,9 @@ def test_degenerate_flag_reaches_the_field_sweep_envelope(tmp_path):
                                                               "thickness_mm": 0.1}))
     pt = res.data["points"][0]
     assert pt["sigma_degenerate"] is True and pt["sigma_zero_dof"] is False
-    assert pt["r_h_sigma"] is None
-    assert pt["carrier_n"] is None and "r_h_unresolved" in pt["derived_flags"]
+    assert pt["r_h_sigma"] is not None                       # published, flagged (Q6)
+    assert pt["carrier_n"] is not None and "sigma_degenerate" in pt["derived_flags"]
+    assert any("float-noise" in w for w in res.warnings)
 
 
 # ---- the floor is not finely tuned -------------------------------------------------------
@@ -194,8 +202,8 @@ def test_sigma_degenerate_reaches_both_csvs(tmp_path):
         rows = [r for r in csv.DictReader(ln for ln in f if not ln.startswith("#"))]
     assert "sigma_degenerate" in rows[0]
     anti = [r for r in rows if r["r_h_method"] == "antisym"]
-    assert anti and all(r["sigma_degenerate"] == "True" for r in anti)
-    assert all(r["r_h_sigma (m^3/C)"] == "" for r in anti)
+    assert anti and any(r["sigma_degenerate"] == "True" for r in anti)
+    assert all(r["r_h_sigma (m^3/C)"] != "" for r in anti if r["sigma_degenerate"] == "True")
     res = _analyze(EXAMPLES / "hall_field_sweeps.dat", "hall")
     outs = export_result(res, tmp_path / "fs")
     with open(outs["points"]) as f:

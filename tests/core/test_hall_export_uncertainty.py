@@ -22,12 +22,30 @@ from cryosweep_core.analyzers.hall import HallAnalyzer
 from cryosweep_core.analyzers.hall_tempdep import HallTempDepAnalyzer
 from cryosweep_core.io.export import export_result
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 
 def _rows(path):
     """Read a cryosweep CSV, skipping the leading '#' comment block."""
     with open(path) as f:
         lines = [ln for ln in f if not ln.startswith("#")]
-    return list(csv.DictReader(lines))
+    return list(_DR(lines))
 
 
 def _export(tmp_path, dat, out_name="out"):
@@ -63,7 +81,7 @@ def test_existing_columns_keep_their_names_and_order(tmp_path, hall_synth_path):
     _res, out = _export(tmp_path, hall_synth_path)
     with open(out["points"]) as f:
         lines = [ln for ln in f if not ln.startswith("#")]
-    header = next(csv.reader(lines))
+    header = next(_R(lines))
     assert header[:11] == ["temperature (K)", "R_H (m^3/C)", "R_H_raw (m^3/C)",
                            "slope (Ohm/T)", "r2", "antisymmetrized",
                            "carrier_n (1/m^3)", "carrier_type", "rho_xx (Ohm*m)",
@@ -176,7 +194,7 @@ def test_hall_tdep_columns_keep_their_names_and_order(tmp_path, hall_tdep_synth_
     _res, out = _export_tdep(tmp_path, hall_tdep_synth_path)
     with open(out["points"]) as f:
         lines = [ln for ln in f if not ln.startswith("#")]
-    header = next(csv.reader(lines))
+    header = next(_R(lines))
     assert header[:12] == ["temperature (K)", "R_H (m^3/C)", "r_h_method", "r2",
                            "antisym_points", "carrier_n (1/m^3)", "carrier_type",
                            "rho_xx (Ohm*m)", "mobility (m^2/Vs)", "low_confidence",
@@ -207,7 +225,7 @@ def test_hall_tdep_never_gains_a_ladder_column_or_sibling(tmp_path, hall_tdep_sy
     measured 0 differing envelope leaves on this probe and the export must match."""
     _res, out = _export_tdep(tmp_path, hall_tdep_synth_path)
     with open(out["points"]) as f:
-        header = next(csv.reader(ln for ln in f if not ln.startswith("#")))
+        header = next(_R(ln for ln in f if not ln.startswith("#")))
     assert not any("window_spread" in h or "r_h_spread" in h for h in header)
     assert "hall_ladder" not in out
     assert not (tmp_path / "td.hall_ladder.csv").exists()
@@ -221,7 +239,7 @@ def test_ladder_spread_column_uses_the_not_an_error_bar_name(tmp_path, hall_synt
     ugly, self-describing name verbatim and forbid the bare name from ever reappearing."""
     _res, out = _export(tmp_path, hall_synth_path)
     with open(out["points"]) as f:
-        header = next(csv.reader(ln for ln in f if not ln.startswith("#")))
+        header = next(_R(ln for ln in f if not ln.startswith("#")))
     assert "r_h_window_spread_not_an_error_bar (m^3/C)" in header
     assert not any(h == "r_h_spread (m^3/C)" for h in header)
 
@@ -234,7 +252,7 @@ def test_ladder_sibling_is_written_with_sigma_kind_and_survives_unresolved_rungs
     assert "hall_ladder" in out
     lp = pathlib.Path(out["hall_ladder"])
     assert lp.exists() and lp.name == "out.hall_ladder.csv"
-    rows = list(csv.DictReader(lp.open()))
+    rows = list(_DR(lp.open()))
     assert rows, "at least one point on this fixture reaches a ladder"
     # loop_index appended 0.8.0-dev: a temperature can carry several loop instances
     assert set(rows[0].keys()) == {"temperature (K)", "f", "R_H (m^3/C)", "sigma (m^3/C)",
@@ -267,7 +285,7 @@ def test_ladder_sibling_names_instrument_sigma_kind_and_marks_unresolved_rungs(t
     p.write_text(hdr + "\n".join(rows) + "\n")
     _res, out = _export(tmp_path, p, out_name="instsig_out")
     lp = pathlib.Path(out["hall_ladder"])
-    ladder_rows = list(csv.DictReader(lp.open()))
+    ladder_rows = list(_DR(lp.open()))
     assert ladder_rows
     assert all(r["sigma_kind"] == "instrument" for r in ladder_rows)
     assert all(r["unresolved"] == "True" for r in ladder_rows)

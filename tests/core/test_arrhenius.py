@@ -23,6 +23,24 @@ from cryosweep_core.config import RunConfig
 from cryosweep_core.registry import build_default_registry
 from cryosweep_core.analyzers.dispatch import analyze_file
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FIX = pathlib.Path(__file__).parent / "fixtures"
 _REG = build_default_registry()
 _CACHE = {}
@@ -124,7 +142,7 @@ def test_declined_fit_leaves_blank_csv_cells(tmp_path):
     from cryosweep_core.io.export import export_result
     paths = export_result(_CACHE["rho_weak_synth.dat"], tmp_path / "weak")
     with open(paths["derived"]) as f:
-        rows = list(csv.DictReader(f))
+        rows = list(_DR(f))
     r1 = rows[0]
     assert r1["arrhenius_ea_mev"] == ""                 # blank, not a number
     assert r1["e_g_assuming_intrinsic_mev"] == ""
@@ -136,7 +154,7 @@ def test_fitted_csv_carries_ea_and_named_gap(tmp_path):
     from cryosweep_core.io.export import export_result
     paths = export_result(_CACHE["rho_semi_synth.dat"], tmp_path / "semi")
     with open(paths["derived"]) as f:
-        rows = list(csv.DictReader(f))
+        rows = list(_DR(f))
     r1 = rows[0]
     assert float(r1["arrhenius_ea_mev"]) == pytest.approx(60.0, rel=1e-6)
     assert float(r1["e_g_assuming_intrinsic_mev"]) == pytest.approx(120.0, rel=1e-6)

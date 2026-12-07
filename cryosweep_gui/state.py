@@ -8,10 +8,14 @@ class AnalysisState:
     def __init__(self):
         self._raw = None
         self._results: dict[str, object] = {}
+        #: bumped on every successful load; part of every async analysis token, so a result
+        #: computed for an earlier load is recognisably stale (a reused id() cannot alias it)
+        self.generation = 0
 
     def load(self, path) -> None:
         self._raw = load_dat(str(path))
         self._results.clear()
+        self.generation += 1
 
     def get_raw(self):
         return self._raw

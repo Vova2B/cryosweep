@@ -70,11 +70,18 @@ def test_antisym_fraction_is_over_the_published_points(tmp_path):
     assert res.confidence_parts["antisym_fraction"] == 0.0
 
 
-def test_antisym_fraction_is_none_when_nothing_published(hall_tdep_synth_path):
-    # the noiseless fixture publishes nothing (residual sigma is float noise, no std
-    # column): a fraction asserted over zero points is not a fraction
-    res = HallTempDepAnalyzer().analyze(load_dat(hall_tdep_synth_path), RunConfig(
-        hall={"hall_channel": 1, "thickness_mm": 0.05}))
+def test_antisym_fraction_is_none_when_nothing_published(tmp_path):
+    # only the +-10000 Oe pair, every point swamped by its instrument sigma: nothing is
+    # published, and a fraction asserted over zero points is not a fraction. (The noiseless
+    # fixture used here before publishes its float-noise sigma points since 2026-11-14.)
+    rows = []
+    for b, sign in ((10000.0, 1.0), (-10000.0, -1.0)):
+        rxy = 1e-3 + sign * 5e-4 * (abs(b) / 1e4)
+        rows += [f"{2.0 + i:.4f},{b:.1f},{rxy:.10e},{rxy / _RATIO:.10e},{1e-4:.10e}"
+                 for i in range(39)]
+    p = tmp_path / "all_withheld.dat"
+    p.write_text(_HDR + "\n".join(rows) + "\n")
+    res = _analyze(p, ch=1)
     assert all(p["carrier_n"] is None for p in res.data["points"])
     assert res.confidence_parts["antisym_fraction"] is None
     assert "two_point_only_published" not in res.data["flags"]

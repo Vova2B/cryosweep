@@ -72,7 +72,8 @@ def test_reproducer_annotation_says_unphysical(kind):
     fig = render_kind([_result("heat_capacity_multifield.dat")], kind,
                       PlotSpec(), GlobalStyle())
     text = _lowt_annotation(fig)
-    gamma_line = text.splitlines()[0]
+    # D4: a "<model>:" header precedes it when the drawn best fit is another model
+    gamma_line = next(l for l in text.splitlines() if l.startswith("γ = "))
     assert "γ = " in gamma_line and "(unphysical)" in gamma_line, gamma_line
     plt.close(fig)
 

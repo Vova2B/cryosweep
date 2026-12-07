@@ -37,6 +37,8 @@ def _isolate_preset_store(tmp_path, monkeypatch):
     # ~/.ppms_v2_plot_presets.json — measured: 5 failures, and a suite that is a function of
     # $HOME (green here, red in CI, able to mask a real regression).
     monkeypatch.setattr(pio, "legacy_store_path", lambda: tmp_path / "legacy-absent.json")
+    # S1: the schema-3 file is a second read-only seed; it must never reach $HOME either
+    monkeypatch.setattr(pio, "previous_store_path", lambda: tmp_path / "previous-absent.json")
     assert not (tmp_path / "presets.json").exists()
     assert not (tmp_path / "legacy-absent.json").exists()
     yield
@@ -144,3 +146,26 @@ def tto_real_path():
 @pytest.fixture
 def hc_path():
     return require_real("hc")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_qsettings(tmp_path, monkeypatch):
+    """Window geometry and the last export folder persist through QSettings (GUI batch 2).
+    Every test gets its own INI file so the suite never reads or writes the developer's real
+    settings and no test sees another's remembered geometry or folder."""
+    from PySide6.QtCore import QSettings
+    import cryosweep_gui.settings as gs
+    ini = tmp_path / "cryosweep-gui.ini"
+    monkeypatch.setattr(gs, "app_settings",
+                        lambda: QSettings(str(ini), QSettings.Format.IniFormat))
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _sync_tab_switch(monkeypatch):
+    """GUI review U3a moved the tab-switch analysis onto a worker (MainWindow.async_reanalyze).
+    Most GUI tests load a file and inspect the tab on the next line; they pin the synchronous
+    seam here. test_o6e_refit_cache.py turns the shipped async path back on and tests it."""
+    from cryosweep_gui.main_window import MainWindow
+    monkeypatch.setattr(MainWindow, "async_reanalyze", False)
+    yield

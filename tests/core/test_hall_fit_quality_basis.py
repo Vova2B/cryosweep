@@ -87,7 +87,7 @@ def _write_tdep_three_pairs(tmp_path, name="fitbasis.dat", sd_split=30.0):
 
 def test_tempdep_fit_averages_r2_over_published_points_only(tmp_path):
     # The odd-in-B scatter that makes r2 vary is, by construction, an odd part that is not
-    # linear in B -- which the KNOWN-ISSUES 47 gate would (rightly) withhold everywhere. This
+    # linear in B -- which the KNOWN-ISSUES 57 gate would (rightly) withhold everywhere. This
     # test is about the r2 basis, not linearity, so the linearity tolerance is opened wide.
     res = HallTempDepAnalyzer().analyze(load_dat(_write_tdep_three_pairs(tmp_path)),
                                         RunConfig(hall={"hall_channel": 1, "thickness_mm": 0.1,

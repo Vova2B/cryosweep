@@ -1,4 +1,4 @@
-"""hall-tdep odd-part integrity (KNOWN-ISSUES 47).
+"""hall-tdep odd-part integrity (KNOWN-ISSUES 57).
 
 n = 1/(e|R_H|) holds only when the antisymmetric part of R_xy is the ordinary Hall term, i.e.
 linear in B with slope R_0/d, and only when R(+B, T) and R(-B, T) are comparable readings. On a
@@ -191,7 +191,9 @@ def test_export_writes_odd_part_csv(tmp_path):
     from cryosweep_core.io.export import export_result
     res, pts = _run(tmp_path, "ferro_multi")
     out = export_result(res, tmp_path / "fm", fmt="csv")
-    rows = list(csv.DictReader(open(out["odd_part"], encoding="utf-8")))
+    # export contract 1: a value table opens with the '#' warning block when the run warned
+    rows = list(csv.DictReader(ln for ln in open(out["odd_part"], encoding="utf-8")
+                               if not ln.startswith("#")))
     assert len(rows) == 3 * len(pts)
     r0 = rows[0]
     assert float(r0["rho_xy_odd (Ohm*m)"]) == pytest.approx(pts[0]["rho_xy_odd_ohm_m"][0])

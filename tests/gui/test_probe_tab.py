@@ -6,6 +6,15 @@ from cryosweep_core.analyzers.dispatch import analyze_file
 from cryosweep_core.registry import build_default_registry
 import cryosweep_gui.inputs.vsm   # noqa: F401  (register VSM panel)
 
+
+def _hsplitters(tab):
+    """The tab's own horizontal 3-pane splitters. The output panel nests a VERTICAL
+    plots/table splitter (GUI batch 2, U1d) that findChildren also returns."""
+    from PySide6.QtWidgets import QSplitter
+    from PySide6.QtCore import Qt
+    return [s for s in tab.findChildren(QSplitter)
+            if s.orientation() == Qt.Orientation.Horizontal]
+
 def _make_tab(probe, get_raw, unit="CGS"):
     from cryosweep_gui.probe_tab import ProbeTab
     from cryosweep_gui.inputs.base import build_panel
@@ -21,7 +30,7 @@ def test_probe_tab_has_horizontal_splitter_with_3_panes(qapp):
     from PySide6.QtWidgets import QSplitter
     from PySide6.QtCore import Qt
     tab = _make_tab("vsm", get_raw=lambda: None)
-    splitters = tab.findChildren(QSplitter)
+    splitters = _hsplitters(tab)
     assert len(splitters) == 1, f"Expected 1 QSplitter, found {len(splitters)}"
     sp = splitters[0]
     assert sp.orientation() == Qt.Orientation.Horizontal
@@ -48,7 +57,7 @@ def test_probe_tab_splitter_initial_sizes_set(qapp):
     """Splitter initial sizes are set: center dominates, left/right panes are non-trivially wide."""
     from PySide6.QtWidgets import QSplitter, QApplication
     tab = _make_tab("vsm", get_raw=lambda: None)
-    sp = tab.findChildren(QSplitter)[0]
+    sp = _hsplitters(tab)[0]
     # Show the tab so the layout manager allocates real pixel widths.
     tab.resize(1400, 600)
     tab.show()
@@ -165,7 +174,7 @@ def test_set_controls_visible_true_restores_nonzero_width(qapp):
     tab.show()
     QApplication.processEvents()
 
-    sp = tab.findChildren(QSplitter)[0]
+    sp = _hsplitters(tab)[0]
     sizes_before = sp.sizes()
     right_before = sizes_before[2]
 
@@ -218,7 +227,7 @@ def test_splitter_still_3_panes_after_toggle(qapp):
     tab.set_controls_visible(False)
     QApplication.processEvents()
 
-    sp = tab.findChildren(QSplitter)
+    sp = _hsplitters(tab)
     assert len(sp) == 1
     assert sp[0].count() == 3, "Splitter must still have 3 panes after hiding controls"
     assert sp[0].widget(2) is tab.controls, "widget(2) must still be tab.controls"

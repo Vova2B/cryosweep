@@ -33,8 +33,10 @@ def test_element_wise_salvage(tmp_path):
     p = tmp_path / "s.json"; p.write_text(json.dumps(raw))
     s = load_store(p)
     assert s.global_style.dpi == 300                                # corrupt style -> default GlobalStyle()
-    assert "vsm" in s.last_used and "bad" not in s.last_used         # dropped the bad value
-    assert [x.name for x in s.presets] == ["ok"]                     # dropped the bad preset
+    assert "vsm" in s.last_used and "bad" not in s.last_used         # the bad value is not drawn
+    assert [x.name for x in s.presets] == ["ok"]                     # the bad preset is not offered
+    # S1: ... but neither is dropped: both are kept verbatim and written back on save
+    assert {u["where"] for u in s.unreadable} == {"last_used.bad", "presets[1]"}
 
 def test_save_unwritable_returns_false(tmp_path):
     assert save_store(_store(), tmp_path) is False                  # path is a directory -> OSError -> False
@@ -64,12 +66,15 @@ def test_reconcile_resets_stale_curves_keeps_valid():
     reg = build_default_registry(); res = _act()
     valid = [s.key for s in reg.plot_kinds_for("resistivity")[0].series(res)]
     lay = PlotLayout(plots=[
-        PlotEntry(kind="resistivity_rho_t", spec=PlotSpec(curves=["b9:T:0:0"])),   # stale -> None
+        PlotEntry(kind="resistivity_rho_t", spec=PlotSpec(curves=["b9:T:0:0"])),   # stale -> [] (R9 r7)
         PlotEntry(kind="resistivity_rho_t", spec=PlotSpec(curves=valid[:1])),       # valid -> kept
         PlotEntry(kind="unknown_kind", spec=PlotSpec()),                            # unknown -> dropped
     ])
-    out = reconcile_layout(lay, res, reg)
-    assert out.plots[0].spec.curves is None
+    warn = []
+    out = reconcile_layout(lay, res, reg, warnings=warn)
+    # R9 round 7: an unknown key is dropped and named; none left -> nothing drawn, never all
+    assert out.plots[0].spec.curves == []
+    assert any("b9:T:0:0" in w for w in warn)
     assert out.plots[1].spec.curves == valid[:1]
     assert all(e.kind != "unknown_kind" for e in out.plots)        # unknown dropped
 

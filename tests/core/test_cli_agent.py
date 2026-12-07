@@ -52,6 +52,12 @@ def test_cli_schema_analyze_vsm():
 SKILL = ROOT / "skill/cryosweep/SKILL.md"
 
 
+def _skill_corpus() -> str:
+    """SKILL.md plus the reference pages it links (stage D moved the probe detail there)."""
+    pages = sorted((SKILL.parent / "reference").glob("*.md"))
+    return "\n".join(p.read_text(encoding="utf-8") for p in [SKILL, *pages])
+
+
 def test_skill_documents_contract():
     """The original ten contract tokens, renamed where they name the command, PLUS every
     probe the registry actually ships -- derived, not hard-coded, so the guide cannot
@@ -94,6 +100,6 @@ def test_skill_names_every_hall_carrier_field():
     point = json.loads(r.stdout)["data"]["points"][0]
     fields = sorted(k for k in point if k.startswith("carrier_"))
     assert {"carrier_sign_confidence", "carrier_n_ci_low", "carrier_n_ci_high"} <= set(fields)
-    t = SKILL.read_text(encoding="utf-8")
+    t = _skill_corpus()
     for f in fields:
-        assert "`%s`" % f in t, "SKILL.md does not name Hall output field %r" % f
+        assert "`%s`" % f in t, "the skill does not name Hall output field %r" % f

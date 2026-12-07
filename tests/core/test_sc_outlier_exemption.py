@@ -40,7 +40,7 @@ def test_below_tc_points_survive_exclusion_in_curve_fits_and_csv(tmp_path):
     # CSV export inherits the surviving points
     from cryosweep_core.io.export import export_result
     files = export_result(excl, str(tmp_path / "sc"))
-    blob = "".join(pathlib.Path(f).read_text() for f in
+    blob = "".join(pathlib.Path(f).read_text(encoding="utf-8") for f in
                    (files.values() if isinstance(files, dict) else files))
     assert "1.0000000000e-08" in blob or "1e-08" in blob
 

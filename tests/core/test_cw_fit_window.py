@@ -166,19 +166,17 @@ def test_ladder_without_a_window_keeps_every_rung():
 
 
 @pytest.mark.parametrize("tmin", [40.0, 160.0])
-def test_ladder_without_a_window_is_unchanged_on_data_starting_high(tmin):
-    """No user window = main's ladder: a rung at or below the lowest data temperature refits
-    the full data, so it is dropped as a duplicate; the spread needs >= 2 rungs, and
-    `ladder_incomplete` says when there are fewer."""
+def test_ladder_without_a_window_drops_copies_on_data_starting_high(tmin):
+    """No user window, data starting above some rungs: a rung that selects the same points
+    as the full fit is a copy, not a new window, and is dropped (0.8.0, c1eb579 -- it used to
+    be counted and could report spread 0.0 for a window that never moved)."""
     T, inv = _cw(tmin=tmin)
     inv = inv * (1 + 0.01 * np.sin(T / 7.0))     # some window dependence
-    primary, ladder, spread, _ = fit_cw_ladder(T, inv)
-    cut = [c for c in (25.0, 50.0, 100.0, 150.0, 200.0) if T.min() < c < T.max() - 20.0]
+    _, ladder, spread, _ = fit_cw_ladder(T, inv)
+    cut = [c for c in (25.0, 50.0, 100.0, 150.0, 200.0) if tmin < c < T.max() - 20.0]
     assert [e["tmin_k"] for e in ladder] == cut
     if len(cut) >= 2:
-        assert spread is not None and "ladder_incomplete" not in primary.quality_flags
-    else:
-        assert spread is None and "ladder_incomplete" in primary.quality_flags
+        assert spread is not None
 
 
 # ------------------------------------------------------------------ modified fit unit invariance
@@ -216,10 +214,11 @@ def _an(vsm=None, unit_system="CGS", name="magnetization_vsm.dat"):
     return VSMAnalyzer().analyze(rt, RunConfig.load(unit_system=unit_system, vsm=vsm or {}))
 
 
-def test_no_window_carries_both_curves_from_theta_to_the_data_top():
-    r = _an()
+def test_no_window_carries_both_curves_from_theta_to_the_data_top(tmp_path):
+    r = _an_mod(tmp_path)
     d = r.data
     T = np.asarray(d["temperature"])
+    assert d["fit_modified"]["quality_flags"] == []
     for key, fkey in (("fit_curve", "fit"), ("fit_modified_curve", "fit_modified")):
         c = d[key]
         assert c["zero_crossing"] is True
@@ -231,7 +230,7 @@ def test_no_window_carries_both_curves_from_theta_to_the_data_top():
 
 def test_curve_keys_are_appended_last():
     keys = list(_an().data)
-    i = keys.index("mu_eff_spread")
+    i = keys.index("capabilities")             # the 0.8.0 D14 fields come first
     assert keys[i + 1:i + 3] == ["fit_curve", "fit_modified_curve"]
 
 
@@ -340,15 +339,16 @@ def test_modified_parameter_pinned_at_its_bound_is_declined():
     assert d["fit_modified_curve"]["t_grid"] == []
 
 
-def test_unresolved_chi0_alone_keeps_the_curve():
-    """The examples' exact data put chi0 at ~0 with sigma >= |chi0|: chi0 is blanked, but the
-    curve (the fit's own prediction) is still drawn."""
+def test_unresolved_chi0_alone_removes_the_curve():
+    """The examples' exact data put chi0 at ~0 with sigma >= |chi0|: chi0 is withheld and,
+    under the stricter 0.8.0 D5 rule (no line is drawn from a declined value), so is the
+    curve. theta and C are still published. (cw-fit-window had kept this curve.)"""
     d = _an().data
     fm = d["fit_modified"]
     assert fm["quality_flags"] == ["chi0_unresolved"]
     assert fm["params"]["chi0"] is None and fm["params"]["theta"] is not None
     c = d["fit_modified_curve"]
-    assert c["zero_crossing"] is True and c["t_grid"][0] == fm["params"]["theta"]
+    assert c["t_grid"] == [] and c["reason"] == "chi0_unresolved"
 
 
 def test_resolved_far_negative_modified_theta_is_flagged_and_kept(tmp_path):
@@ -372,6 +372,16 @@ def _write_dat(path, T, chi, H=1000.0, mass_mg=5.0, mol=200.0):
         f"INFO,{mass_mg},MASS:Sample Mass (mg)\nINFO,{mol},MOLWGHT:Formula Weight (g/mole)\n"
         "[Data]\nTemperature (K),Magnetic Field (Oe),Moment (emu),M. Std. Err. (emu)\n"
         + "".join(f"{t:.6f},{H:.4f},{v:.10e},1e-9\n" for t, v in zip(T, mom)))
+
+
+# The examples are pure Curie-Weiss samples: their modified fit's chi0 is unresolved, and
+# since the 0.8.0 merge (stricter D5 rule) that means NO modified curve. Tests that need a
+# published modified curve use this synthetic file instead (chi0 = 2e-3, resolved).
+def _an_mod(tmp_path, vsm=None):
+    T = np.linspace(2.0, 300.0, 150)
+    p = tmp_path / "mod.dat"
+    _write_dat(p, T, 2e-3 + 0.8 / (T + 20.0))
+    return VSMAnalyzer().analyze(load_dat(str(p)), RunConfig.load(vsm=vsm or {}))
 
 
 # ------------------------------------------------------------------ plain CW honesty
@@ -425,12 +435,13 @@ from cryosweep_core.io.export import export_result
 
 
 def _rows(path):
-    with open(path, newline="") as f:
-        return list(csv.reader(f))
+    """CSV rows without the 0.8.0 '#' run-warning block."""
+    with open(path, newline="", encoding="utf-8") as f:
+        return list(csv.reader(ln for ln in f if not ln.startswith("#")))
 
 
 def test_model_curves_csv_runs_from_theta_to_the_top_with_window_flags(tmp_path):
-    r = _an({"cw_fit_min_k": 150.0})
+    r = _an_mod(tmp_path, {"cw_fit_min_k": 150.0})
     out = export_result(r, str(tmp_path / "e"))
     rows = _rows(out["model_curves"])
     assert rows[0] == ["model", "x", "y", "in_fit_window"]     # same header as heat capacity
@@ -444,9 +455,10 @@ def test_model_curves_csv_runs_from_theta_to_the_top_with_window_flags(tmp_path)
     first_in = flags.index("1")
     assert float(cw[first_in][1]) == pytest.approx(d["fit"]["fit_range"][0])
     assert set(flags[:first_in]) == {"0"}
-    meta = json.loads(pathlib.Path(out["meta"]).read_text())
-    assert meta["units"]["model_curves.y"] == d["inv_chi_unit"]
-    assert meta["units"]["model_curves.x"] == "K"
+    meta = json.loads(pathlib.Path(out["meta"]).read_text(encoding="utf-8"))
+    # 0.8.0 export contract: per-column units under meta.columns
+    assert meta["columns"]["model_curves"]["y"]["unit"] == d["inv_chi_unit"]
+    assert meta["columns"]["model_curves"]["x"]["unit"] == "K"
 
 
 def test_derived_csv_carries_the_modified_fit(tmp_path):
@@ -465,7 +477,8 @@ def test_export_survives_a_fit_lost_to_the_window(tmp_path):
     r = _an({"cw_fit_min_k": 299.5})
     out = export_result(r, str(tmp_path / "e"))
     rows = _rows(out["model_curves"])
-    assert {x[0] for x in rows[1:]} == {"curie_weiss_modified"}
+    # no plain curve (that fit was lost); the example's modified curve is declined (chi0)
+    assert "curie_weiss" not in {x[0] for x in rows[1:]}
     assert _rows(out["fit_params"])[0] == ["param", "value", "sigma", "unit"]
     assert len(_rows(out["points"])) == 301
 
@@ -508,18 +521,27 @@ def _gid(ax, gid):
     return [ln for ln in ax.lines if ln.get_gid() == gid]
 
 
-def test_each_fit_is_one_solid_line_from_zero_at_theta_to_the_top():
-    r = _an({"cw_fit_min_k": 150.0})
+def test_each_fit_is_one_solid_line_from_zero_at_theta_to_the_top(tmp_path):
+    r = _an_mod(tmp_path, {"cw_fit_min_k": 150.0})
     ax = _fig(r).axes[0]
-    assert not _gid(ax, "fit-extrap")                  # no dotted continuation
     fits = _gid(ax, "fit")
     assert len(fits) == 2
-    for ln, key in zip(fits, ("fit_curve", "fit_modified_curve")):
-        c = r.data[key]
-        x = np.asarray(ln.get_xdata(), float); y = np.asarray(ln.get_ydata(), float)
-        assert x[0] == c["t_grid"][0] and y[0] == 0.0
-        assert x[-1] == pytest.approx(max(r.data["temperature"]))
-    assert fits[0].get_linestyle() != fits[1].get_linestyle()   # which model, by style
+    # the plain CW: one solid line from 1/chi = 0 at theta to the top of the data
+    c = r.data["fit_curve"]
+    x = np.asarray(fits[0].get_xdata(), float); y = np.asarray(fits[0].get_ydata(), float)
+    assert x[0] == c["t_grid"][0] and y[0] == 0.0
+    assert x[-1] == pytest.approx(max(r.data["temperature"]))
+    # C1 (2026-11-22, supersedes "one line" for the modified CW): solid over its own fit
+    # window, dotted outside it (fit-extrap), together the whole stored curve
+    lo, hi = r.data["fit_modified"]["fit_range"]
+    xm = np.asarray(fits[1].get_xdata(), float)
+    assert xm.min() == pytest.approx(lo) and xm.max() == pytest.approx(hi)
+    ext = _gid(ax, "fit-extrap")
+    assert ext and all(e.get_linestyle() == ":" for e in ext)
+    cm = r.data["fit_modified_curve"]
+    xe = np.concatenate([np.asarray(e.get_xdata(), float) for e in ext])
+    assert xe.min() == pytest.approx(cm["t_grid"][0])
+    assert fits[0].get_color() != fits[1].get_color()       # which model, by colour
     plt.close("all")
 
 
@@ -550,8 +572,8 @@ def test_old_results_without_curves_keep_the_old_drawing():
     plt.close("all")
 
 
-def test_fit_series_are_cataloged_but_never_drawn_as_data():
-    r = _an()
+def test_fit_series_are_cataloged_but_never_drawn_as_data(tmp_path):
+    r = _an_mod(tmp_path)
     fits = [s for s in series_inverse_chi(r) if s.role == "fit"]
     assert {s.key for s in fits} == {"cw_fit", "cw_modified_fit"}
     c = r.data["fit_curve"]
@@ -572,8 +594,8 @@ def test_overlay_draws_no_fit_lines():
     plt.close("all")
 
 
-def test_window_only_modified_curve_draws_only_its_window():
-    r = _an()
+def test_window_only_modified_curve_draws_only_its_window(tmp_path):
+    r = _an_mod(tmp_path)
     r = r.model_copy(deep=True)
     lo, hi = r.data["fit_modified"]["fit_range"]
     r.data["fit_modified_curve"] = cw_curve(
@@ -590,11 +612,12 @@ def _annotation(ax):
 
 
 def test_flags_reach_the_figure_unresolved_chi0():
+    """0.8.0 D5: a declined chi0 means no modified line; the annotation names the decline."""
     ax = _fig(_an()).axes[0]
     labels = [ln.get_label() for ln in _gid(ax, "fit")]
-    assert "modified CW (χ₀ unresolved)" in labels
+    assert not [lb for lb in labels if lb.startswith("modified CW")]
     txt = _annotation(ax)
-    assert "χ₀ unresolved" in txt and "χ₀ = " not in txt
+    assert "modified CW declined (χ₀ unresolved)" in txt and "χ₀ = " not in txt
     plt.close("all")
 
 
@@ -607,7 +630,8 @@ def test_flags_reach_the_figure_theta_out_of_range(tmp_path):
     labels = [ln.get_label() for ln in _gid(ax, "fit")]
     assert "modified CW (θ out of range)" in labels
     txt = _annotation(ax)
-    assert "χ₀ = " in txt and "(θ out of range)" in txt.split("χ₀")[1]
+    mod_line = next(ln for ln in txt.splitlines() if ln.startswith("modified CW:"))
+    assert "χ₀ = " in txt and "(θ out of range)" in mod_line
     plt.close("all")
 
 
@@ -650,7 +674,8 @@ def test_cli_window_flags_reach_the_fit():
     out = json.loads(r.stdout)
     v = out["provenance"]["config"]["vsm"]
     assert v == {"cw_fit_min_k": 150.0, "cw_fit_max_k": 280.0, "cw_mod_fit_min_k": 50.0,
-                 "cw_mod_fit_max_k": 200.0, "cw_curve_max_k": 350.0}
+                 "cw_mod_fit_max_k": 200.0, "cw_curve_max_k": 350.0,
+                 "cw_ladder_tmax_k": None}
     d = out["data"]
     assert d["fit"]["fit_range"][0] >= 150.0 and d["fit"]["fit_range"][1] <= 280.0
     assert d["fit_curve"]["t_grid"][-1] == 350.0
@@ -694,15 +719,14 @@ def test_plain_fit_flags_reach_derived_and_fit_params_without_a_ladder(tmp_path)
     assert all(row[4] == flags for row in fp[1:])
 
 
-def test_fit_params_layout_unchanged_without_flags(tmp_path):
-    r = _an({"cw_fit_min_k": 250.0})                      # no ladder, otherwise clean fit
-    # Without a ladder the fit always carries `ladder_incomplete` (no spread claim), so an
-    # unflagged ladder-less fit is built by hand to pin the export layout rule.
+def test_fit_params_without_a_ladder_carries_ladder_incomplete(tmp_path):
+    """A window too narrow for any rung leaves no ladder; since 0.8.0 that is flagged
+    `ladder_incomplete` (no spread is not a stable theta), so the flags column carries it."""
+    r = _an({"cw_fit_min_k": 250.0})
     assert not r.data["cw_ladder"] and r.data["fit"]["quality_flags"] == ["ladder_incomplete"]
-    r.data["fit"]["quality_flags"] = []
     out = export_result(r, str(tmp_path / "e"))
-    assert _rows(out["fit_params"])[0] == ["param", "value", "sigma", "unit"]
-    assert not [x for x in _rows(out["derived"]) if x[4:] == ["curie_weiss"] and x[0] == "quality_flags"]
+    assert _rows(out["fit_params"])[0] == ["param", "value", "sigma", "unit", "flags"]
+    assert [x for x in _rows(out["derived"]) if x[4:] == ["curie_weiss"] and x[0] == "quality_flags"]
 
 
 def test_curve_limit_warning_says_fitted_range_without_a_window():
@@ -715,8 +739,55 @@ def test_curve_limit_warning_says_fitted_range_without_a_window():
 
 def test_fully_declined_modified_fit_is_named_on_the_figure():
     ax = _fig(_real("vsm_mt")).axes[0]
-    assert "modified CW declined (C_unresolved)" in _annotation(ax)
+    assert "modified CW declined (C unresolved)" in _annotation(ax)
     plt.close("all")
     ax = _fig(_real("vsm_mt"), fit_lines=("cw",)).axes[0]
     assert "declined" not in _annotation(ax)
+    plt.close("all")
+
+
+def test_plain_fit_with_nonpositive_C_is_kept_with_null_mu_eff():
+    """1/chi falling with T (C < 0): the fit must come back with mu_eff = None, not fail
+    FitResult validation -- that dropped a windowed fit or a ladder rung silently."""
+    from cryosweep_core.result import FitResult
+    T = np.linspace(2.0, 20.0, 30)
+    fr = CurieWeissModel().fit(T, 50.0 - 2.0 * T)
+    assert isinstance(fr, FitResult)
+    assert fr.params["C"] < 0 and fr.params["mu_eff"] is None
+    # the ladder keeps such a rung instead of losing it to a validation error
+    T2 = np.linspace(2.0, 300.0, 150)
+    inv = np.where(T2 < 60.0, 50.0 - 0.5 * T2, 20.0 + 0.01 * T2)
+    _, ladder, _, _ = fit_cw_ladder(T2, inv)
+    assert ladder, "rungs with C <= 0 must not vanish"
+
+
+def test_default_ladder_marks_nonpositive_C_rungs_and_leaves_them_out_of_the_spread():
+    T = np.linspace(2.0, 300.0, 150)
+    inv = np.where(T < 60.0, 50.0 - 0.5 * T, 20.0 + 0.01 * T)
+    prim, ladder, spread, _ = fit_cw_ladder(T, inv)
+    for e in ladder:
+        assert ("c_nonpositive" in e) == (e["mu_eff"] is None)
+    good = [e["theta_k"] for e in ladder if "c_nonpositive" not in e]
+    if prim.params["C"] > 0:
+        good.append(prim.params["theta"])
+    assert spread == (pytest.approx(max(good) - min(good)) if len(good) >= 2 else None)
+
+
+def test_windowed_multifield_inverse_chi_keeps_its_legend_and_a_clear_annotation():
+    """Orchestrator D1/D2: a CW window made the first annotation line one character longer;
+    with the legend below, that line reached the top-right data, so the legend was given up
+    for a "n series" note and the block was left overprinting the data. The block is now
+    re-fitted (wrapped) on the shorter plot instead."""
+    from cryosweep_core.plotting.render import (LEGEND_SUMMARY_GID, ANNOTATION_GID,
+                                                _ann_on_ink)
+    r = _an({"cw_fit_min_k": 50.0, "cw_fit_max_k": 250.0},
+            name="magnetization_vsm_multifield.dat")
+    fig = _fig(r)
+    fig.canvas.draw()
+    ax = fig.axes[0]
+    assert not [t for a in fig.axes for t in a.texts if t.get_gid() == LEGEND_SUMMARY_GID]
+    leg = ax.get_legend()
+    assert leg is not None and leg.get_visible()
+    ann = next(t for t in ax.texts if t.get_gid() == ANNOTATION_GID and t.get_visible())
+    assert not _ann_on_ink(ann)
     plt.close("all")

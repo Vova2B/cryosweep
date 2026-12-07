@@ -24,7 +24,9 @@ def test_banner_lists_gate_remedy_dict(qapp):
     g = Gate(need="molar_mass", reason="no MOLWGHT", remedy={"flag": "--molar-mass", "example": "5.0"})
     b.show_result(Result(status="gated", confidence=0.5, data={"probe": "vsm"}, gate=[g], provenance=_prov()))
     t = b.text()
-    assert "molar_mass" in t and "--molar-mass" in t      # remedy dict formatted, not "{...}"
+    # Repinned O6f (owner decision Q18a / U3f): the GUI never shows the CLI flag; a remedy
+    # with no GUI label leaves the reason alone (formatted, never a raw "{...}").
+    assert "molar_mass" in t and "no MOLWGHT" in t and "--molar-mass" not in t and "{" not in t
 
 def test_banner_shows_errors(qapp):
     from cryosweep_gui.status_banner import StatusBanner

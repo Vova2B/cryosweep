@@ -4,6 +4,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QListWidget, Q
                              QLineEdit, QPushButton, QLabel, QComboBox, QFormLayout,
                              QCheckBox, QGroupBox, QScrollArea, QDoubleSpinBox, QSpinBox, QToolButton)
 from cryosweep_core.plotting.spec import GlobalStyle, PlotLayout, PlotEntry
+from cryosweep_core.plotting.sizing import PRESET_NAMES, PRESETS
+from cryosweep_core.plotting.stylepreset import STYLE_PRESET_NAMES
 
 _KEY_ROLE = Qt.ItemDataRole.UserRole + 2
 
@@ -114,20 +116,15 @@ class CurveChecklist(QWidget):
         self.changed.emit(self.checked_keys())
 
 
-def _opt_float(text):
-    text = (text or "").strip()
-    try:
-        return float(text) if text else None
-    except ValueError:
-        return None
-
-
 class AxisStrip(QWidget):
     """Per-plot axis min/max (apply-on-commit) + x/y scale combos + a curve checklist.
     The form + checklist live in a collapsible body, hidden by default so the canvas
     is visible immediately.
     """
     spec_changed = Signal()
+    #: the user opened/closed the "controls" body (GUI review U4c: the owning panel
+    #: remembers it so a card rebuild does not re-collapse what the user opened)
+    expanded_changed = Signal(bool)
 
     def __init__(self, series, spec, kind):
         super().__init__()
@@ -143,6 +140,13 @@ class AxisStrip(QWidget):
         form = QFormLayout()
         self._xmin = QLineEdit(); self._xmax = QLineEdit()
         self._ymin = QLineEdit(); self._ymax = QLineEdit()
+        # Show the limits the spec already carries (restored from last-used / a preset, or
+        # kept across a card rebuild). Empty boxes over a clamped plot hid the limit, and
+        # editing any one box then re-read all four and silently dropped it (review D6).
+        for e, v in ((self._xmin, spec.xmin), (self._xmax, spec.xmax),
+                     (self._ymin, spec.ymin), (self._ymax, spec.ymax)):
+            if v is not None:
+                e.setText(repr(float(v)))         # repr round-trips exactly on re-read
         for e in (self._xmin, self._xmax, self._ymin, self._ymax):
             e.editingFinished.connect(self._commit_axes)
         xb = QHBoxLayout(); xb.addWidget(self._xmin); xb.addWidget(self._xmax)
@@ -158,7 +162,10 @@ class AxisStrip(QWidget):
         form.addRow("x scale", self._xscale); form.addRow("y scale", self._yscale)
         self._robust_cb = QCheckBox("Robust view")
         rv = spec.robust_view
-        self._robust_cb.setChecked(True if rv is None else bool(rv))
+        # None = the shipped default (off since 2026-11-14), never a hard-coded True
+        from cryosweep_core.plotting.spec import GlobalStyle as _GS
+        self._robust_cb.setChecked(_GS.model_fields["robust_view"].default
+                                   if rv is None else bool(rv))
         self._robust_cb.toggled.connect(self._commit_robust)
         form.addRow("", self._robust_cb)
         # per-plot EXPORT size override (0 = "auto" -> GlobalStyle width/height)
@@ -248,16 +255,161 @@ class AxisStrip(QWidget):
             self._fit_shade_cb.toggled.connect(self.set_fit_window_shade)
             shade_row.addWidget(self._fit_shade_cb)
             sw = QWidget(); sw.setLayout(shade_row); lay.addWidget(sw)
+        self.figure_options = self._build_figure_options(spec, kind)
+        if self.figure_options is not None:
+            lay.addWidget(self.figure_options)
         self._body.setVisible(False)            # collapsed by default -> canvas shows first
         outer.addWidget(self._body)
+
+    # ---- D6 (consolidation stage C): the per-plot "Figure options" group ----------------
+    def _build_figure_options(self, spec, kind):
+        """The figure options a user sets per plot, one row each, shown only on the kinds
+        that read them (OPTIONS kinds -- the same gate as the rows above). Expert analysis
+        switches (config.*) stay out. Writes PlotSpec fields and re-renders, like the rows
+        above; an option a figure ignores is named on the card (D4)."""
+        from cryosweep_core.plotting import options as _O
+
+        def has(name):
+            return _O.applies(_O.BY_NAME[name], kind.key, kind.probe)
+        box = QGroupBox("Figure options")
+        box.setObjectName("figure_options")
+        form = QFormLayout(box)
+        self._fo = {}
+
+        def combo(name, items, value, label):
+            cb = QComboBox(); cb.addItems(items)
+            cb.setCurrentText(value if value in items else items[0])
+            cb.currentTextChanged.connect(lambda t, n=name: self._fo_set(n, t))
+            form.addRow(label, cb); self._fo[name] = cb
+        if has("spec.mr_parts"):
+            # Kohler draws the even part only (every other part is declined)
+            parts = (["auto", "even"] if kind.key == "resistivity_kohler"
+                     else ["auto", "even", "raw", "odd", "even+raw"])
+            combo("mr_parts", parts, spec.mr_parts or "auto", "MR parts")
+        if has("spec.raw_style"):
+            combo("raw_style", ["auto", "lines", "markers"], spec.raw_style or "auto",
+                  "Raw loop style")
+        if has("spec.mr_display"):
+            combo("mr_display", ["auto", "mirrored", "measured", "paired", "half",
+                                 "both_pairs"], spec.mr_display or "auto", "MR display")
+        if has("spec.mr_layout"):
+            combo("mr_layout", ["single", "stacked"], spec.mr_layout or "single", "MR layout")
+        if has("spec.split_t_K"):
+            sp = QDoubleSpinBox(); sp.setRange(0.0, 1000.0); sp.setDecimals(1)
+            sp.setSpecialValueText("off"); sp.setSuffix(" K")
+            sp.setValue(spec.split_t_K or 0.0)
+            sp.editingFinished.connect(lambda: self._fo_set("split_t_K", self._fo["split_t_K"].value()))
+            form.addRow("Split at T", sp); self._fo["split_t_K"] = sp
+        if has("spec.mr_loops_T"):
+            e = QLineEdit(); e.setPlaceholderText("LO:HI  (K, empty = every loop)")
+            if spec.mr_loops_T is not None:
+                e.setText(f"{spec.mr_loops_T[0]:g}:{spec.mr_loops_T[1]:g}")
+            e.editingFinished.connect(lambda: self._fo_text("mr_loops_T"))
+            form.addRow("Loops held at T", e); self._fo["mr_loops_T"] = e
+            x = QLineEdit(); x.setPlaceholderText("I,J,...  (0-based)")
+            if spec.mr_exclude_loops:
+                x.setText(",".join(str(i) for i in spec.mr_exclude_loops))
+            x.editingFinished.connect(lambda: self._fo_text("mr_exclude_loops"))
+            form.addRow("Exclude loops", x); self._fo["mr_exclude_loops"] = x
+        if has("spec.field_grid"):
+            g = QLineEdit(); g.setPlaceholderText("BMAX:STEP,...  (T, empty = every reading)")
+            if spec.field_grid:
+                g.setText(",".join(f"{a:g}:{b:g}" for a, b in spec.field_grid))
+            g.editingFinished.connect(lambda: self._fo_text("field_grid"))
+            form.addRow("Field grid", g); self._fo["field_grid"] = g
+        th = QSpinBox(); th.setRange(0, 1000); th.setSpecialValueText("every marker")
+        th.setValue(spec.thin or 0)
+        th.valueChanged.connect(lambda v: self._fo_set("thin", v if v >= 2 else None))
+        form.addRow("Thin markers (every N)", th); self._fo["thin"] = th
+        combo("axes_from_zero", ["off", "y", "x", "xy"], spec.axes_from_zero or "off",
+              "Axes from zero")
+        row = QHBoxLayout()
+        flags = [("fit_line", "Fit lines", bool(spec.fit_line))]
+        if has("spec.loop_lines_only"):
+            flags.append(("loop_lines_only", "Lines only", bool(spec.loop_lines_only)))
+        if has("spec.annotation"):
+            flags.append(("annotation", "Value block", bool(spec.annotation)))
+        for name, label, on in flags:
+            c = QCheckBox(label); c.setChecked(on)
+            c.toggled.connect(lambda v, n=name: self._fo_set(n, bool(v)))
+            row.addWidget(c); self._fo[name] = c
+        rw = QWidget(); rw.setLayout(row)
+        form.addRow("", rw)
+        combo("legend_on", ["style", "on", "off"],
+              {None: "style", True: "on", False: "off"}[spec.legend_on], "Legend")
+        t = QLineEdit(); t.setPlaceholderText("(none)")
+        if spec.title:
+            t.setText(spec.title)
+        t.editingFinished.connect(lambda: self._fo_text("title"))
+        form.addRow("Title", t); self._fo["title"] = t
+        return box
+
+    def _fo_set(self, name, value):
+        if name in ("mr_parts", "raw_style", "mr_display") and value == "auto":
+            value = None
+        elif name == "axes_from_zero" and value == "off":
+            value = None
+        elif name == "legend_on":
+            value = {"style": None, "on": True, "off": False}[value]
+        elif name == "split_t_K":
+            value = float(value) if value and value > 0 else None
+        setattr(self._spec, name, value)
+        self.spec_changed.emit()
+
+    def _fo_text(self, name):
+        """A text field: parsed, or marked and left unchanged (never a silent clear)."""
+        from cryosweep_gui.widgets import mark_invalid
+        e = self._fo[name]
+        txt = e.text().strip()
+        try:
+            if name == "title":
+                value = txt or None
+            elif not txt:
+                value = None
+            elif name == "mr_loops_T":
+                lo, _sep, hi = txt.partition(":")
+                value = (float(lo), float(hi))
+            elif name == "mr_exclude_loops":
+                value = [int(v) for v in txt.split(",") if v.strip()]
+            else:                                          # field_grid
+                from cryosweep_core.plotting.fieldgrid import parse_field_grid
+                value = parse_field_grid(txt)
+        except ValueError as err:
+            mark_invalid(e, f"{name}: {err}")
+            return
+        mark_invalid(e, None)
+        setattr(self._spec, name, value)
+        self.spec_changed.emit()
 
     def _on_toggle(self, on):
         self._body.setVisible(on)
         self._toggle.setText("▾ controls" if on else "▸ controls")
+        self.expanded_changed.emit(on)
+
+    def is_expanded(self) -> bool:
+        return self._toggle.isChecked()
+
+    def set_expanded(self, on: bool) -> None:
+        """Programmatic open/close (restoring a remembered state); emits no expanded_changed."""
+        self._toggle.blockSignals(True)
+        self._toggle.setChecked(on)
+        self._toggle.blockSignals(False)
+        self._body.setVisible(on)
+        self._toggle.setText("▾ controls" if on else "▸ controls")
 
     def _commit_axes(self):
-        self._spec.xmin = _opt_float(self._xmin.text()); self._spec.xmax = _opt_float(self._xmax.text())
-        self._spec.ymin = _opt_float(self._ymin.text()); self._spec.ymax = _opt_float(self._ymax.text())
+        """A box with unparseable text is marked and leaves its limit unchanged; it is not
+        treated as blank (which used to clear the limit while the text stayed visible)."""
+        from cryosweep_gui.widgets import parse_number, mark_invalid
+        for edit, attr in ((self._xmin, "xmin"), (self._xmax, "xmax"),
+                           (self._ymin, "ymin"), (self._ymax, "ymax")):
+            try:
+                v = parse_number(edit.text())
+            except ValueError:
+                mark_invalid(edit, f"{attr}: not a number — limit not applied")
+                continue
+            mark_invalid(edit, None)
+            setattr(self._spec, attr, v)
         self.spec_changed.emit()
 
     def _commit_scale(self, *_):
@@ -319,6 +471,20 @@ class AxisStrip(QWidget):
     def yscale_value(self): return self._yscale.currentText()
 
 
+def _parse_channel_labels(text: str) -> dict:
+    """"1=name; 2=other" -> {1: "name", 2: "other"}. Malformed items are skipped."""
+    out = {}
+    for item in (text or "").split(";"):
+        n, sep, name = item.partition("=")
+        if sep and n.strip().isdigit() and name.strip():
+            out[int(n.strip())] = name.strip()
+    return out
+
+
+def _fmt_channel_labels(labels) -> str:
+    return "; ".join(f"{k}={v}" for k, v in sorted((labels or {}).items()))
+
+
 class PlotControlsPanel(QWidget):
     """Left-column panel: plot kind on/off checkboxes + global styling controls.
 
@@ -352,6 +518,7 @@ class PlotControlsPanel(QWidget):
         self._col.addWidget(self._plots_box)
         self._col.addWidget(self._build_styling())
         self._col.addWidget(self._build_journal_frame())
+        self._col.addWidget(self._build_bins())
         self._col.addStretch(1)
 
         scroll.setWidget(host)
@@ -373,8 +540,24 @@ class PlotControlsPanel(QWidget):
         self._family.currentTextChanged.connect(self._set_family)
         self._font = QDoubleSpinBox(); self._font.setRange(4, 24); self._font.setValue(self.style.font_pt)
         self._font.valueChanged.connect(self._set_font)
-        self._msize = QDoubleSpinBox(); self._msize.setRange(1, 20); self._msize.setValue(self.style.marker_size)
+        # "auto" (0) = the style role sizes the markers (open 5 pt T-dep, 4 pt sparse sweeps);
+        # a number is one absolute size for every series (O6i G4, owner B3a)
+        self._msize = self._auto_spin(hi=20.0); self._msize.setValue(self.style.marker_size or 0.0)
+        self._msize.setToolTip("auto: each plot role picks its marker size; a number applies to every series")
         self._msize.valueChanged.connect(self._set_msize)
+        # marker fill (O6i G3): auto = the role/renderer decides; a meaning-carrying hollow
+        # (not identifiable, fallback estimator) is never overridden
+        self._mfill = QComboBox(); self._mfill.addItems(["auto", "open", "filled"])
+        self._mfill.setCurrentText(self.style.marker_fill or "auto")
+        self._mfill.setToolTip("auto: each plot role picks open/filled; hollow points that flag something stay hollow")
+        self._mfill.currentTextChanged.connect(self._set_mfill)
+        # three states (O6i G1): partially checked = auto (the style role decides: lines on
+        # loops and sparse sweeps, none on T-dep points); checked/unchecked = forced on/off.
+        # The label names the state (verifier UX note): "connect points: auto|on|off"
+        self._connect_lines = QCheckBox("connect points: auto"); self._connect_lines.setTristate(True)
+        self._connect_lines.setToolTip("auto (partial): each plot role decides; on: always; off: never")
+        self._set_tristate(self._connect_lines, self.style.connect_lines)
+        self._connect_lines.stateChanged.connect(self._on_connect_state)
         self._lwidth = QDoubleSpinBox(); self._lwidth.setRange(0.2, 8); self._lwidth.setValue(self.style.line_width)
         self._lwidth.valueChanged.connect(self._set_lwidth)
         self._label_sz = self._auto_spin(); self._label_sz.valueChanged.connect(self._set_label_sz)
@@ -385,6 +568,27 @@ class PlotControlsPanel(QWidget):
         self._w_mm.valueChanged.connect(self._set_w)
         self._h_mm = QDoubleSpinBox(); self._h_mm.setRange(20, 400); self._h_mm.setValue(self.style.height_mm)
         self._h_mm.valueChanged.connect(self._set_h)
+        # figure request 5: a size preset fixes the font and the panel box; "custom" = Width/Height.
+        # "equal panel size" = panel mode: every panel is the same size and the canvas is
+        # derived from it (W/H then do not apply and are read-only).
+        self._size_preset = QComboBox(); self._size_preset.addItems(list(PRESET_NAMES))
+        self._size_preset.setCurrentText(self.style.size_preset)
+        self._size_preset.setToolTip("paper-1col / paper-2col / report: 9 pt, 66x50 mm panels; "
+                                     "slide: 16 pt, 120x80 mm; custom: Width/Height below")
+        self._size_preset.currentTextChanged.connect(self._set_size_preset)
+        # D1: a named style preset; "default" = today's look (plotting/stylepreset.py)
+        self._style_preset = QComboBox(); self._style_preset.addItems(list(STYLE_PRESET_NAMES))
+        self._style_preset.setCurrentText(self.style.style_preset)
+        self._style_preset.setToolTip("project: Okabe-Ito + legend for <= 7 curves (viridis + "
+                                      "colour bar above), no minor ticks, open markers, 0.8 "
+                                      "lines, field in T, field grid, whole-kelvin legend; a "
+                                      "setting you changed keeps your value")
+        self._style_preset.currentTextChanged.connect(self._set_style_preset)
+        self._equal_panel = QCheckBox("equal panel size")
+        self._equal_panel.setToolTip("every data panel the same size; the canvas grows for "
+                                     "legends and twin axes (a preset always does this)")
+        self._equal_panel.toggled.connect(self._set_equal_panel)
+        self._sync_size_widgets()
         self._dpi = QSpinBox(); self._dpi.setRange(50, 1200); self._dpi.setValue(self.style.dpi)
         self._dpi.valueChanged.connect(self._set_dpi)
         self._edge_color = QComboBox(); self._edge_color.addItems(["(default)", "black", "white", "gray", "red", "blue"])
@@ -398,9 +602,11 @@ class PlotControlsPanel(QWidget):
         self._cmap_rev = QCheckBox("reverse"); self._cmap_rev.toggled.connect(self._set_cmap_rev)
         self._reset_btn = QPushButton("Reset styling"); self._reset_btn.clicked.connect(self._reset_styling)
         for label, w in (("Marker", self._marker), ("Font family", self._family), ("Font pt", self._font),
-                         ("Marker size", self._msize), ("Line width", self._lwidth),
+                         ("Marker size", self._msize), ("Marker fill", self._mfill), ("", self._connect_lines), ("Line width", self._lwidth),
                          ("Label size", self._label_sz), ("Title size", self._title_sz),
                          ("Tick size", self._tick_sz), ("Legend size", self._legend_sz),
+                         ("Style preset", self._style_preset),
+                         ("Figure size", self._size_preset), ("", self._equal_panel),
                          ("Width mm", self._w_mm), ("Height mm", self._h_mm), ("DPI", self._dpi),
                          ("Edge colour", self._edge_color), ("Edge width", self._edge_w),
                          ("Colour", self._color), ("Colormap", self._cmap)):
@@ -476,11 +682,17 @@ class PlotControlsPanel(QWidget):
         form.addRow("", self._legend_on)
         form.addRow("Legend loc", self._legend_loc)
         form.addRow("", self._legend_frame)
+        # figure request 2a: display names for bridge channels ("1=sample A; 2=sample B"); legends and the
+        # rho(T) inset only, never an export
+        self._channel_labels = QLineEdit(_fmt_channel_labels(s.channel_labels))
+        self._channel_labels.setPlaceholderText("1=name; 2=name")
+        self._channel_labels.setToolTip("Display names for bridge channels in the resistivity "
+                                        "and Hall legends and the ρ(T) inset. Not exported.")
+        self._channel_labels.editingFinished.connect(self._set_channel_labels)
+        form.addRow("Channel labels", self._channel_labels)
 
         # --- Lines & fit ---
         _hdr("Lines & fit")
-        self._connect_lines = QCheckBox("connect points"); self._connect_lines.setChecked(s.connect_lines)
-        self._connect_lines.toggled.connect(self._set_connect_lines)
         self._fit_color = QComboBox()
         self._fit_color.addItems(["(auto)", "black", "red", "blue", "green", "orange", "purple"])
         self._fit_color.setCurrentText(s.fit_color or "(auto)")
@@ -488,7 +700,6 @@ class PlotControlsPanel(QWidget):
         self._fit_linestyle = QComboBox(); self._fit_linestyle.addItems(["-", "--", "-.", ":"])
         self._fit_linestyle.setCurrentText(s.fit_linestyle)
         self._fit_linestyle.currentTextChanged.connect(self._set_fit_linestyle)
-        form.addRow("", self._connect_lines)
         form.addRow("Fit colour", self._fit_color)
         form.addRow("Fit style", self._fit_linestyle)
 
@@ -515,7 +726,8 @@ class PlotControlsPanel(QWidget):
 
     def _emit_style(self): self.style_changed.emit(self.style)
     def _set_font(self, v): self.style.font_pt = float(v); self._emit_style()
-    def _set_msize(self, v): self.style.marker_size = float(v); self._emit_style()
+    def _set_msize(self, v): self.style.marker_size = float(v) if v > 0 else None; self._emit_style()
+    def _set_mfill(self, t): self.style.marker_fill = None if t == "auto" else t; self._emit_style()
     def _set_lwidth(self, v): self.style.line_width = float(v); self._emit_style()
     def _set_family(self, t): self.style.font_family = None if t == "(default)" else t; self._emit_style()
     def _set_label_sz(self, v): self.style.label_size = v if v > 0 else None; self._emit_style()
@@ -524,6 +736,41 @@ class PlotControlsPanel(QWidget):
     def _set_legend_sz(self, v): self.style.legend_size = v if v > 0 else None; self._emit_style()
     def _set_w(self, v): self.style.width_mm = float(v); self._emit_style()
     def _set_h(self, v): self.style.height_mm = float(v); self._emit_style()
+    def _set_size_preset(self, t):
+        self.style.size_preset = t
+        p = PRESETS.get(t)
+        if p is not None:                    # the preset's font is part of what it means
+            self.style.font_pt = p.font_pt
+        self._sync_size_widgets()
+        self._emit_style()
+
+    def _set_style_preset(self, t):
+        self.style.style_preset = t
+        self._emit_style()
+
+    def _set_equal_panel(self, on):
+        self.style.size_mode = "panel" if on else "canvas"
+        self._sync_size_widgets()
+        self._emit_style()
+
+    def _sync_size_widgets(self):
+        s = self.style
+        preset = s.size_preset != "custom"
+        panel = preset or s.size_mode == "panel"
+        for w, val in ((self._size_preset, s.size_preset),
+                       (getattr(self, "_style_preset", None), s.style_preset)):
+            if w is None:
+                continue
+            w.blockSignals(True); w.setCurrentText(val); w.blockSignals(False)
+        self._equal_panel.blockSignals(True)
+        self._equal_panel.setChecked(panel); self._equal_panel.setEnabled(not preset)
+        self._equal_panel.blockSignals(False)
+        self._font.blockSignals(True); self._font.setValue(s.font_pt); self._font.blockSignals(False)
+        self._font.setEnabled(not preset)
+        for sb in (self._w_mm, self._h_mm):
+            sb.setReadOnly(panel)
+            sb.setToolTip("derived per figure from the panel size" if panel else "")
+
     def _set_dpi(self, v): self.style.dpi = int(v); self._emit_style()
     def _set_edge_color(self, t): self.style.edge_color = None if t == "(default)" else t; self._emit_style()
     def _set_edge_w(self, v): self.style.edge_width = v if v > 0 else None; self._emit_style()
@@ -541,7 +788,24 @@ class PlotControlsPanel(QWidget):
     def _set_legend_on(self, on): self.style.legend_on = bool(on); self._emit_style()
     def _set_legend_loc(self, t): self.style.legend_loc = t; self._emit_style()
     def _set_legend_frame(self, on): self.style.legend_frame = bool(on); self._emit_style()
-    def _set_connect_lines(self, on): self.style.connect_lines = bool(on); self._emit_style()
+    @staticmethod
+    def _set_tristate(cb, val):
+        cb.setCheckState(Qt.PartiallyChecked if val is None else
+                         (Qt.Checked if val else Qt.Unchecked))
+        cb.setText("connect points: " + ("auto" if val is None else ("on" if val else "off")))
+
+    def _on_connect_state(self, _state):
+        st = self._connect_lines.checkState()
+        self._connect_lines.setText("connect points: " + {Qt.PartiallyChecked: "auto",
+                                    Qt.Checked: "on"}.get(st, "off"))
+        self._set_connect_lines(None if st == Qt.PartiallyChecked else st == Qt.Checked)
+
+    def _set_connect_lines(self, on):
+        self.style.connect_lines = None if on is None else bool(on); self._emit_style()
+    def _set_channel_labels(self):
+        new = _parse_channel_labels(self._channel_labels.text())
+        if new != self.style.channel_labels:
+            self.style.channel_labels = new; self._emit_style()
     def _set_fit_color(self, t): self.style.fit_color = None if t == "(auto)" else t; self._emit_style()
     def _set_fit_linestyle(self, t): self.style.fit_linestyle = t; self._emit_style()
     def _set_thousands(self, on): self.style.thousands_sep = bool(on); self._emit_style()
@@ -555,9 +819,9 @@ class PlotControlsPanel(QWidget):
         s = self.style
         for w, val in ((self._marker, s.marker), (self._family, s.font_family or "(default)"),
                        (self._edge_color, s.edge_color or "(default)"), (self._color, s.color or "(auto)"),
-                       (self._cmap, s.colormap or "(none)")):
+                       (self._cmap, s.colormap or "(none)"), (self._mfill, s.marker_fill or "auto")):
             w.blockSignals(True); w.setCurrentText(val); w.blockSignals(False)
-        for w, val in ((self._font, s.font_pt), (self._msize, s.marker_size), (self._lwidth, s.line_width),
+        for w, val in ((self._font, s.font_pt), (self._msize, s.marker_size or 0.0), (self._lwidth, s.line_width),
                        (self._label_sz, s.label_size or 0.0), (self._title_sz, s.title_size or 0.0),
                        (self._tick_sz, s.tick_size or 0.0), (self._legend_sz, s.legend_size or 0.0),
                        (self._w_mm, s.width_mm), (self._h_mm, s.height_mm), (self._edge_w, s.edge_width or 0.0)):
@@ -576,8 +840,15 @@ class PlotControlsPanel(QWidget):
         for w, val in ((self._minor_ticks, s.minor_ticks), (self._ticks_top, s.ticks_top),
                        (self._ticks_right, s.ticks_right), (self._grid, s.grid),
                        (self._legend_on, s.legend_on), (self._legend_frame, s.legend_frame),
-                       (self._connect_lines, s.connect_lines), (self._thousands, s.thousands_sep)):
+                       (self._thousands, s.thousands_sep)):
             w.blockSignals(True); w.setChecked(val); w.blockSignals(False)
+        self._channel_labels.blockSignals(True)
+        self._channel_labels.setText(_fmt_channel_labels(s.channel_labels))
+        self._channel_labels.blockSignals(False)
+        self._connect_lines.blockSignals(True)
+        self._set_tristate(self._connect_lines, s.connect_lines)
+        self._connect_lines.blockSignals(False)
+        self._sync_size_widgets()
 
     # ------------------------------------------------------------------ plots section
 
@@ -639,6 +910,53 @@ class PlotControlsPanel(QWidget):
         """Adopt an external GlobalStyle and sync the styling widgets (no emit)."""
         self.style = style
         self._sync_styling_widgets()
+        self._sync_bins()
+
+    # ---- D6 (stage C): temperature bins, the figure option that is global (tdep role) ----
+    def _build_bins(self):
+        box = QGroupBox("Figure options: temperature bins (all plots)")
+        box.setObjectName("figure_options_bins")
+        form = QFormLayout(box)
+        self._bin_k = QDoubleSpinBox(); self._bin_k.setRange(0.0, 100.0); self._bin_k.setDecimals(2)
+        self._bin_k.setSpecialValueText("off"); self._bin_k.setSuffix(" K")
+        self._bin_k.valueChanged.connect(self._set_bin_k)
+        self._bin_segments = QLineEdit()
+        self._bin_segments.setPlaceholderText("T_LO:T_HI:WIDTH,...  (replaces the bin width)")
+        self._bin_segments.editingFinished.connect(self._set_bin_segments)
+        form.addRow("Bin width", self._bin_k)
+        form.addRow("Adaptive bins", self._bin_segments)
+        note = QLabel("display only: fits and exports keep every reading; a binned figure "
+                      "says so in its caption")
+        note.setWordWrap(True); note.setStyleSheet("color:#777; font-size:11px;")
+        form.addRow(note)
+        self._sync_bins()
+        return box
+
+    def _sync_bins(self):
+        if not hasattr(self, "_bin_k"):
+            return
+        td = self.style.tdep
+        self._bin_k.blockSignals(True); self._bin_k.setValue(td.bin_k or 0.0)
+        self._bin_k.blockSignals(False)
+        self._bin_segments.setText(",".join(f"{a:g}:{b:g}:{c:g}"
+                                            for a, b, c in (td.bin_segments or ())))
+
+    def _set_bin_k(self, v):
+        self.style.tdep = self.style.tdep.model_copy(update={"bin_k": float(v) if v > 0 else None})
+        self._emit_style()
+
+    def _set_bin_segments(self):
+        from cryosweep_core.plotting.roles import parse_bin_segments
+        from cryosweep_gui.widgets import mark_invalid
+        txt = self._bin_segments.text().strip()
+        try:
+            segs = parse_bin_segments(txt) if txt else None
+        except ValueError as e:
+            mark_invalid(self._bin_segments, str(e))
+            return
+        mark_invalid(self._bin_segments, None)
+        self.style.tdep = self.style.tdep.model_copy(update={"bin_segments": segs})
+        self._emit_style()
 
     def current_layout(self) -> PlotLayout:
         return PlotLayout(plots=[PlotEntry(kind=k) for k in self._boxes if self._boxes[k].isChecked()])

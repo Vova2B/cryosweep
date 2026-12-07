@@ -10,6 +10,24 @@ from cryosweep_core.io.loader import load_dat
 from cryosweep_core.analyzers.dispatch import analyze_file
 from cryosweep_core.registry import build_default_registry
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FIX = pathlib.Path(__file__).parent / "fixtures"
 
 class _Hdr: title="s"; app_version=None; n_atoms=3.0
@@ -25,7 +43,7 @@ def test_hc_export_writes_all_tables(tmp_path):
     out = export_result(_result(), tmp_path / "hc")
     for key in ("fit_params", "comparison", "model_curves", "points", "meta"):
         assert key in out and Path(out[key]).exists()
-    rows = list(csv.DictReader(open(out["comparison"])))
+    rows = list(_DR(open(out["comparison"])))
     assert any(r["param"] == "gamma" for r in rows)
 
 
@@ -35,8 +53,8 @@ def test_field_dependence_csv_written(tmp_path):
     out = export_result(res, tmp_path / "hc")
     fd = pathlib.Path(out["field_dependence"])
     assert fd.exists()
-    rows = list(csv.DictReader(fd.open()))
-    assert {"field_oe", "model", "param", "value", "sigma"} <= set(rows[0])
+    rows = list(_DR(fd.open()))
+    assert {"field (Oe)", "model", "param", "value", "sigma"} <= set(rows[0])
     gammas = [r for r in rows if r["param"] == "gamma" and r["model"] == "debye_t3"]
     assert len(gammas) == 3                               # one per field
 
@@ -53,7 +71,7 @@ def test_entropy_columns_exported(tmp_path, hc_path):
     out = export_result(res, tmp_path / "hc")
     ep = pathlib.Path(out["entropy"])
     assert ep.exists()
-    rows = list(csv.DictReader(ep.open()))
+    rows = list(_DR(ep.open()))
     header = set(rows[0])
     assert {"T", "S_total"} <= header
     # column length aligns to entropy_temperature
@@ -76,7 +94,7 @@ def test_entropy_csv_carries_rln_verdict(tmp_path, hc_path):
     sug = res.data.get("entropy_rln_suggestion")
     assert sug and "matched" in sug                       # Task-11 verdict present
     out = export_result(res, tmp_path / "hc")
-    rows = list(csv.DictReader(pathlib.Path(out["entropy"]).open()))
+    rows = list(_DR(pathlib.Path(out["entropy"]).open()))
     hdr = list(rows[0].keys())
     assert hdr[-3:] == ["rln_label", "rln_matched", "rln_rel_err"]  # appended last
     for r in (rows[0], rows[-1]):                         # constant on every row

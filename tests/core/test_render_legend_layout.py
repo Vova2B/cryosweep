@@ -104,11 +104,16 @@ def _legend_outside_right(fig):
     return leg.get_window_extent().x0 >= ax.get_window_extent().x1 - 1.0
 
 
-def test_dense_nongrouped_legend_relocates_outside():
-    # resistivity_mr is NOT group_colored; 18 entries on synthetic data -> relocate via _finish
+def test_dense_ordered_legend_becomes_one_colourbar():
+    # resistivity_mr is NOT group_colored; its 18 entries are temperatures -- an ordered
+    # family above ~12, which the owner (2026-11-16) keys with ONE colourbar instead of an
+    # 18-entry legend that took the plot's width
     r = _mr_result(18)
     fig = render_kind(r, "resistivity_mr")
-    assert _legend_outside_right(fig)
+    cbars = [a for a in fig.axes if a.get_label() == "<colorbar>"]
+    assert len(cbars) == 1 and cbars[0].get_ylabel() == "T (K)"
+    leg = fig.axes[0].get_legend()
+    assert leg is None or not any(" K" in t.get_text() for t in leg.get_texts())
     assert fig.axes[0].get_position().width > 0     # axes did not collapse
 
 
@@ -118,17 +123,18 @@ def test_sparse_legend_stays_inside():
     assert not _legend_outside_right(fig)
 
 
-def test_relocated_legend_grows_canvas_axes_keep_width():
-    # Outside-right legend must NOT squish the axes: the figure canvas grows by the
-    # legend width instead, so dense-legend axes stay ~as wide as sparse-legend axes.
+def test_dense_legend_keeps_the_canvas_and_most_of_the_axes():
+    # Owner decision 2026-11-16: the canvas never grows for a key (exports are exactly the
+    # requested size). The dense figure's slim colourbar costs the axes a little width, never
+    # the plot: the axes keep >= 60 % of the canvas and >= 75 % of the sparse axes' width.
     sparse = render_kind(_mr_result(4), "resistivity_mr")
     dense = render_kind(_mr_result(18), "resistivity_mr")
     sparse.canvas.draw(); dense.canvas.draw()
     w_sparse = sparse.axes[0].get_window_extent().width
     w_dense = dense.axes[0].get_window_extent().width
-    assert w_dense >= 0.85 * w_sparse
-    # canvas actually grew (legend paid for by extra width, not by the axes)
-    assert dense.get_size_inches()[0] > sparse.get_size_inches()[0]
+    assert w_dense >= 0.75 * w_sparse
+    assert w_dense >= 0.6 * dense.bbox.width
+    assert tuple(dense.get_size_inches()) == pytest.approx(tuple(sparse.get_size_inches()))
 
 
 def test_sparse_legend_canvas_width_unchanged():
@@ -140,10 +146,14 @@ def test_sparse_legend_canvas_width_unchanged():
 
 
 def test_relocated_legend_font_capped_at_7():
-    # 18 entries -> relocate; legend_size 9 should be capped to 7 on the relocated legend
-    fig = render_kind(_mr_result(18), "resistivity_mr", None, GlobalStyle(legend_size=9.0))
-    sizes = {t.get_fontsize() for t in fig.axes[0].get_legend().get_texts()}
-    assert sizes == {7.0}
+    # a relocated (outside) legend: legend_size 9 is capped to 7 -- or smaller, since the
+    # fit may step the font down to keep the plot's width (owner decision 2026-11-16). 18
+    # temperatures are a colourbar now, so the relocation is forced on 4 entries.
+    fig = render_kind(_mr_result(4), "resistivity_mr", PlotSpec(legend_loc="outside"),
+                      GlobalStyle(legend_size=9.0))
+    leg = fig.axes[0].get_legend()
+    sizes = {t.get_fontsize() for t in leg.get_texts()}
+    assert sizes and max(sizes) <= 7.0 and len(sizes) == 1
 
 
 def test_inside_legend_font_not_capped():

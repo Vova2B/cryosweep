@@ -13,15 +13,17 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 from cryosweep_core.detect.sweeps import segment_sweeps
-from cryosweep_core.analyzers.hall import (_carrier_n, _mobility,
+from cryosweep_core.analyzers.hall import (_carrier_n, _mobility, ahe_config_warnings,
                                       _long_rho_xx, rho_xx_provenance, field_sweep_points,
                                       _mobility_gap_reason, _RHO_XX_NO_ZERO_FIELD,
                                       WithheldDerived, decline_unresolved, is_resolved,
                                       hall_confidence, degenerate_residual_sigma,
+                                      degenerate_sigma_warning,
                                       published_r2s, fit_quality_unavailable_warning,
                                       FIT_QUALITY_UNAVAILABLE, annotate_carrier_uncertainty,
                                       sign_confidence_warning, same_bridge_warning)
 from cryosweep_core.fitting.transport import LinearFitModel
+from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Result, Provenance, Gate
 from cryosweep_core.registry import Need
 from cryosweep_core.io.loader import load_dat
@@ -41,6 +43,10 @@ class Capability(BaseModel):
     name: str
     applicable: bool
     reason: str = ""
+    # Review D12 (additive): set only where a user input can make this capability
+    # applicable -- the structured remedy (cryosweep_core.remedy) for that input. Empty
+    # means nothing the user can type changes it, so a front end must not suggest one.
+    remedy: dict[str, str] = {}
 
 
 class HallTDepPoint(BaseModel):
@@ -115,7 +121,7 @@ class HallTDepPoint(BaseModel):
     carrier_sign_confidence: float | None = None
     carrier_n_ci_low: float | None = None            # 1/m^3
     carrier_n_ci_high: float | None = None           # 1/m^3
-    # --- 0.8.0-dev (KNOWN-ISSUES 47, append-only): the odd part as a measurement, and the
+    # --- 0.8.0-dev (KNOWN-ISSUES 57, append-only): the odd part as a measurement, and the
     # two integrity verdicts n = 1/(e|R_H|) rests on. Published whether or not n is.
     # odd_fields_T[i] (positive |B|, T) <-> odd_slopes_ohm_per_T[i] = R_asym(B_i)/B_i and
     # rho_xy_odd_ohm_m[i] = R_asym(B_i) * thickness * geometry_sign (empty without thickness).
@@ -197,7 +203,7 @@ class HallTempDepData(BaseModel):
 #: Result-level flag: every published carrier density came from the 2point fallback.
 TWO_POINT_ONLY_PUBLISHED = "two_point_only_published"
 
-# ---- odd-part integrity (KNOWN-ISSUES 47) ------------------------------------------------
+# ---- odd-part integrity (KNOWN-ISSUES 57) ------------------------------------------------
 # Point derived_flags (decline reasons; carrier_n / carrier_type / mobility withheld):
 #: R_asym(B)/B differs between the |B| values at this T: not an ordinary Hall coefficient.
 ODD_PART_NONLINEAR = "odd_part_nonlinear"
@@ -614,7 +620,7 @@ def _reconstruct_points(
             low_confidence=antisym_points < min_antisym,
         )
 
-        # KNOWN-ISSUES 47: the odd part itself is a measurement -- published per |B|
+        # KNOWN-ISSUES 57: the odd part itself is a measurement -- published per |B|
         # whatever happens to n -- and the two verdicts n = 1/(e|R_H|) rests on.
         if antisym_points >= 1:
             pt.odd_fields_T = [float(b) for b in B]
@@ -654,9 +660,11 @@ def _reconstruct_points(
                 # certify a carrier density from the ABSENCE of scatter. Measured on the
                 # noiseless shipped example: the whole relative-sigma population is
                 # {0.0, 1.49e-8}. Distinct from sigma_zero_dof below (< 3 points).
+                # 2026-11-14 owner decision (Q6): published with the flag, as in
+                # hall._stage_fit; a non-finite sigma still cannot be published.
                 if degenerate_residual_sigma(ssig, slope):
                     pt.sigma_degenerate = True
-                else:
+                if np.isfinite(ssig):
                     pt.slope_sigma_ohm_per_T = ssig
                 pt.r2 = float(fit.r2)
             else:
@@ -864,7 +872,8 @@ def _capabilities(points, has_thickness, long_source, has_dual, min_antisym_pts=
     caps = [
         Capability(name="hall_coefficient", applicable=any_RH,
                    reason="R_asym(B) line fits with thickness" if any_RH
-                   else ("thickness required" if not has_thickness else "no fittable T point")),
+                   else ("thickness required" if not has_thickness else "no fittable T point"),
+                   remedy=({} if any_RH or has_thickness else remedy_for("hall_thickness"))),
         Capability(name="antisymmetrization", applicable=any_anti,
                    reason="fixed-field family spans +/-B" if any_anti else "no +/-B pairs"),
         Capability(name="carrier_concentration", applicable=any_n, reason=n_reason),
@@ -874,7 +883,8 @@ def _capabilities(points, has_thickness, long_source, has_dual, min_antisym_pts=
                    # 2026-09-10 (Task 5 follow-on): HallTDepPoint now carries derived_flags,
                    # so this call site can climb the same evidence ladder field_sweep_points
                    # already does instead of staying on its "no per-point evidence" rung.
-                   else _mobility_gap_reason(long_source, rho_reason, points))),
+                   else _mobility_gap_reason(long_source, rho_reason, points)),
+                   remedy=({} if any_mu or long_source else remedy_for("long_channel"))),
         Capability(name="dual_method", applicable=has_dual,
                    reason="field-sweep loops also present" if has_dual
                    else "no field sweeps in file"),
@@ -898,7 +908,7 @@ def _capabilities(points, has_thickness, long_source, has_dual, min_antisym_pts=
                     reason="no confident T point has >= 2 antisym pairs (a single-pair "
                            "R_H cannot check its own linearity); supply a Hall file "
                            "with more fixed fields"))
-    # KNOWN-ISSUES 47: whether n = 1/(e|R_H|) applies is a property of the odd part.
+    # KNOWN-ISSUES 57: whether n = 1/(e|R_H|) applies is a property of the odd part.
     lin = [p.odd_linearity for p in points if p.odd_linearity is not None]
     n_lin, n_non, n_unt = (lin.count("linear"), lin.count("nonlinear"),
                            lin.count("untested"))
@@ -976,7 +986,7 @@ class HallTempDepAnalyzer:
             return Result(status="gated", confidence=0.5, data={"probe": "hall_tdep"},
                           gate=[Gate(need="hall_channel",
                                      reason="which bridge carries the transverse (Hall) signal is not stated in the file",
-                                     remedy={"flag": "--hall-channel", "example": "--hall-channel 1"})],
+                                     remedy=remedy_for("hall_channel"))],
                           provenance=prov)
         rkey = f"resistance_ch{hc.hall_channel}"
         if rkey not in cmap.logical or "temperature" not in cmap.logical or "field" not in cmap.logical:
@@ -1010,6 +1020,7 @@ class HallTempDepAnalyzer:
         rho_fn, rho_reason = _long_rho_xx(df, cmap, hc.longitudinal_channel, long_df, long_cmap, cfg)
         # Both leading warnings ride on every branch below (same rule as hall.py).
         lead_warns = [w for w in (skip_warn, same_bridge_warning(hc)) if w]
+        lead_warns += ahe_config_warnings(hc, probe="hall_tdep")
 
         # --- build fixed-field curves → reconstruct temp-dep Hall points ---
         curves = _interp_fixed_field_curves(df, cmap, cfg, hc.hall_channel, hc.temp_interval)
@@ -1017,7 +1028,7 @@ class HallTempDepAnalyzer:
         # Resistivity ratio (None -> every *_sigma_instrument field stays None)
         sd_curves = _interp_fixed_field_sigma_curves(df, cmap, cfg, hc.hall_channel,
                                                      hc.temp_interval)
-        # KNOWN-ISSUES 47: which ramp(s) each field curve is built from, so every +-B pair
+        # KNOWN-ISSUES 57: which ramp(s) each field curve is built from, so every +-B pair
         # can be checked for comparing like with like (direction, drive, single run).
         runs = _fixed_field_runs(df, cmap, cfg, hc.hall_channel)
         points, stages = _reconstruct_points(curves, thickness_m, hc.geometry_sign,
@@ -1033,7 +1044,7 @@ class HallTempDepAnalyzer:
         # helper as the field-sweep analyzer's field_sweep_points.
         for p in points:
             decline_unresolved(p)
-        # KNOWN-ISSUES 47: n = 1/(e|R_H|) also needs an odd part that IS R0*B (linear in
+        # KNOWN-ISSUES 57: n = 1/(e|R_H|) also needs an odd part that IS R0*B (linear in
         # B, no anomalous term) built from comparable +-B readings. After the sigma
         # decline (whose `withheld` it keeps), before the sign/interval annotation (which
         # must not score a withheld type).
@@ -1072,7 +1083,7 @@ class HallTempDepAnalyzer:
                 if p.R_H is not None or rf is not None:
                     vals = [v for v in (p.R_H, rf) if v is not None]
                     comb = float(np.mean(vals)) if vals else None
-                    # KNOWN-ISSUES 47: a combined density only where every source it
+                    # KNOWN-ISSUES 57: a combined density only where every source it
                     # averages published its own -- n_combined used to be computed from
                     # R_H alone and so re-published densities the decline/odd-part gates
                     # had withheld.
@@ -1120,8 +1131,7 @@ class HallTempDepAnalyzer:
                           gate=[Gate(need="thickness_mm",
                                      reason="R_H = slope x thickness; without a thickness "
                                             "only the slope is measured",
-                                     remedy={"flag": "--thickness",
-                                             "example": "--thickness 0.07 --thickness-unit mm"})],
+                                     remedy=remedy_for("hall_thickness"))],
                           warnings=lead_warns,
                           data=data.model_dump(mode="json"), provenance=prov)
 
@@ -1169,10 +1179,17 @@ class HallTempDepAnalyzer:
                              if points else 0.0)
         status, conf, rflags = hall_confidence(fit_quality, resolved_fraction,
                                                cfg.confidence_min)
+        # D11a: a low_confidence the fit_quality_unavailable warning does not explain gets
+        # its own one-line reason (the confidence, the threshold, the binding ceiling).
+        lowc_warn = ([low_confidence_warning(conf, cfg.confidence_min,
+                                             {"fit": fit_quality,
+                                              "resolved": float(resolved_fraction)})]
+                     if status == "low_confidence" and FIT_QUALITY_UNAVAILABLE not in rflags
+                     else [])
         # Closed O4 + hardening 2: honest aggregate warning when the instrument sigma says
         # the R_H(T) points are noise-dominated (> 50 % relative). EXPECTED to fire on the
         # real Hall file's channel (nV-level signal, median std/rho 61 %) — flag, never drop.
-        warns: list[str] = list(lead_warns)
+        warns: list[str] = list(lead_warns) + lowc_warn
         scored = [(p, p.r_h_sigma_instrument / abs(p.R_H)) for p in fitted
                   if p.r_h_sigma_instrument is not None and p.R_H]
         rels = [rel for _, rel in scored]
@@ -1201,6 +1218,9 @@ class HallTempDepAnalyzer:
                 f"sigma (median {float(np.median(rels)) * 100:.0f}%) — instrument noise, "
                 f"not fit quality; {verdict}")
         sign_warn = sign_confidence_warning(points)
+        degen_warn = degenerate_sigma_warning(points)        # Q6, 2026-11-14
+        if degen_warn:
+            warns.append(degen_warn)
         if sign_warn:
             warns.append(sign_warn)
         if FIT_QUALITY_UNAVAILABLE in rflags:
@@ -1219,7 +1239,7 @@ class HallTempDepAnalyzer:
                 f"antisymmetrized fit: {basis} — interpret {'it' if len(published) == 1 else 'them'} "
                 f"as the sparse fallback's estimate, not as a trusted Hall coefficient")
             rflags = [*rflags, TWO_POINT_ONLY_PUBLISHED]
-        # KNOWN-ISSUES 47: say on the surface why carrier densities are missing (or which
+        # KNOWN-ISSUES 57: say on the surface why carrier densities are missing (or which
         # published ones rest on a pair the user chose to accept), with the result-level
         # flags a parser can key on.
         odd_why = _odd_gate_reason(points)

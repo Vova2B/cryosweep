@@ -9,24 +9,44 @@ from cryosweep_core.config import RunConfig
 from cryosweep_core.io.export import export_result
 from cryosweep_core.io.loader import load_dat
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FX = pathlib.Path("tests/core/fixtures")
 
 # Closed O6 (2026-08-10 uncertainty slice): 15 -> 18, the three derived _std columns
 # APPENDED last (same precedent as SUMMARY_HEADER's 9 -> 20). Positional readers break;
 # name-keyed readers are unaffected.
-LONG_HEADER = ["field_oe", "direction", "T", "kappa", "kappa_std", "seebeck", "seebeck_std",
-               "rho_ohm_m", "rho_std", "zt", "zt_std", "kappa_e", "kappa_ph",
-               "lorenz_ratio", "power_factor", "kappa_e_std", "kappa_ph_std",
-               "lorenz_ratio_std"]
-SUMMARY_HEADER = ["rrr", "rrr_t_high_k", "rrr_t_low_k", "classification",
-                  "pf_at_thigh_w_k2m", "zt_peak", "zt_peak_t_k", "zt_peak_at_edge",
+# 0.8.0 (export contract 1): units in the headers; pre-0.8 names via --legacy-names.
+LONG_HEADER = ["field (Oe)", "direction", "temperature (K)", "kappa (W/(K*m))",
+               "kappa_std (W/(K*m))", "seebeck (uV/K)", "seebeck_std (uV/K)",
+               "rho (Ohm*m)", "rho_std (Ohm*m)", "zt", "zt_std", "kappa_e (W/(K*m))",
+               "kappa_ph (W/(K*m))", "lorenz_ratio", "power_factor (W/(K^2*m))",
+               "kappa_e_std (W/(K*m))", "kappa_ph_std (W/(K*m))", "lorenz_ratio_std"]
+SUMMARY_HEADER = ["rrr", "rrr_t_high (K)", "rrr_t_low (K)", "classification",
+                  "pf_at_thigh (W/(K^2*m))", "zt_peak", "zt_peak_T (K)", "zt_peak_at_edge",
                   "n_error_rows",
                   # --- appended by the integrity slice (I11): name-keyed readers are
                   # unaffected; POSITIONAL readers (Origin templates) break. No shim.
                   "rrr_std", "zt_peak_std",
                   "kappa_ph_n", "kappa_ph_n_sigma", "kappa_ph_n_spread",
                   "kappa_ph_n_loglog", "kappa_ph_n_method_delta",
-                  "kappa_ph_b", "kappa_ph_r2", "kappa_ph_window_k_max", "kappa_ph_flags"]
+                  "kappa_ph_b", "kappa_ph_r2", "kappa_ph_window_max (K)", "kappa_ph_flags"]
 
 
 def _run(path):
@@ -35,18 +55,22 @@ def _run(path):
 
 
 def _rows(path):
-    with open(path, newline="") as f:
-        return list(csv.DictReader(f))
+    """Rows keyed by the PRE-0.8 names (the value tests below predate the rename; the
+    header tests pin the 0.8.0 names), via the registry's own rename map."""
+    from cryosweep_core.io.export_contract import legacy_map
+    old = {**legacy_map("tto", "tto"), **legacy_map("tto", "tto_summary")}
+    with open(path, newline="", encoding="utf-8") as f:
+        return [{old.get(k, k): v for k, v in r.items()} for r in _DR(f)]
 
 
 def test_export_returns_exactly_two_csvs(tmp_path):
     out = export_result(_run(FX / "tto_synth.dat"), tmp_path / "tto_synth")
-    assert set(out) == {"tto", "tto_summary"}
+    # 0.8.0 export contract: meta.json + capabilities.csv for every probe (this one too)
+    assert {"tto", "tto_summary", "capabilities", "meta"} <= set(out)
     assert pathlib.Path(out["tto"]).exists()
     assert pathlib.Path(out["tto_summary"]).exists()
-    # acms precedent: no capabilities/meta sidecars for this probe
-    assert not (tmp_path / "tto_synth.meta.json").exists()
-    assert not (tmp_path / "tto_synth.capabilities.csv").exists()
+    assert (tmp_path / "tto_synth.meta.json").exists()
+    assert (tmp_path / "tto_synth.capabilities.csv").exists()
 
 
 def test_filenames_survive_a_dotted_stem(tmp_path):
@@ -60,7 +84,7 @@ def test_filenames_survive_a_dotted_stem(tmp_path):
 def test_long_csv_header_is_pinned_and_complete(tmp_path):
     out = export_result(_run(FX / "tto_synth.dat"), tmp_path / "s")
     with open(out["tto"], newline="") as f:
-        assert next(csv.reader(f)) == LONG_HEADER
+        assert next(_R(f)) == LONG_HEADER
 
 
 def test_long_csv_has_one_row_per_curve_point(tmp_path):
@@ -154,7 +178,7 @@ def test_long_csv_tolerates_a_short_optional_array(tmp_path):
 def test_summary_csv_header_and_single_row(tmp_path):
     out = export_result(_run(FX / "tto_synth.dat"), tmp_path / "s")
     with open(out["tto_summary"], newline="") as f:
-        rdr = csv.reader(f)
+        rdr = _R(f)
         assert next(rdr) == SUMMARY_HEADER
         body = list(rdr)
     assert len(body) == 1
@@ -232,11 +256,11 @@ def test_real_file_export_round_trips(tmp_path, tto_real_path):
 def test_summary_header_is_exactly_twenty_columns_with_the_original_nine_first(tmp_path):
     out = export_result(_run(FX / "tto_synth.dat"), tmp_path / "s")
     with open(out["tto_summary"], newline="") as f:
-        header = next(csv.reader(f))
+        header = next(_R(f))
     assert header == SUMMARY_HEADER
     assert len(header) == 20
-    assert header[:9] == ["rrr", "rrr_t_high_k", "rrr_t_low_k", "classification",
-                          "pf_at_thigh_w_k2m", "zt_peak", "zt_peak_t_k",
+    assert header[:9] == ["rrr", "rrr_t_high (K)", "rrr_t_low (K)", "classification",
+                          "pf_at_thigh (W/(K^2*m))", "zt_peak", "zt_peak_T (K)",
                           "zt_peak_at_edge", "n_error_rows"]
 
 
@@ -317,7 +341,7 @@ def test_two_flags_are_joined_by_a_semicolon_and_stay_in_one_csv_cell(tmp_path):
     res.data["kappa_ph_fit"]["quality_flags"] = ["window_sensitive", "kappa_e_dominant"]
     out = export_result(res, tmp_path / "s")
     with open(out["tto_summary"], newline="") as f:
-        rows = list(csv.reader(f))
+        rows = list(_R(f))
     assert len(rows[1]) == 20                       # not split into 21 by a stray delimiter
     row = _rows(out["tto_summary"])[0]
     assert row["kappa_ph_flags"] == "window_sensitive;kappa_e_dominant"
@@ -360,4 +384,4 @@ def test_no_summary_cell_is_ever_nan_or_inf(tmp_path):
 def test_long_csv_header_is_unchanged(tmp_path):
     out = export_result(_run(FX / "tto_synth.dat"), tmp_path / "s")
     with open(out["tto"], newline="") as f:
-        assert next(csv.reader(f)) == LONG_HEADER
+        assert next(_R(f)) == LONG_HEADER

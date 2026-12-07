@@ -7,9 +7,10 @@ from cryosweep_core.io.header import sample_input_provenance
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.detect.vsm_blocks import classify_vsm_blocks, ramps_from_temps
 from cryosweep_core.detect.gaps import describe_gaps, gap_warning, max_gap_s, time_seconds
-from cryosweep_core.fitting.models import (CurieWeissModel, MOD_NO_CURVE_FLAGS, cw_curve,
-                                           decline_modified, fit_cw_ladder)
+from cryosweep_core.fitting.models import (CurieWeissModel, cw_curve, fit_cw_ladder,
+                                           modified_cw_declined)
 from cryosweep_core.grouping import cluster_field_setpoints, setpoint_key
+from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Result, Gate, Provenance, FitResult
 from cryosweep_core.registry import Need
 from pydantic import BaseModel, ConfigDict
@@ -51,6 +52,32 @@ class TBlock(BaseModel):
     inv_chi: list[float] = []          # unit-aware inverse susceptibility
 
 
+class ModifiedCWWithheld(BaseModel):
+    """What the D5 decline rule withheld from fit_modified: inspectable, never published."""
+    params: dict[str, float | None] = {}
+    sigma: dict[str, float | None] = {}
+    covariance: list[list[float]] | None = None   # O9: holds sigma^2 of the withheld params
+
+
+class DeclinedModifiedCW(FitResult):
+    """fit_modified as PUBLISHED once the decline rule has run: declined params/sigma are
+    null and the numbers behind the refusal sit under `withheld` (2026-11-14 review D5)."""
+    params: dict[str, float | None]
+    sigma: dict[str, float | None] = {}
+    covariance: list[list[float]] | None = None   # O9: null once anything is declined
+    withheld: ModifiedCWWithheld | None = None
+
+
+class Capability(BaseModel):
+    """One analysis this result can or cannot provide (0.8.0, D14; same shape as the
+    resistivity/ACMS Capability). `remedy` is set only where a user input makes it applicable."""
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    applicable: bool
+    reason: str = ""
+    remedy: dict[str, str] = {}
+
+
 class VSMData(BaseModel):
     model_config = ConfigDict(extra="ignore")
     probe: str = "vsm"
@@ -68,7 +95,7 @@ class VSMData(BaseModel):
     loops: list[MHLoop] = []           # one per contiguous field-sweep branch
     ramps: list[Ramp] = []             # M(T) direction tags over the exported arrays
     # --- PQ-3 Task 3 additive field (declared AFTER `ramps`: append-only key order) ---
-    fit_modified: FitResult | None = None  # modified CW (chi = chi0 + C/(T-theta)); None on failure
+    fit_modified: FitResult | DeclinedModifiedCW | None = None  # modified CW (chi = chi0 + C/(T-theta)); None on failure
     # --- PQ-3 t_blocks additive field (declared LAST: append-only JSON key order). One entry
     # per (temperature-sweep block x monotone ramp); powers the M(T)-family warming/cooling
     # split on real ZFC/FC + multi-field files. CW fit / flat arrays / loops / ramps untouched. ---
@@ -79,12 +106,41 @@ class VSMData(BaseModel):
     cw_ladder: list[dict] | None = None
     theta_spread_k: float | None = None
     mu_eff_spread: float | None = None
+    # --- 0.8.0 D14 additive fields (declared LAST: append-only JSON key order). `sample_inputs`
+    # was already emitted (set after model_dump); it is now declared so the schema shows it.
+    # {field: {"value", "source": "header"|"user"}} for molar_mass / mass_mg / n_atoms in play.
+    sample_inputs: dict | None = None
+    capabilities: list[Capability] = []
     # --- 2026-10-01 fit-window additive fields (declared LAST: append-only JSON key order).
     # The drawn 1/chi curve of each fit, built by fitting.models.cw_curve: from 1/chi = 0 at
     # its own theta to the top of the data. Dicts, never top-level numeric lists -- the
     # generic exporter turns every top-level numeric list into a points.csv column. ---
     fit_curve: dict | None = None
     fit_modified_curve: dict | None = None
+
+
+def _vsm_capabilities(fit, fit_modified, loops, t_blocks, no_mt_reason,
+                      modified_error="") -> list[Capability]:
+    """What this VSM result provides (D14). Only reached once both masses are in hand, so
+    molar normalization is always applicable here; the gated path lists it as not."""
+    caps = [Capability(name="molar_normalization", applicable=True,
+                       reason="molar mass and sample mass supplied"),
+            Capability(name="curie_weiss_fit", applicable=fit is not None,
+                       reason="Curie-Weiss fit of 1/chi(T)" if fit is not None
+                       else no_mt_reason),
+            Capability(name="modified_curie_weiss_fit", applicable=fit_modified is not None,
+                       reason=("chi = chi0 + C/(T - theta) on the same rows"
+                               if fit_modified is not None
+                               else (f"fit failed: {modified_error}" if modified_error
+                                     else no_mt_reason))),
+            Capability(name="mh_loops", applicable=bool(loops),
+                       reason=f"{len(loops)} field-sweep loop(s)" if loops
+                       else "no field-sweep block in this file"),
+            Capability(name="mt_blocks", applicable=bool(t_blocks),
+                       reason=f"{len(t_blocks)} temperature-ramp block(s)" if t_blocks
+                       else "no temperature-sweep block in this file")]
+    return caps
+
 
 def _cw_confidence(fit) -> float:
     """Closed O1 (spec §1.3): r2 clamped to [0,1] (fixes falsy-0.0 and negative-r2 defects),
@@ -93,6 +149,18 @@ def _cw_confidence(fit) -> float:
     r2c = 0.0 if fit.r2 is None else min(1.0, max(0.0, fit.r2))
     penalty = 0.5 if "window_sensitive" in fit.quality_flags else 1.0
     return r2c * penalty
+
+
+def _cw_confidence_cause(fit) -> str:
+    """How `_cw_confidence` got its number, in words -- from the SAME terms, so the
+    low_confidence warning cannot name a part that did not set the value (VERIFY-O6F)."""
+    r2c = 0.0 if fit.r2 is None else min(1.0, max(0.0, fit.r2))
+    conf = _cw_confidence(fit)
+    r2_words = "no r2 (scored 0)" if fit.r2 is None else f"CW fit r2 = {r2c:.3g}"
+    if "window_sensitive" in fit.quality_flags:
+        return (f"{r2_words} x 0.5 window_sensitive penalty (theta moves with the fit "
+                f"window) = {conf:.3g}")
+    return f"{r2_words} = {conf:.3g}"
 
 
 def _sha256(path) -> str:
@@ -168,6 +236,20 @@ def _window(cfg, lo_key, hi_key, warnings):
     return (lo, hi)
 
 
+def _tmax_rungs(cfg, warnings):
+    """vsm.cw_ladder_tmax_k as a list of cutoffs, or None (the default T_min ladder). A list
+    that is empty or holds a non-finite or non-positive value is ignored with a warning
+    naming the key (a typo must not silently change which ladder ran)."""
+    vals = getattr(getattr(cfg, "vsm", None), "cw_ladder_tmax_k", None)
+    if vals is None:
+        return None
+    if not vals or any(not (np.isfinite(v) and v > 0) for v in vals):
+        warnings.append(f"vsm.cw_ladder_tmax_k={list(vals)!r} is not a list of positive finite "
+                        "temperatures; ignored (the default T_min ladder runs)")
+        return None
+    return [float(v) for v in vals]
+
+
 def _in_window(T, win):
     m = np.ones(T.shape, bool)
     if win is not None:
@@ -197,10 +279,37 @@ def _moment_notes(moment_source):
             "column is present but empty in every row (DC-mode ACMS measurement)"]
 
 
+def _withhold_declined_modified_cw(data: dict) -> dict:
+    """Decline rather than fabricate, at the JSON boundary (2026-11-14 review D5; the HC /
+    power-law `withheld` pattern). A modified-CW parameter the fit flagged (`<p>_unresolved`,
+    or any `_at_bound`, which voids the whole fit) is null in params/sigma; the numbers
+    behind the refusal move to fit_modified.withheld so they can be inspected, never quoted."""
+    fm = data.get("fit_modified")
+    if not fm:
+        return data
+    names = modified_cw_declined(fm.get("quality_flags"))
+    if not names:
+        return data
+    params, sigma = fm.get("params") or {}, fm.get("sigma") or {}
+    fm["withheld"] = {"params": {k: params.get(k) for k in names},
+                      "sigma": {k: sigma.get(k) for k in names}}
+    for k in names:
+        params[k] = None
+        if k in sigma:
+            sigma[k] = None
+    # The covariance carries sigma^2 of the withheld parameters (and their correlations),
+    # so it is withheld as a whole (O9); the published parameters keep their own sigma.
+    if "covariance" in fm:
+        fm["withheld"]["covariance"] = fm["covariance"]
+        fm["covariance"] = None
+    return data
+
+
 class VSMAnalyzer:
     probe = "vsm"
-    needs = (Need("molar_mass", scope="header", required=False),
-             Need("sample_mass", scope="header", required=False))
+    # Both masses GATE the VSM result (status "gated" without them), so they are required.
+    needs = (Need("molar_mass", scope="header", required=True, units="g/mol"),
+             Need("sample_mass", scope="header", required=True, units="mg"))
 
     def analyze(self, rawtable, cfg) -> Result:
         df, cmap = canonicalize_columns(rawtable.df, rawtable.header)
@@ -244,17 +353,22 @@ class VSMAnalyzer:
         gates = []
         if mol is None:
             gates.append(Gate(need="molar_mass", reason="no MOLWGHT in header",
-                              remedy={"flag": "--molar-mass", "example": "--molar-mass 200.0",
-                                      # `field` names the GUI box for this need, so the window
-                                      # can point at it instead of quoting a CLI flag at someone
-                                      # who has no command line. One spelling, pinned by a test.
-                                      "field": "Molar mass"}))
+                              # `field`/`label` name the GUI box for this need, so the window
+                              # can point at it instead of quoting a CLI flag at someone who
+                              # has no command line. One spelling, pinned by a test.
+                              remedy=remedy_for("molar_mass")))
         if mass_g is None:
             gates.append(Gate(need="sample_mass", reason="no MASS in header",
-                              remedy={"flag": "--mass-mg", "example": "--mass-mg 5.0",
-                                      "field": "Sample mass"}))
+                              remedy=remedy_for("sample_mass")))
         if gates:
-            return Result(status="gated", confidence=0.5, data={"probe": "vsm"}, gate=gates, provenance=prov)
+            _miss = [g.need for g in gates]
+            caps = [Capability(name="molar_normalization", applicable=False,
+                               reason="moment per formula unit and molar chi need the molar "
+                               "mass and the sample mass; missing: " + ", ".join(_miss),
+                               remedy=remedy_for(_miss[0])).model_dump(mode="json")]
+            return Result(status="gated", confidence=0.5,
+                          data={"probe": "vsm", "capabilities": caps},
+                          gate=gates, provenance=prov)
         with np.errstate(divide="ignore", invalid="ignore"):
             moment_per_g = moment / mass_g
             moment_per_fu = (moment * 1e-3) * mol / (_MU_B_SI * _N_A * mass_g)
@@ -309,7 +423,11 @@ class VSMAnalyzer:
             # reserved for files with NEITHER sweep type.
             if loops:
                 vd = VSMData(probe="vsm", inv_chi_unit="mol/m^3" if is_si else "mol*Oe/emu",
-                             fit=None, loops=loops, ramps=[], t_blocks=t_blocks)
+                             fit=None, loops=loops, ramps=[], t_blocks=t_blocks,
+                             sample_inputs=sample_input_provenance(header),
+                             capabilities=_vsm_capabilities(
+                                 None, None, loops, t_blocks,
+                                 "no M(T) temperature sweep in this file (M(H) loops only)"))
                 _d = vd.model_dump(mode="json")
                 if moment_source == "m_dc":
                     _d["moment_source"] = moment_source
@@ -379,10 +497,11 @@ class VSMAnalyzer:
         T_k, inv_k = temp[keep], inv_chi[keep]
         cw_m, mod_m = _in_window(T_k, cw_win), _in_window(T_k, mod_win)
         fit, ladder, th_spread, mu_spread = None, [], None, None
+        tmax_rungs = _tmax_rungs(cfg, warnings)
         try:
             fit, ladder, th_spread, mu_spread = fit_cw_ladder(
                 T_k[cw_m], inv_k[cw_m], unit_system=cfg.unit_system,
-                windowed=cw_win is not None)
+                windowed=cw_win is not None, tmax_rungs=tmax_rungs)
         except (ValueError, ZeroDivisionError, np.linalg.LinAlgError) as e:
             if cw_win is None:
                 return Result(status="error", confidence=0.0, errors=[f"Curie-Weiss fit failed: {e}"],
@@ -395,11 +514,13 @@ class VSMAnalyzer:
         # PQ-3 Task 3: ALSO run the modified Curie-Weiss fit (chi = chi0 + C/(T-theta)) on the
         # SAME kept rows (inside its own window). Additive/non-blocking: failure ->
         # fit_modified=None + a warning, never errors the result.
+        _mod_err = ""
         try:
             fit_modified = CurieWeissModel().fit(T_k[mod_m], inv_k[mod_m],
                                                  unit_system=cfg.unit_system, modified=True)
         except (ValueError, RuntimeError, ZeroDivisionError, np.linalg.LinAlgError) as e:
             fit_modified = None
+            _mod_err = str(e)
             warnings.append(f"modified Curie-Weiss fit failed: {e}" if mod_win is None else
                             _window_failure(mod_win, "cw_mod_fit_min_k", "cw_mod_fit_max_k",
                                             "modified Curie-Weiss", e))
@@ -437,12 +558,16 @@ class VSMAnalyzer:
                                                            fit_curve["reason"]]})
         fit_modified_curve = None
         if fit_modified is not None:
-            # built from the fit's own numbers BEFORE unresolved ones are nulled: a curve with
-            # an unresolved chi0 is still the fit's prediction
+            # built from the fit's own numbers (declined ones are nulled at the JSON boundary)
             fit_modified_curve = _curve(fit_modified, "curie_weiss_modified", mod_win)
-            no_curve = [f for f in fit_modified.quality_flags if f in MOD_NO_CURVE_FLAGS]
+            # A curve needs C, theta AND chi0 as measurements: any of them declined (the D5
+            # rule of modified_cw_declined -- any _at_bound voids the whole fit) means no curve
+            # at all. Stricter than the 2026-10-01 call that kept a curve with an unresolved
+            # chi0: the 2026-11-14 D5 review draws no line from a declined value.
+            no_curve = [f for f in fit_modified.quality_flags
+                        if f.endswith("_at_bound")
+                        or f in ("C_unresolved", "theta_unresolved", "chi0_unresolved")]
             if no_curve:
-                # theta or C is not a measurement (owner call 2026-10-01): no curve at all
                 fit_modified_curve.update({"t_grid": [], "inv_chi_fit": [], "in_fit_window": [],
                                            "zero_crossing": False, "reason": no_curve[0]})
             elif fit_modified_curve["reason"] == "theta_out_of_range":
@@ -451,7 +576,19 @@ class VSMAnalyzer:
                 # call 2026-10-01), and draw only its window.
                 fit_modified = fit_modified.model_copy(update={"quality_flags": [
                     *fit_modified.quality_flags, "theta_out_of_range"]})
-            fit_modified = decline_modified(fit_modified)
+        # Noiseless input (2026-11-14, owner decision Q6): a relative sigma below the shared
+        # float-noise floor is published WITH a flag, never passed off as a measurement of
+        # the scatter. Same floor as Hall (analyzers.hall.SIGMA_REL_FLOOR).
+        from cryosweep_core.analyzers.hall import degenerate_residual_sigma
+        _degen = [k for k in ("theta", "C") if fit is not None and k in fit.sigma and fit.params.get(k)
+                  and degenerate_residual_sigma(fit.sigma[k], fit.params[k])]
+        if _degen and "sigma_degenerate" not in fit.quality_flags:
+            fit = fit.model_copy(update={"quality_flags": [*fit.quality_flags,
+                                                           "sigma_degenerate"]})
+            warnings.append(
+                f"σ({', '.join(_degen)}) is at the float-noise floor (relative σ < 1e-6): the "
+                "input has no scatter, so σ_stat is not an uncertainty estimate "
+                "(flag sigma_degenerate)")
         # Paramagnetic-regime warning (spec §1.4): CW is asymptotic only for T >> |theta|.
         if fit is not None:
             tmin = float(fit.fit_range[0])
@@ -473,9 +610,15 @@ class VSMAnalyzer:
                      fit=fit, loops=loops, ramps=ramps, fit_modified=fit_modified,
                      t_blocks=t_blocks,
                      cw_ladder=ladder or None, theta_spread_k=th_spread,
-                     mu_eff_spread=mu_spread, fit_curve=fit_curve,
-                     fit_modified_curve=fit_modified_curve)
+                     mu_eff_spread=mu_spread,
+                     sample_inputs=sample_input_provenance(header),
+                     capabilities=_vsm_capabilities(
+                         fit, fit_modified, loops, t_blocks,
+                         "" if fit is not None else "Curie-Weiss fit failed in the user window",
+                         modified_error=_mod_err),
+                     fit_curve=fit_curve, fit_modified_curve=fit_modified_curve)
         data = vd.model_dump(mode="json")
+        _withhold_declined_modified_cw(data)
         # Emitted ONLY on the fallback path, so a normal VSM file's JSON is unchanged
         # (these results are pinned byte-for-byte by the oracle tests).
         if moment_source == "m_dc":
@@ -492,8 +635,15 @@ class VSMAnalyzer:
                           confidence_parts={"detector": 1.0, "segmentation": 1.0, "fit": None},
                           warnings=warnings, data=data, provenance=prov)
         conf = _cw_confidence(fit)
-        status = ("ok" if conf >= cfg.confidence_min and not cw_unphysical
-                  else "low_confidence")
+        mag_parts = {"detector": 1.0, "segmentation": 1.0, "fit": fit.r2}
+        status, why = status_from_confidence(conf, cfg.confidence_min, mag_parts,
+                                             cause=_cw_confidence_cause(fit))
+        warnings.extend(why)
+        if cw_unphysical and status == "ok":
+            # never a silent low_confidence: name the flag that set it
+            status = "low_confidence"
+            warnings.append(f"Curie-Weiss fit flagged {fit_curve['reason']}: the line describes "
+                            "no Curie-Weiss regime on its window, so the result is not 'ok'")
         return Result(status=status, confidence=conf,
-                      confidence_parts={"detector": 1.0, "segmentation": 1.0, "fit": fit.r2},
+                      confidence_parts=mag_parts,
                       warnings=warnings, data=data, provenance=prov)

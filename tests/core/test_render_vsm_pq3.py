@@ -425,8 +425,12 @@ def test_inverse_chi_fit_lines_empty_hides_both(build):
 
 
 @_CW_BUILDERS
-def test_inverse_chi_fit_line_false_hides_annotation_and_lines(build):
+def test_inverse_chi_fit_line_false_hides_lines_keeps_block(build):
+    # stage C (T2): fit_line owns the fit curves, annotation owns the value block
     fig = render_kind(build(), "inverse_chi", spec=PlotSpec(fit_line=False))
+    assert len(_fit_lines(fig.axes[0])) == 0
+    assert _annot_texts(fig.axes[0]) != []
+    fig = render_kind(build(), "inverse_chi", spec=PlotSpec(fit_line=False, annotation=False))
     assert len(_fit_lines(fig.axes[0])) == 0
     assert _annot_texts(fig.axes[0]) == []
 
@@ -435,8 +439,9 @@ def test_inverse_chi_fit_line_false_hides_annotation_and_lines(build):
 def test_inverse_chi_annotation_content_units_and_chi0(build):
     txt = _annot_texts(render_kind(build(), "inverse_chi").axes[0])[0].get_text()
     assert "θ =" in txt and "C =" in txt
-    assert "emu*K/(mol*Oe)" in txt              # unit from FitResult.units, not hardcoded
-    assert "χ₀ =" in txt and "emu/(mol*Oe)" in txt
+    # unit from FitResult.units (not hardcoded), written the way the axis labels are (O7F)
+    assert "emu·K/(mol·Oe)" in txt
+    assert "χ₀ =" in txt and "emu/(mol·Oe)" in txt
 
 
 @_CW_BUILDERS
@@ -857,7 +862,7 @@ def test_vsm_n_tblocks_multifield_render(vsm_real_path):
 # =====================================================================
 # PQ-3 VSM real-data VISUAL GATE fixes (5 defects). TDD failing-first.
 # =====================================================================
-from matplotlib.ticker import MaxNLocator, FuncFormatter   # noqa: E402
+from matplotlib.ticker import FixedLocator, MaxNLocator, FuncFormatter   # noqa: E402
 
 
 def _tblk_scaled(direction, field_oe, T, scale):
@@ -1010,8 +1015,10 @@ def test_vsm_mh_main_panel_maxnlocator():
     loc = main_ax.xaxis.get_major_locator()
     # explicit tight cap (not AutoLocator): the ~1.24in panel fits ~2 six-digit labels.
     assert isinstance(loc, MaxNLocator) and loc._nbins == 2
-    # zoom panel keeps its default auto locator (already fine)
-    assert getattr(zoom_ax.xaxis.get_major_locator(), "_nbins", None) != 2
+    # figure request 5: the zoom panel's auto locator put 5-7 labels on ~25 mm and they ran together
+    # ("-0.50.0 0.5"); it now has symmetric -z / 0 / +z ticks (or fewer, if those collide)
+    zl = zoom_ax.xaxis.get_major_locator()
+    assert isinstance(zl, FixedLocator) or (isinstance(zl, MaxNLocator) and zl._symmetric)
 
 
 def test_vsm_mh_maxnlocator_composes_with_thousands():

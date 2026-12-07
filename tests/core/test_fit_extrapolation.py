@@ -52,7 +52,7 @@ def _lines(ax, gid):
 def test_cp_over_t_fit_line_reaches_zero_and_hits_gamma():
     """The heat-capacity curves carry their own span since the curve-span change: the fit
     line itself runs to T^2 = 0, as one line, with no separate dotted continuation."""
-    fig = _fig("heat_capacity.dat", "cp_over_t")
+    fig = _fig("heat_capacity.dat", "cp_over_t", cp_fits="all")     # D4: every model
     ax = fig.axes[0]
     d = _res("heat_capacity.dat").data
     fits = {f["key"]: f for f in d["lowt_fits"] if f.get("ok")}
@@ -123,7 +123,12 @@ def test_inverse_chi_modified_cw_line_stays_finite():
     fig = _fig("magnetization_vsm.dat", "inverse_chi")
     ax = fig.axes[0]
     fits = _lines(ax, "fit")
-    assert len(fits) == 2                    # CW and modified CW, each one line
+    # Each fit is ONE stored line (theta -> top of the data). D5 (2026-11-14): the modified
+    # curve is drawn only when C, theta and chi0 are all published; this example is a pure
+    # Curie-Weiss sample, so chi0 is declined and only the plain CW line is drawn.
+    fm = d.get("fit_modified") or {}
+    drawn = all(fm["params"].get(k) is not None for k in ("C", "theta", "chi0"))
+    assert len(fits) == (2 if drawn else 1)
     for ln in fits:
         assert np.isfinite(np.asarray(ln.get_ydata(), float)).all()
 

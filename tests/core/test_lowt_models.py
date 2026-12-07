@@ -92,7 +92,10 @@ def test_extended_off_is_byte_identical():
     a = fit_lowt_models(T, cp, n_atoms=2.0)
     b = fit_lowt_models(T, cp, n_atoms=2.0)
     assert a == b                                    # determinism
-    assert "sigma" not in a["fits"][0]               # no extended keys leak when off
+    # 2026-11-14 (review D3): sigma + declined are on every path now (the single-field fit
+    # published gamma/theta_D with no sigma); the information criteria stay extended-only.
+    assert "aic" not in a["fits"][0] and "identifiability" not in a["fits"][0]
+    assert "sigma" in a["fits"][0] and "declined" in a["fits"][0]
 
 
 def test_extended_on_adds_sigma_and_ic():
@@ -119,7 +122,8 @@ def test_default_return_unchanged_keys():
     for f in out["fits"]:
         assert set(f) == {"key", "label", "ok", "r2", "adj_r2", "params",
                           "theta_D", "n_params", "t2_grid", "cp_over_t_fit",
-                          "in_fit_window", "fit_range"}
+                          "in_fit_window", "fit_range", "sigma", "declined",
+                          "declined_reasons"}
 
 
 # --------------------------------------------------------------------------- #

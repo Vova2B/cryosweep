@@ -167,10 +167,21 @@ def test_reproducer_label_no_longer_covers_data(fname, kind, text_frag):
     plt.close(fig)
 
 
+# The robust view these geometry tests were written against put the top of the axis far above
+# the data (an envelope past the data max). Since the figure review it clamps to the data, so the
+# tests pin that view explicitly as spec limits: same geometry, same mechanism under test.
+_SC_EXAMPLE_VIEW = {"ymin": 45.09451164810538, "ymax": 160.11578582128706}
+
+
 def test_order_pinned_inset_labels_legend_no_overlap_and_deterministic():
+    # robust_view is off by default since 2026-11-14 (owner); under the full-range view this
+    # figure has no clear corner and drops its inset, so the ordering test opts in to the
+    # geometry it was written for. Since the figure review (2026-11-20) the chooser also counts
+    # the data under the inset's tick labels, and only a 160x120 mm canvas leaves it a spot.
     def _render():
         fig = render_kind([_result("resistivity_superconductor.dat")], "resistivity_rho_t",
-                          PlotSpec(), GlobalStyle())
+                          PlotSpec(**_SC_EXAMPLE_VIEW),
+                          GlobalStyle(robust_view=True, width_mm=160, height_mm=120))
         fig.canvas.draw()
         return fig
     fig1, fig2 = _render(), _render()

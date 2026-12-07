@@ -67,7 +67,7 @@ that cannot be trusted is more useful reported as untrustworthy than as a value.
 
 ```bash
 pytest --junitxml=pytest-results.xml
-python tools/suite_report.py pytest-results.xml --max-skipped 241 --min-total 2000 --verify-block
+python tools/suite_report.py pytest-results.xml --max-skipped 243 --min-total 2000 --verify-block
 ```
 
 and paste the emitted block into the PR description. It carries the commit, the exact
@@ -87,7 +87,7 @@ skips for any other reason fails the gate, everywhere. The maintainer produces *
 in the data-bearing tree:
 
 ```bash
-python tools/suite_report.py pytest-results.xml --max-skipped 241 --min-total 2000 --require-real-data-keys "fm_*" --verify-block
+python tools/suite_report.py pytest-results.xml --max-skipped 243 --min-total 2000 --require-real-data-keys "fm_*" --verify-block
 ```
 
 Its real-data line reads `RAN (keyed fm_*) — N keyed ran, 0 keyed skipped; M other

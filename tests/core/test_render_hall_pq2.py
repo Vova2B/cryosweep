@@ -78,9 +78,12 @@ def test_branch_fit_lines_color_matched_to_branch_markers(hall_synth_path):
     assert len(markers) == 3 and len(fits) == 3        # rawpos, rawneg, asym markers + 3 fits
     pos_m, neg_m, asym_m = markers                     # series order from the catalog
     pos_f, neg_f, asym_f = fits                        # branch fits appended first, in order
-    assert pos_f.get_color() == pos_m.get_color()
-    assert neg_f.get_color() == neg_m.get_color()
-    assert asym_f.get_color() == asym_m.get_color()
+    # figure request 1a: a fit its markers hide is redrawn in a contrast colour; it keeps its pairing
+    def _paired(f):
+        return getattr(f, "_cryosweep_series_color", f.get_color())
+    assert _paired(pos_f) == pos_m.get_color()
+    assert _paired(neg_f) == neg_m.get_color()
+    assert _paired(asym_f) == asym_m.get_color()
 
 
 def test_single_T_fit_lines_are_exact_role_colors(hall_synth_path):
@@ -89,7 +92,8 @@ def test_single_T_fit_lines_are_exact_role_colors(hall_synth_path):
     T = res.data["points"][0]["temperature"]
     fig = render_kind(res, "hall_raw_vs_asym", spec=_single_T_spec(T))
     fits = _fit_lines(fig.axes[0])
-    assert [ln.get_color() for ln in fits] == ["C0", "C3", "0.2"]
+    # figure request 1a: a hidden fit is redrawn in a contrast colour and keeps its pairing colour
+    assert [getattr(ln, "_cryosweep_series_color", ln.get_color()) for ln in fits]         == ["C0", "C3", "0.2"]
 
 
 def test_branch_fit_lines_gated_by_fit_line_false(hall_synth_path):
@@ -307,7 +311,8 @@ def test_identity_zero_sub_real_data_gives_two_panels(hall_tdep_synth_path):
     # Antisymmetrized only, no separate Zero-subtracted panel.
     res = _tdep_res(hall_tdep_synth_path)
     fig = render_kind(res, "hall_tdep_stages")
-    assert len(fig.axes) == 2
+    # the panels; an ordered temperature family adds a colourbar axes (owner 2026-11-16)
+    assert len([a for a in fig.axes if a.get_label() != "<colorbar>"]) == 2
 
 
 def test_differing_zero_sub_gives_three_panels():
@@ -582,12 +587,14 @@ def _rh_n_result(rh_values, n_values, temps=None, probe="hall"):
 
 
 def test_pathological_rh_point_excluded_from_left_axis_ylim():
+    # robust_view is off by default since 2026-11-14 (owner): this test is about the
+    # robust-view geometry / mechanism, so it opts in explicitly.
     # 9 healthy R_H points around -1e-9, one pathological point at -2.9e-4 (real-data bug).
     healthy = [-1.0e-9 - 1.0e-11 * i for i in range(9)]
     rh = healthy + [-2.9e-4]
     n = [1.0e25 + 1.0e22 * i for i in range(10)]
     res = _rh_n_result(rh, n)
-    fig = render_kind(res, "hall_rh_n_twin")
+    fig = render_kind(res, "hall_rh_n_twin", PlotSpec(), GlobalStyle(robust_view=True))
     host, tax = fig.axes
     ylo, yhi = host.get_ylim()
     # left-axis view must be bounded by the healthy points' envelope, not the pathological point

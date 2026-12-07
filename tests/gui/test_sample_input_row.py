@@ -29,7 +29,7 @@ def _find(rows, needle):
 
 def test_a_header_supplied_molar_mass_is_shown_and_attributed_to_the_file():
     rows = _rows(load_dat(str(VSM)))
-    hits = _find(rows, "molar_mass")
+    hits = _find(rows, "molar mass")
     assert hits, "the molar mass behind mu_eff is not in the table at all"
     assert "200.0" in hits[0] and "file" in hits[0].lower()
 
@@ -38,13 +38,13 @@ def test_a_typed_molar_mass_is_marked_as_not_coming_from_the_file():
     """The case that produced a 39%-wrong published mu_eff. It must read differently from a
     header value at a glance, not merely be present."""
     rows = _rows(apply_sample_inputs(load_dat(str(VSM)), {"molar_mass": 999.0}))
-    hits = _find(rows, "molar_mass")
+    hits = _find(rows, "molar mass")
     assert hits and "999.0" in hits[0]
     assert "not from the file" in hits[0].lower()
 
 
 def test_the_two_cases_do_not_render_identically():
-    header = _find(_rows(load_dat(str(VSM))), "molar_mass")[0]
+    header = _find(_rows(load_dat(str(VSM))), "molar mass")[0]
     typed = _find(_rows(apply_sample_inputs(load_dat(str(VSM)), {"molar_mass": 200.0})),
-                  "molar_mass")[0]
+                  "molar mass")[0]
     assert header != typed, "same number, different origin -- the table must distinguish them"

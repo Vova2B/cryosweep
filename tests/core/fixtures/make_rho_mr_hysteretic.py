@@ -29,6 +29,23 @@ Files (all channels share one time axis, 90 s per reading):
 * `rho_mr_nozero_synth.dat` - as the FM file but every field reading is offset by 0.1 T from a
   grid point, so no branch has a reading at |B| <= 50 Oe (the return stops at +0.1 T): rho(0)
   must fall back to a per-branch interpolation to B = 0 and be flagged.
+* `rho_mr_dwell_synth.dat` - as the FM file, but the return arrives at B = 0 with a reading at
+  +3 Oe and then dwells at 0 T for DWELL_N more readings (field jitter -2, +1, 0 Oe). During the
+  dwell the remanent magnetisation of Bridge 1 relaxes (magnetic viscosity,
+  M(t) = M_arr * [1 - VISC * ln(1 + n)] after n readings), so its pickup moves; Bridge 2
+  (paramagnet) does not relax. The time-reversal mirror of the down branch's zero-field reading
+  (taken mid-sweep) is the return's ARRIVAL at 0, not the relaxed dwell reading that happens to
+  lie nearest 0 Oe: the two rho(0) baselines differ on Bridge 1 and agree on Bridge 2.
+* `rho_mr_noreturn0_synth.dat` - as the FM file, but the return stops at -0.625 T: no return
+  reading at or across B = 0, so rho(0) (either baseline) is missing.
+* `rho_mr_steep_synth.dat` - Bridge 1 only (Bridge 2 flat): the FM loop plus a hysteretic but
+  time-reversal-even domain term that is steep through B = 0 on the down branch,
+  steep_down(B) = STEEP_AMP * R0 * tanh(-B / STEEP_W) * exp(-(B / STEEP_B0)^2) and, on the
+  return, steep_return(B) = steep_down(-B) (zero at B = 0 and at saturation, so the true even
+  rho(0) is still R0). The down branch is offset by STEEP_OFFSET_T (readings at +0.21 and
+  -0.04 T bracket 0; the nearest reading, -0.04 T = 400 Oe, is inside the 500 Oe tolerance),
+  so the nearest-reading down(0) carries steep_down(-0.04 T) and the interpolated one only the
+  chord error - both computable from `steep_down` (the oracle in the tests).
 
 The resistivity column is written in Ohm-m with unset header geometry, so the analyzer's
 rho (Ohm*cm) is 100 x the resistance values below; the tests compare ratios.
@@ -53,6 +70,13 @@ W = 0.1                 # T, reversal width
 DRIFT_PER_S = 0.003 / 3600.0   # 0.3 % of R0 per hour
 NOISE = 2.0e-5          # fraction of R0
 PM_QUAD = 0.002         # paramagnet: mr_even = PM_QUAD*B^2 -> +5 % at 5 T
+DWELL_N = 3             # dwell readings at 0 T after the return arrives (dwell file)
+DWELL_FIELDS_T = (0.0003, -0.0002, 0.0001, 0.0)   # arrival + dwell jitter (3, -2, 1, 0 Oe)
+VISC = 0.05             # remanent relaxation per ln(1 + n) during the dwell (Bridge 1)
+STEEP_AMP = 0.25        # steep-file domain term amplitude (fraction of R0)
+STEEP_W = 0.5           # T, its tanh width (slope at 0: STEEP_AMP / STEEP_W per T)
+STEEP_B0 = 0.3          # T, Gaussian envelope: gone at saturation (drift fit unaffected)
+STEEP_OFFSET_T = -0.04  # down-branch grid offset in the steep file
 OUT = pathlib.Path(__file__).resolve().parent
 
 
@@ -72,8 +96,22 @@ def _magnetisation(B, branch):
     return np.tanh(B / W)          # virgin
 
 
-def _fm(B, branch, t, rng):
-    odd = ALPHA * R0 * (R0H * B + RS * _magnetisation(B, branch))
+def _magnetisation_dwell(B, n):
+    """Remanent state of the return branch, relaxed for n readings after arriving at 0 T."""
+    return _magnetisation(B, "up") * (1.0 - VISC * np.log1p(n))
+
+
+def steep_down(B):
+    """Steep-file domain term on the down branch (fraction of R0); the return carries
+    steep_down(-B), its time-reversal mirror."""
+    B = np.asarray(B, float)
+    return STEEP_AMP * np.tanh(-B / STEEP_W) * np.exp(-(B / STEEP_B0) ** 2)
+
+
+def _fm(B, branch, t, rng, dwell_n=None):
+    M = (_magnetisation(B, branch) if dwell_n is None
+         else _magnetisation_dwell(B, dwell_n))
+    odd = ALPHA * R0 * (R0H * B + RS * M)
     return (R0 * (1.0 + mr_even_fm(B)) + odd + DRIFT_PER_S * R0 * t
             + NOISE * R0 * rng.standard_normal(B.size))
 
@@ -95,7 +133,7 @@ Comment,Time Stamp (sec),Status (code),Temperature (K),Magnetic Field (Oe),Sampl
 """
 
 
-def _write(name, legs, seed, with_pm=True):
+def _write(name, legs, seed, with_pm=True, steep=False):
     """legs = [(fields_T, branch), ...] in time order."""
     rng = np.random.default_rng(seed)
     B = np.concatenate([np.asarray(f, float) for f, _ in legs])
@@ -106,6 +144,12 @@ def _write(name, legs, seed, with_pm=True):
         m = br == b
         if m.any():
             r1[m] = _fm(B[m], b, t[m], rng)
+    m = br == "dwell"                       # after the return's arrival: relaxing remanence
+    if m.any():
+        r1[m] = _fm(B[m], "dwell", t[m], rng, dwell_n=np.arange(1, int(m.sum()) + 1))
+    if steep:
+        r1 = r1 + R0 * np.where(br == "down", steep_down(B),
+                                np.where(br == "up", steep_down(-B), 0.0))
     r2 = _pm(B, t, rng) if with_pm else np.full(B.size, R0)
     Tk = T_HELD + 0.01 * rng.standard_normal(B.size)
     lines = [_HEADER.format(title=name)]
@@ -122,6 +166,7 @@ def _grid(a, b, step):
 VIRGIN = _grid(0.0, 5.0, 0.625)
 DOWN = _grid(4.75, -5.0, 0.25)
 RETURN = _grid(-4.375, 0.0, 0.625)
+STEEP_DOWN = np.concatenate([np.round(_grid(4.75, -4.75, 0.25) + STEEP_OFFSET_T, 6), [-5.0]])
 
 
 def main():
@@ -136,6 +181,16 @@ def main():
            [(VIRGIN[1:] - off, "virgin"),
             (np.concatenate([_grid(4.85, -4.9, 0.25), [-5.0]]), "down"),
             (_grid(-4.275, 0.1, 0.625), "up")], seed=14)
+    # appended last so the files above keep their random streams byte for byte
+    _write("rho_mr_dwell_synth",
+           [(VIRGIN, "virgin"), (DOWN, "down"),
+            (np.concatenate([RETURN[:-1], DWELL_FIELDS_T[:1]]), "up"),
+            (np.asarray(DWELL_FIELDS_T[1:1 + DWELL_N]), "dwell")], seed=15)
+    _write("rho_mr_noreturn0_synth",
+           [(VIRGIN, "virgin"), (DOWN, "down"), (RETURN[:-1], "up")], seed=16)
+    _write("rho_mr_steep_synth",
+           [(VIRGIN, "virgin"), (STEEP_DOWN, "down"), (RETURN, "up")], seed=17,
+           with_pm=False, steep=True)
 
 
 if __name__ == "__main__":

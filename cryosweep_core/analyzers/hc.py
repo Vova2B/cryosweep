@@ -7,12 +7,24 @@ from cryosweep_core.io.columns import canonicalize_columns
 from cryosweep_core.io.loader import load_dat
 from cryosweep_core.fitting.heat_capacity import (fit_lowt_models, fit_full_range,
                                                   fit_schottky, fit_delta_h_overlay,
-                                                  LOWT_LATTICE_KEYS)
+                                                  fit_lowt_ladder, LOWT_LATTICE_KEYS,
+                                                  lowt_verdict_phrase)
 from cryosweep_core.fitting.transitions import fit_transition, compare_transition_forms
+from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Result, FitResult, Provenance, Gate
 from cryosweep_core.registry import Need
 
 _LOWT_MAX_K = 10.0
+
+class Capability(BaseModel):
+    """One analysis this result can or cannot provide (0.8.0, D14; same shape as the
+    resistivity/ACMS Capability). `remedy` is set only where a user input makes it applicable."""
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    applicable: bool
+    reason: str = ""
+    remedy: dict[str, str] = {}
+
 
 class HCData(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -46,6 +58,15 @@ class HCData(BaseModel):
     entropy_extrapolated: bool = False
     entropy_lattice_source: str | None = None
     entropy_rln_suggestion: dict | None = None
+    # --- 2026-11-14 review D3b additive fields (declared LAST: append-only JSON key order).
+    # Low-T fit-window ladder for the CHOSEN model (fitting.heat_capacity.fit_lowt_ladder):
+    # rung 0 is the published window; spreads are max-min over resolved rungs, None (never
+    # 0.0) with fewer than two. A spread is NOT an error bar -- it sits beside fit.sigma. ---
+    lowt_ladder: list[dict] | None = None
+    gamma_spread: float | None = None           # J/(mol*K^2)
+    theta_D_spread_k: float | None = None       # K; None for a non-lattice chosen model
+    # --- 0.8.0 D14 additive field (declared LAST: append-only JSON key order) ---
+    capabilities: list[Capability] = []
 
 def _sha256(path):
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()[:16] if path else ""
@@ -263,6 +284,95 @@ def _reference_lattice_cp(path, full_temperature):
     return lat.tolist()
 
 
+def _with_caps(data: dict) -> dict:
+    data["capabilities"] = _hc_capabilities(data, len(data.get("field_groups") or []))
+    return data
+
+
+def _withhold(obj: dict, names) -> set:
+    """Null `names` in obj['params'] / obj['sigma'], keep the originals under obj['withheld'].
+    Returns the set actually withheld."""
+    params = obj.get("params") or {}
+    # An undefined value (theta_D with beta <= 0: NaN) is not withheld -- there is no number
+    # to keep; it stays null and `declined_reasons` says why.
+    names = [k for k in names if isinstance(params.get(k), (int, float))
+             and np.isfinite(params[k])]
+    if not names:
+        return set()
+    sigma = obj.get("sigma") or {}
+    w = obj.setdefault("withheld", {"params": {}, "sigma": {}})
+    for k in names:
+        w["params"][k] = params[k]
+        w["sigma"][k] = sigma.get(k)
+        params[k] = None
+        if k in sigma:
+            sigma[k] = None
+    if "theta_D" in names and "theta_D" in obj:
+        obj["theta_D"] = None
+    return set(names)
+
+
+def _hc_capabilities(data: dict, n_groups: int) -> list[dict]:
+    """What this HC result provides (D14), read from the published (post-decline) JSON so a
+    withheld theta_D is reported as not available, with the reason the fit gives."""
+    fit = data.get("fit") or {}
+    model = data.get("model")
+    chosen = next((f for f in data.get("lowt_fits") or [] if f.get("key") == model), {})
+    th = (fit.get("params") or {}).get("theta_D")
+    th_ok = isinstance(th, (int, float)) and np.isfinite(th)
+    why = (chosen.get("declined_reasons") or {}).get("theta_D")
+    if not th_ok and not why:
+        why = ("theta_D withheld by the decline rule (see fit.quality_flags)"
+               if "theta_D" in (chosen.get("declined") or []) else "theta_D not determined")
+    ent_ok = bool(data.get("entropy_available"))
+    caps = [Capability(name="lowt_fit", applicable=bool(fit),
+                       reason=f"low-T Cp/T vs T^2 fit, model {model}" if fit else "no low-T fit"),
+            Capability(name="debye_theta_D", applicable=th_ok,
+                       reason=("theta_D from beta (n = header ATOMS)" if th_ok and data.get("n_atoms_available")
+                               else "theta_D from beta with n = 1 (no ATOMS in header; scales as n^(1/3))"
+                               if th_ok else why)),
+            Capability(name="full_fit", applicable=bool(data.get("full_fit_available")),
+                       reason=data.get("full_fit_reason") or (
+                           "full-range Debye+Einstein fit" if data.get("full_fit_available")
+                           else "full-range fit not run")),
+            Capability(name="entropy", applicable=ent_ok,
+                       reason=data.get("entropy_reason") or (
+                           "S(T) by integrating Cp/T" if ent_ok else "entropy not computed")),
+            Capability(name="multi_field", applicable=n_groups > 1,
+                       reason=f"{n_groups} field groups" if n_groups > 1
+                       else "one field setpoint in this file")]
+    return [c.model_dump(mode="json") for c in caps]
+
+
+def _withhold_declined(data: dict) -> dict:
+    """Decline rather than fabricate, at the JSON boundary (2026-11-14 review D3; owner:
+    heat capacity is no exception). A parameter whose sigma >= |value|, whose sigma is not
+    finite, or that sits on a search bound is null in params/sigma and kept under
+    `withheld`. Internally the analyzer keeps the full parameter sets: the entropy
+    extrapolation and the lattice subtraction evaluate the MODEL, they do not publish it."""
+    for f in data.get("lowt_fits") or []:
+        _withhold(f, f.get("declined") or [])
+    for g in data.get("field_groups") or []:
+        for f in g.get("fits") or []:
+            _withhold(f, f.get("declined") or [])
+    fit = data.get("fit")
+    lowt_out = set()
+    if fit:
+        names = [fl[:-len("_unresolved")] for fl in fit.get("quality_flags") or []
+                 if fl.endswith("_unresolved")]
+        lowt_out = _withhold(fit, names)
+    ff = data.get("full_fit")
+    full_out = _withhold(ff, ff.get("declined") or []) if ff and ff.get("ok") else set()
+    comp = data.get("comparison") or {}
+    for k in ("gamma", "theta_D"):
+        if k in comp:
+            if k in lowt_out:
+                comp[k]["lowt"] = None
+            if k in full_out:
+                comp[k]["full"] = None
+    return data
+
+
 class HCAnalyzer:
     probe = "heatcapacity"
     needs = (Need("n_atoms", scope="header", required=False),)
@@ -327,9 +437,30 @@ class HCAnalyzer:
                           warnings=warnings + ["low-T fit failed for all models"],
                           data={"probe": "heatcapacity", "reason": "all low-T fits failed"}, provenance=prov)
         chosen_key = fitset["chosen_key"]
+        # Fit-window ladder (review D3b), default-on like the Curie-Weiss ladder. Its flags
+        # ride on the published fit (FitResult is frozen: copy). Annotation + warning only --
+        # status/confidence untouched (owner Q4: HC quality issues warn, status stays).
+        lad = fit_lowt_ladder(Tk[low], Ck[low], chosen_key, n_atoms)
+        if lad["flags"]:
+            fit = fit.model_copy(update={"quality_flags": [*fit.quality_flags, *lad["flags"]]})
+        # The warning quotes the sigma the flag tested (sigma_max over resolved rungs), so the
+        # verdict can be reproduced from the text; the fit's own sigma stays in the fit table.
+        for _tag, _vkey, _unit, _fmt in (("gamma", "gamma", "J/mol·K²", "%.2g"),
+                                         ("θ_D", "theta_D_k", "K", "%.3g")):
+            _flag = ("gamma" if _tag == "gamma" else "theta_D") + "_window_sensitive"
+            _v = lad["verdicts"].get(_vkey)
+            if _flag in lad["flags"] and _v:
+                _tops = [r["t_max_k"] for r in lad["rungs"]]
+                warnings.append(
+                    f"low-T {_tag} is window-sensitive across the fit-window ladder "
+                    f"(T_max {min(_tops):.3g}–{max(_tops):.3g} K): "
+                    + lowt_verdict_phrase(_v, _unit, _fmt)
+                    + f" (flag {_flag}). The spread is not an error bar; see lowt_ladder")
         hd = HCData(probe="heatcapacity", temperature=Tk[low].tolist(), cp=Ck[low].tolist(),
                     cp_over_t=(Ck[low] / Tk[low]).tolist(), t_squared=(Tk[low] ** 2).tolist(),
                     field_setpoint=field_sp, fit=fit, model=chosen_key, lowt_fits=fitset["fits"])
+        hd.lowt_ladder = lad["rungs"] or None
+        hd.gamma_spread = lad["gamma_spread"]; hd.theta_D_spread_k = lad["theta_D_spread_k"]
         hd.n_atoms = n_atoms_header                       # real n (None if header had no ATOMS)
         hd.n_atoms_available = n_atoms_available
         fg, cross_warn = _build_field_groups(T_all, C_all, F_all, hccfg, n_atoms, _lo, _hi)
@@ -372,7 +503,9 @@ class HCAnalyzer:
                 curve_max = None
             full = fit_full_range(Tg, Cg, init=init, fixed=dict(hccfg.full_fixed),
                                   fit_min_k=hccfg.full_fit_min_k, fit_max_k=hccfg.full_fit_max_k,
-                                  seed=seed, curve_max_k=curve_max)
+                                  seed=seed, curve_max_k=curve_max,
+                                  rel_sigma=hccfg.identifiability_rel_sigma,
+                                  bound_rail_frac=hccfg.bound_rail_frac)
             if not full.get("ok"):
                 warnings.append(f"full-range fit failed: {full.get('reason','')}")
             elif full.get("r2") is not None and full["r2"] < hccfg.full_min_r2:
@@ -465,6 +598,7 @@ class HCAnalyzer:
         conf = min(1.0, fit.r2) if fit.r2 else 0.5
         beta = fit.params.get("beta")
         is_lattice = chosen_key in LOWT_LATTICE_KEYS
+        hc_parts = {"detector": 1.0, "segmentation": 1.0, "fit": fit.r2}
         if beta is not None and beta <= 0 and is_lattice:
             # Debye lattice model with non-physical beta<=0 -> inadequate; theta_D is NaN.
             warnings.append("β≤0: Debye lattice model inadequate (low-T upturn); "
@@ -474,11 +608,15 @@ class HCAnalyzer:
             # spin-fluctuation model legitimately can have beta<=0: good fit, theta_D unextractable.
             warnings.append("β≤0: lattice Debye θ_D not extractable; "
                             "low-T Cp is spin-fluctuation-dominated")
-            status = "ok" if conf >= cfg.confidence_min else "low_confidence"
+            status, why = status_from_confidence(conf, cfg.confidence_min, hc_parts)
+            warnings.extend(why)
         else:
-            status = "ok" if conf >= cfg.confidence_min else "low_confidence"
+            status, why = status_from_confidence(conf, cfg.confidence_min, hc_parts)
+            warnings.extend(why)
         if fit.params.get("gamma", 0.0) < 0:
             warnings.append("γ<0: unphysical electronic (Sommerfeld) coefficient")
         return Result(status=status, confidence=conf,
                       confidence_parts={"detector": 1.0, "segmentation": 1.0, "fit": fit.r2},
-                      warnings=warnings, data=hd.model_dump(mode="json"), provenance=prov)
+                      warnings=warnings,
+                      data=_with_caps(_withhold_declined(hd.model_dump(mode="json"))),
+                      provenance=prov)

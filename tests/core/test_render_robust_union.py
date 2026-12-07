@@ -30,7 +30,8 @@ VSM_N_REAL = real_data("vsm")          # None when the local-only file is unavai
 RES_DAT = real_data("res")
 MPMS_REAL = real_data("mpms")
 
-STYLE = GlobalStyle()
+# robust_view is off by default since 2026-11-14 (owner); these tests are about it.
+STYLE = GlobalStyle(robust_view=True)
 
 
 # ---------------------------------------------------------------- helpers

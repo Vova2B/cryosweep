@@ -112,10 +112,12 @@ def test_the_view_brackets_the_reference_even_when_data_hugs_it():
 
 
 def test_explicit_linear_yscale_keeps_the_old_suppression():
+    # robust_view is off by default since 2026-11-14 (owner): this test is about the
+    # robust-view geometry / mechanism, so it opts in explicitly.
     # A user-set linear axis keeps the pre-#16 data-driven view: 1.0 falls out of view on
     # this fixture and the label must not be drawn on blank canvas outside the axes.
     fig = render_kind(_run(FX / "tto_synth.dat"), "tto_lorenz_t", PlotSpec(yscale="linear"),
-                      GlobalStyle())
+                      GlobalStyle(robust_view=True))
     ax = fig.axes[0]
     assert ax.get_ylim()[0] > 1.0                     # premise: 1.0 really is out of view
     assert _refline_labels(ax) == []

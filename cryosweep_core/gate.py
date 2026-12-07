@@ -1,6 +1,8 @@
 from __future__ import annotations
 from dataclasses import dataclass
 
+from cryosweep_core.remedy import remedy_for
+
 @dataclass
 class GateDecision:
     satisfied: bool
@@ -16,7 +18,7 @@ class MetaGate:
     def check(self, need) -> GateDecision:
         if need.key == "molar_mass" and self.molar_mass is None:
             return GateDecision(False, "no MOLWGHT in header",
-                                {"flag": "--molar-mass", "example": "--molar-mass 945.68"})
+                                remedy_for("molar_mass", "945.68"))
         return GateDecision(True)
 
     def may_normalize(self, column, already_normalized) -> bool:

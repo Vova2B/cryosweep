@@ -48,7 +48,10 @@ def test_fit_lines_wear_their_field_groups_colour():
         # the display tag rounds the setpoint; recover it the same way
         from cryosweep_core.plotting.catalog import fmt_field_setpoint
         tag = fmt_field_setpoint(float(field))
-        assert to_rgba(ln.get_color()) == gcol[tag], (ln.get_label(), tag)
+        # figure request 1a: a fit its own markers hide is redrawn in a contrast colour; the field
+        # group's colour stays on it as the pairing
+        paired = getattr(ln, "_cryosweep_series_color", ln.get_color())
+        assert to_rgba(paired) == gcol[tag], (ln.get_label(), tag)
 
 
 def test_models_are_distinguished_by_linestyle_and_named_in_legend():

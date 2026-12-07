@@ -20,7 +20,8 @@ def test_journal_widgets_exist_with_defaults(qapp):
     assert p._legend_on.isChecked() is s.legend_on                # True
     assert p._legend_loc.currentText() == s.legend_loc            # "best"
     assert p._legend_frame.isChecked() is s.legend_frame          # False
-    assert p._connect_lines.isChecked() is s.connect_lines        # True
+    from PySide6.QtCore import Qt                                 # None = auto -> partial (O6i G1)
+    assert p._connect_lines.checkState() == Qt.PartiallyChecked and s.connect_lines is None
     assert p._thousands.isChecked() is s.thousands_sep            # False
     assert p._spine_w.value() == 0.0                              # 0.0 shows "auto" (None)
     assert p._fit_color.currentText() == "(auto)"                 # None -> "(auto)"

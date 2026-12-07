@@ -10,6 +10,24 @@ from cryosweep_core.config import RunConfig
 from cryosweep_core.io.export import export_result
 from cryosweep_core.io.loader import load_dat
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FX = pathlib.Path("tests/core/fixtures")
 
 
@@ -65,12 +83,15 @@ def test_long_csv_header_18_columns_std_appended_last(tmp_path):
     r = _run(FX / "tto_powerlaw_synth.dat")
     out = export_result(r, str(tmp_path / "sample"))
     with open(out["tto"]) as f:
-        header = next(csv.reader(f))
+        header = next(_R(f))
     assert len(header) == 18                              # closed O6: 15 -> 18, appended
-    assert header[-3:] == ["kappa_e_std", "kappa_ph_std", "lorenz_ratio_std"]
-    assert header[:15] == ["field_oe", "direction", "T", "kappa", "kappa_std", "seebeck",
-                           "seebeck_std", "rho_ohm_m", "rho_std", "zt", "zt_std", "kappa_e",
-                           "kappa_ph", "lorenz_ratio", "power_factor"]
+    # 0.8.0: units in the headers (export contract 1)
+    assert header[-3:] == ["kappa_e_std (W/(K*m))", "kappa_ph_std (W/(K*m))", "lorenz_ratio_std"]
+    assert header[:15] == ["field (Oe)", "direction", "temperature (K)", "kappa (W/(K*m))",
+                           "kappa_std (W/(K*m))", "seebeck (uV/K)", "seebeck_std (uV/K)",
+                           "rho (Ohm*m)", "rho_std (Ohm*m)", "zt", "zt_std",
+                           "kappa_e (W/(K*m))", "kappa_ph (W/(K*m))", "lorenz_ratio",
+                           "power_factor (W/(K^2*m))"]
 
 
 def test_gate_file_rel_sigma_oracles(tto_real_path):

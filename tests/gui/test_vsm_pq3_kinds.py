@@ -111,7 +111,9 @@ def test_ramp_key_curves_subset_survives_reconcile(qapp):
 
 def test_single_ramp_stale_ramp_key_reset_but_entry_kept(qapp, vsm_path):
     # on a single-ramp real file the only series key is "curve"; a stale "curve:r1" subset
-    # is reset to None by reconcile, but the entry itself survives (kind known).
+    # is dropped but the entry itself survives (kind known). R9 round 7: core reconcile is
+    # strict (explicit layouts: none left -> curves=[], nothing drawn); the GUI automatic
+    # restore resets it to the kind's defaults (curves=None), never an empty card.
     from cryosweep_gui.main_window import MainWindow
     win = MainWindow(); win.load_path(str(vsm_path))
     tab = _vsm_synth_tab(win)
@@ -120,4 +122,9 @@ def test_single_ramp_stale_ramp_key_reset_but_entry_kept(qapp, vsm_path):
     reconciled = reconcile_layout(PlotLayout.model_validate(layout.model_dump()),
                                   tab._last_result, reg)
     mt = next(e for e in reconciled.plots if e.kind == "vsm_moment_t")
-    assert mt.spec.curves is None                              # stale ramp key dropped
+    assert mt.spec.curves == []                                # stale ramp key dropped
+    auto, notes = tab._auto_restore_curves(PlotLayout.model_validate(layout.model_dump()),
+                                           tab._last_result)
+    mt = next(e for e in reconcile_layout(auto, tab._last_result, reg).plots
+              if e.kind == "vsm_moment_t")
+    assert mt.spec.curves is None and notes                    # auto-restore: defaults + note

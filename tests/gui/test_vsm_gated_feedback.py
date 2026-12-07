@@ -107,7 +107,8 @@ def test_banner_names_the_box_not_only_the_cli_flag(qapp, gated_vsm_result):
 
 
 def test_banner_format_unchanged_for_a_gate_without_a_field_label(qapp):
-    """Probes whose gates carry no GUI label keep the existing rendering byte-for-byte."""
+    """Repinned O6f (owner decision Q18a, VERIFY-O6GUI defect 1): a gate with no GUI label
+    shows its reason only -- the CLI flag/example tail is never shown in the GUI."""
     from cryosweep_core.result import Gate, Provenance, Result
     from cryosweep_gui.status_banner import StatusBanner
     r = Result(status="gated", confidence=0.5, data={},
@@ -116,4 +117,5 @@ def test_banner_format_unchanged_for_a_gate_without_a_field_label(qapp):
                provenance=Provenance(file="x.dat", sha256="ab", app_version="t", config={}))
     b = StatusBanner()
     b.show_result(r)
-    assert "gated[hall_channel]: no channel → flag=--hall-channel example=--hall-channel 1" in b.text()
+    assert "gated[hall_channel]: no channel" in b.text()
+    assert "--hall-channel" not in b.text() and "flag=" not in b.text()

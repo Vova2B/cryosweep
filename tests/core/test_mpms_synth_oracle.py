@@ -9,7 +9,7 @@ from cryosweep_core.registry import build_default_registry
 
 # Ground truth — MUST match tests/core/fixtures/make_mpms.py
 _C, _THETA, _MOLAR, _MASS_MG = 1.5, -30.0, 200.0, 10.0
-_MU_EFF = 2.827 * (_C ** 0.5)
+_MU_EFF = 2.82787 * (_C ** 0.5)
 
 def test_mpms_synth_bare_csv_loads(mpms_synth_path):
     rt = load_dat(str(mpms_synth_path))

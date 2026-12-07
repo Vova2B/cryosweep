@@ -4,15 +4,33 @@ from cryosweep_core.io.loader import load_dat
 from cryosweep_core.io.export import export_result
 from cryosweep_core.config import RunConfig
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FIX = pathlib.Path(__file__).parent / "fixtures" / "vsm_synth.dat"
 
 def test_export_csv_and_sidecar(tmp_path):
     rt = load_dat(FIX); res = VSMAnalyzer().analyze(rt, RunConfig.load())
     out = export_result(res, tmp_path / "vsm", fmt="csv")
     points = pathlib.Path(out["points"])
-    rows = list(csv.DictReader(points.open()))
+    rows = list(_DR(points.open()))
     assert "temperature (K)" in rows[0] and "inv_chi (mol*Oe/emu)" in rows[0]
-    fitp = list(csv.DictReader(pathlib.Path(out["fit_params"]).open()))
+    fitp = list(_DR(pathlib.Path(out["fit_params"]).open()))
     assert any(r["param"] == "C" for r in fitp)
     assert all("value" in r and "sigma" in r for r in fitp)
     meta = json.loads(pathlib.Path(out["meta"]).read_text())
@@ -26,11 +44,11 @@ def test_export_hc_points(tmp_path, hc_path):
     # HC-specific exporter now produces 5 tables
     for key in ("fit_params", "comparison", "model_curves", "points", "meta"):
         assert key in out and pathlib.Path(out[key]).exists()
-    rows = list(csv.DictReader(pathlib.Path(out["points"]).open()))
+    rows = list(_DR(pathlib.Path(out["points"]).open()))
     hdr = rows[0]
     assert "temperature (K)" in hdr
     assert "cp (J/(mol*K))" in hdr
-    fitp = list(csv.DictReader(pathlib.Path(out["fit_params"]).open()))
+    fitp = list(_DR(pathlib.Path(out["fit_params"]).open()))
     # theta_D appears in low-T model params column
     assert any(r["param"] == "theta_D" for r in fitp)
 
@@ -48,7 +66,7 @@ def test_export_cw_ladder_columns_appended(tmp_path):
     rt = load_dat(FIX); res = VSMAnalyzer().analyze(rt, RunConfig.load())
     assert res.data.get("cw_ladder")                      # vsm_synth carries a ladder
     out = export_result(res, tmp_path / "vsm", fmt="csv")
-    fitp = list(csv.DictReader(pathlib.Path(out["fit_params"]).open()))
+    fitp = list(_DR(pathlib.Path(out["fit_params"]).open()))
     hdr = list(fitp[0].keys())
     assert hdr[:4] == ["param", "value", "sigma", "unit"]           # existing first
     assert hdr[4:] == ["rung_tmin_k", "r2", "n_points",
@@ -87,10 +105,10 @@ def test_fit_params_csv_distinguishes_sigma_from_spread_and_is_not_ragged(tmp_pa
     rt = load_dat(FIX); res = VSMAnalyzer().analyze(rt, RunConfig.load())
     out = export_result(res, tmp_path / "vsm", fmt="csv")
     path = pathlib.Path(out["fit_params"])
-    rows = list(csv.reader(path.open()))
+    rows = list(_R(path.open()))
     # F9: ragged-free — one field count for the whole file
     assert len({len(r) for r in rows}) == 1, {len(r) for r in rows}
-    fitp = list(csv.DictReader(path.open()))
+    fitp = list(_DR(path.open()))
     # F2: the sigma cell says what family it is, on EVERY row that has one
     theta = next(r for r in fitp if r["param"] == "theta")
     assert theta["sigma_kind"] == "fit_scatter_stat"

@@ -73,13 +73,16 @@ def test_the_remedy_clause_is_dropped_on_a_probe_with_no_inputs():
 
 
 def test_other_probes_keep_the_remedy_clause():
-    # Additive only: the clause must be untouched for every probe that HAS input fields.
+    # Repinned O6f (GUI review D12): the clause now appears only where the core's
+    # capability carries a structured remedy, and it names that box.
+    from cryosweep_core.remedy import remedy_for
     from cryosweep_gui.output_panel import _capability_hint
     data = {"probe": "hall",
             "capabilities": [{"name": "mobility", "applicable": False,
-                              "reason": "no longitudinal channel"}]}
+                              "reason": "no longitudinal channel",
+                              "remedy": remedy_for("long_channel")}]}
     assert _capability_hint(data) == ("Not computed — mobility: no longitudinal channel."
-                                      "   Set the required inputs in the panel at left.")
+                                      "   Enter “Longitudinal channel” in the panel at left.")
 
 
 def test_window_builds_a_tto_tab(qapp):
@@ -120,8 +123,8 @@ def test_flatten_rows_reports_per_curve_and_scalar_quantities():
     assert rows["PF @ T_high"].endswith("W/(K²·m)")                # spec oracle scalar, surfaced
     # The error-row count is shown ONCE: the generic scalar walker already emits it, and the
     # TTO branch used to add a second "error rows" row carrying the same number.
-    assert rows["n_error_rows"] == "3"
-    assert "error rows" not in rows
+    assert rows["error rows"] == "3"
+    assert [k for k, _v in flatten_rows(_tto_data())].count("error rows") == 1
 
 
 def test_flatten_rows_emits_nothing_tto_specific_for_another_probe():
@@ -153,7 +156,7 @@ def test_flatten_rows_survives_a_result_with_no_rrr_and_no_zt():
     rows = dict(flatten_rows(d))                                  # must not raise
     assert "RRR" not in rows and "classification" not in rows
     assert not any(k.startswith("ZT peak") for k in rows)
-    assert rows["n_error_rows"] == "0"
+    assert rows["error rows"] == "0"
 
 
 def test_real_file_loads_into_the_tto_tab(qapp, tto_real_path):
@@ -364,6 +367,7 @@ def test_row_heights_follow_a_stretch_column_that_shrinks_without_a_view_resize(
     panel.resize(800, 600)
     panel.show()
     tbl = panel.table
+    tbl.setVisible(True)        # 0.8.0: an empty table is hidden until rows are shown
     tbl.setRowCount(1)
     tbl.setItem(0, 0, QTableWidgetItem("field"))
     tbl.setItem(0, 1, QTableWidgetItem(" ".join(["x"] * 40)))

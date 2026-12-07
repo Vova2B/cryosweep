@@ -22,7 +22,7 @@ def write_vsm(path, C=0.5, theta=-10.0, field=1000.0, mass_mg=5.0, molar=200.0, 
         lines.append(f"{t:.6f},{field:.4f},{m:.8e},{abs(m)*1e-4:.2e}\n")
     with open(path, "w") as f:
         f.writelines(lines)
-    return {"C": C, "theta": theta, "field": field, "mass_mg": mass_mg, "molar": molar, "mu_eff": 2.827 * (C ** 0.5)}
+    return {"C": C, "theta": theta, "field": field, "mass_mg": mass_mg, "molar": molar, "mu_eff": 2.82787 * (C ** 0.5)}
 
 
 def write_vsm_mh_only(path, temps=(2.0, 30.0), h_max=50000.0, n=60, mass_mg=5.0, molar=200.0,

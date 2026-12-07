@@ -68,7 +68,7 @@ def test_hall_ui_state_ok(qapp, hall_path):
     assert tab.output.last_figure is not None
     assert tab.export_btn.isEnabled() and tab.saveplot_btn.isEnabled()
     rows = {tab.output.table.item(i, 0).text() for i in range(tab.output.table.rowCount())}
-    assert any("hall_channel" in r for r in rows)
+    assert any("Hall channel" in r for r in rows)
 
 def test_hall_geometry_sign_flips_R_H(qapp, hall_path):
     from cryosweep_gui.main_window import MainWindow

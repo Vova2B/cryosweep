@@ -13,6 +13,24 @@ import pytest
 from cryosweep_core.config import RunConfig
 from cryosweep_core.io.loader import load_dat
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FX = pathlib.Path("tests/core/fixtures")
 
 
@@ -299,10 +317,10 @@ def test_the_declined_bound_pinned_fit_leaves_every_csv_kappa_ph_cell_blank(tmp_
     import csv as _csv
     out = export_result(_run(FX / "tto_deltat_synth.dat"), tmp_path / "d")
     with open(out["tto_summary"], newline="") as f:
-        row = next(iter(_csv.DictReader(f)))
+        row = next(iter(_DR(f)))
     for col in ("kappa_ph_n", "kappa_ph_n_sigma", "kappa_ph_n_spread", "kappa_ph_n_loglog",
                 "kappa_ph_n_method_delta", "kappa_ph_b", "kappa_ph_r2",
-                "kappa_ph_window_k_max", "kappa_ph_flags"):
+                "kappa_ph_window_max (K)", "kappa_ph_flags"):
         assert row[col] == "", col
 
 

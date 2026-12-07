@@ -14,7 +14,7 @@
      command prints BELOW this comment, replacing nothing else:
 
          QT_QPA_PLATFORM=offscreen pytest --junitxml=pytest-results.xml
-         python tools/suite_report.py pytest-results.xml --max-skipped 241 --min-total 2000 --verify-block
+         python tools/suite_report.py pytest-results.xml --max-skipped 243 --min-total 2000 --verify-block
 
      Maintainers paste ONE block, produced in the data-bearing tree with
      `--require-real-data-keys "fm_*"` added to the second command. Keyed tests

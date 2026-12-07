@@ -3,7 +3,20 @@ import numpy as np
 from scipy.optimize import curve_fit
 from cryosweep_core.result import FitResult
 
-_K = {"CGS": 2.827, "SI": 797.8}
+# mu_eff (in mu_B) from the Curie constant: chi_mol = N_A mu_eff^2 mu_B^2 / (3 k_B T) in
+# CGS-emu, so mu_eff = sqrt(3 k_B C / (N_A mu_B^2)) = _K["CGS"] * sqrt(C) with C in
+# emu*K/(mol*Oe). In SI chi_mol = mu0 N_A mu_eff^2 mu_B^2 / (3 k_B T) (m^3/mol), so
+# mu_eff = sqrt(3 k_B C / (mu0 N_A mu_B^2)) with C in m^3*K/mol.
+# Constants: CODATA 2022 (NIST CUU, physics.nist.gov/cuu, checked 2026-11-15):
+#   k_B = 1.380649e-23 J/K (exact), N_A = 6.02214076e23 1/mol (exact),
+#   mu_B = 9.2740100657e-24 J/T (rel. unc. 3.1e-10).
+# mu0 is taken as 4*pi*1e-7 N/A^2, the factor the analyzer's own CGS->SI conversion uses
+# (chi_SI = 4*pi*1e-6 * chi_CGS, analyzers/mag.py), so one sample reports one mu_eff in
+# both unit systems; the measured (post-2019) mu0 differs from it by < 1e-9 relative.
+_K_B, _N_A, _MU_B = 1.380649e-23, 6.02214076e23, 9.2740100657e-24      # SI units
+_MU0 = 4e-7 * np.pi
+_K = {"CGS": float(np.sqrt(3 * (_K_B * 1e7) / (_N_A * (_MU_B * 1e3) ** 2))),  # erg/K, erg/G
+      "SI": float(np.sqrt(3 * _K_B / (_MU0 * _N_A * _MU_B ** 2)))}       # 2.82787, 797.73
 # C = chi*(T-theta). chi_molar (CGS) is emu/(mol*Oe), so C is emu*K/(mol*Oe) — the
 # physically-correct string (reconciled with v1 main.py:4455; the old "emu*K/mol" dropped the
 # per-Oe). SI chi is m^3/mol -> C is m^3*K/mol. Consumers of the old CGS string were updated.
@@ -45,76 +58,84 @@ class CurieWeissModel:
                              fit_range=[float(T.min()), float(T.max())],
                              units={"C": _C_UNIT[unit_system], "theta": "K", "mu_eff": "mu_B"}, quality_flags=[])
         # modified: chi = chi0 + C/(T - theta)
-        # Fitted on chi / median|chi|, then C and chi0 (and their covariance) are scaled back.
-        # Without it the fit depended on the unit system: SI chi is ~1e-5 of CGS chi, the
-        # optimizer's steps were sized for O(1) parameters, and chi0 stuck at its 0.0 start
-        # (measured: theta -173 K in CGS vs -67 K in SI on one file).
+        # Fitted in normalised units (O9): y = chi/s with s = median|chi|, parameters
+        # (C/s, theta, chi0/s). s scales with the unit system, so the problem curve_fit sees
+        # is the same number-for-number in CGS and SI and only the exact factor s differs.
+        # Fitting raw SI chi (~1e-8 m^3/mol) stopped the optimiser early: C came out ~58 %
+        # high and theta ~35 K off while CGS was right. x_scale="jac" evens out C/s (~K)
+        # against theta (~K) and chi0/s (~1). Back-conversion is exact: C = s*C', chi0 =
+        # s*chi0', cov = D cov' D with D = diag(s, 1, s) (the model is linear in C and chi0).
         chi = 1.0 / inv_chi
         s = float(np.median(np.abs(chi)))
-        s = s if np.isfinite(s) and s > 0 else 1.0
-        chi_n = chi / s
-        lin = np.polyfit(T, inv_chi * s, 1)
+        if not (np.isfinite(s) and s > 0.0):
+            raise ValueError("modified Curie-Weiss fit failed: susceptibility is zero or non-finite")
+        y = chi / s
+        lin = np.polyfit(T, 1.0 / y, 1)
         p0 = [abs(1.0 / lin[0]) if lin[0] else 1.0, min(-lin[1] / lin[0] if lin[0] else 0.0, T.min() - 1.0), 0.0]
-        lower = [1e-12, -np.inf, -np.inf]; upper = [np.inf, T.min() - 1e-6, np.inf]
-        popt, pcov = curve_fit(lambda t, C, th, c0: c0 + C / (t - th), T, chi_n, p0=p0, bounds=(lower, upper), maxfev=10000)
-        scale = np.array([s, 1.0, s])
-        c_pinned = bool(popt[0] <= _MOD_C_PINNED_N)          # normalised units, before rescale
-        popt = popt * scale
-        pcov = pcov * np.outer(scale, scale)
+        lower = [1e-12, -np.inf, -np.inf]; upper = [np.inf, T.min() - 1e-6, np.inf]   # C' in K
+        popt_n, pcov_n = curve_fit(lambda t, C, th, c0: c0 + C / (t - th), T, y, p0=p0,
+                                   bounds=(lower, upper), x_scale="jac", maxfev=10000)
+        # C' pinned within three decades of its 1e-12 bound is the bound, not a Curie term
+        # (cw-fit-window 3422513; stricter than the 1 % rail band alone).
+        c_pinned = bool(popt_n[0] <= _MOD_C_PINNED_N)
+        D = np.diag([s, 1.0, s])
+        popt = np.array([popt_n[0] * s, popt_n[1], popt_n[2] * s])
+        pcov = D @ pcov_n @ D
         C, theta, chi0 = map(float, popt)
         mu_eff = k * np.sqrt(C)
-        sig = np.sqrt(np.diag(pcov))
+        with np.errstate(invalid="ignore"):
+            sig = np.sqrt(np.diag(pcov))
         fit_line = 1.0 / (chi0 + C / (T - theta))
-        # Which parameters are measurements. Values stay here (the caller still needs the
-        # fit's own prediction for its curve); decline_modified() nulls the flagged ones.
-        ub = float(T.min()) - 1e-6
-        at_bound = {"C": c_pinned,
-                    "theta": (ub - theta) <= 1e-6 * max(1.0, abs(ub)) + 1e-6,
-                    "chi0": False}
+        params = {"C": C, "theta": theta, "chi0": chi0, "mu_eff": mu_eff}
+        sigma = {"C": float(sig[0]), "theta": float(sig[1]), "chi0": float(sig[2]),
+                 "mu_eff": float(k / (2 * np.sqrt(C)) * sig[0])}
+        # Decline rule (2026-11-14 review D5), same terms as the power law / HC fits: a
+        # parameter on its search bound is `<p>_at_bound`; one whose value or sigma is not
+        # finite, or whose sigma >= |value|, is `<p>_unresolved`. The FitResult keeps the
+        # numbers (frozen float dict); the analyzer nulls them at the JSON boundary.
         flags = []
-        for name, v, sg in zip(("C", "theta", "chi0"), (C, theta, chi0), sig):
-            if at_bound[name]:
-                flags.append(f"{name}_at_bound")
-            elif not np.isfinite(sg) or sg == 0.0 or sg >= abs(v):
+        # theta's upper bound is T_min: a pole at the edge of the data is the bound holding
+        # theta back, not a measured Weiss temperature. Rail band = the repo's
+        # bound_rail_frac convention (config.py, 1 %), its scale floored at 1 K.
+        if upper[1] - theta <= _MCW_RAIL_FRAC * max(1.0, abs(upper[1])):
+            flags.append("theta_at_bound")
+        if c_pinned or C <= lower[0] * s * (1.0 + _MCW_RAIL_FRAC):
+            flags.append("C_at_bound")
+        for name in ("C", "theta", "chi0", "mu_eff"):
+            v, s = params[name], sigma[name]
+            if not (np.isfinite(v) and np.isfinite(s)) or s == 0.0 or s >= abs(v):
                 flags.append(f"{name}_unresolved")
-        return FitResult(model="curie_weiss_modified",
-                         params={"C": C, "theta": theta, "chi0": chi0, "mu_eff": mu_eff},
-                         sigma={"C": float(sig[0]), "theta": float(sig[1]), "chi0": float(sig[2]),
-                                "mu_eff": float(k / (2 * np.sqrt(C)) * sig[0])},
+        return FitResult(model="curie_weiss_modified", params=params, sigma=sigma,
                          covariance=pcov.tolist(), r2=_r2(inv_chi, fit_line), n_points=int(T.size),
                          fit_range=[float(T.min()), float(T.max())],
                          units={"C": _C_UNIT[unit_system], "theta": "K",
                                 "chi0": _CHI0_UNIT[unit_system], "mu_eff": "mu_B"},
                          quality_flags=flags)
 
+
+_MCW_PARAMS = ("C", "theta", "chi0", "mu_eff")
+_MCW_RAIL_FRAC = 0.01   # within 1 % of a search bound counts as "on" it (bound_rail_frac)
+
+
+def modified_cw_declined(quality_flags) -> list[str]:
+    """Which modified-CW parameters the decline rule withholds, in publication order.
+    Any `_at_bound` flag voids the whole fit: the other parameters were fitted conditional
+    on a pinned constraint, not measured. Otherwise each `<p>_unresolved` withholds p, and
+    mu_eff (= k*sqrt(C)) goes with C."""
+    flags = set(quality_flags or [])
+    if any(f.endswith("_at_bound") for f in flags):
+        return list(_MCW_PARAMS)
+    out = {f[:-len("_unresolved")] for f in flags if f.endswith("_unresolved")}
+    if "C" in out:
+        out.add("mu_eff")
+    return [p for p in _MCW_PARAMS if p in out]
+
+
 #: The modified fit's C lower bound is 1e-12 on chi / median|chi|. A real Curie term there
 #: is O(10..1000) (chi ~ 1 over T - theta of tens to hundreds of K); one within three
-#: decades of the bound is pinned to it, not measured (measured: 4e-11 on a 2-20 K window
-#: of a real file, against >= 0.5 on every unwindowed example and real file).
+#: decades of the bound is pinned to it, not measured (seen on a narrow low-T window of a
+#: real file, against >= 0.5 on every unwindowed example).
 _MOD_C_PINNED_N = 1e-9
-
-#: Modified-fit flags that remove a parameter from the report.
-MOD_DECLINE_FLAGS = frozenset(f"{p}_{w}" for p in ("C", "theta", "chi0")
-                              for w in ("unresolved", "at_bound"))
-#: ... and those that also remove its curve: without theta or C there is no prediction.
-MOD_NO_CURVE_FLAGS = frozenset(f for f in MOD_DECLINE_FLAGS if not f.startswith("chi0"))
-
-
-def decline_modified(fr):
-    """Null every modified-fit parameter whose flag declines it -- a pinned or unresolved
-    parameter is not a measurement (same discipline as the resistivity power law and the
-    TTO kappa_ph fit). mu_eff = k sqrt(C) goes with C. Sigma goes with its value."""
-    flags = set(fr.quality_flags)
-    gone = {p for p in ("C", "theta", "chi0")
-            if f"{p}_unresolved" in flags or f"{p}_at_bound" in flags}
-    if "C" in gone:
-        gone.add("mu_eff")
-    if not gone:
-        return fr
-    return fr.model_copy(update={
-        "params": {k: (None if k in gone else v) for k, v in fr.params.items()},
-        "sigma": {k: (None if k in gone else v) for k, v in fr.sigma.items()}})
-
 
 def _r2(y, fit):
     ss_res = float(np.sum((y - fit) ** 2)); ss_tot = float(np.sum((y - np.mean(y)) ** 2))
@@ -127,7 +148,8 @@ _CW_SPREAD_FLOOR_K = 2.0    # closed O2: NOT physics-derived; convergence-noise 
 _CW_RUNG_MARGIN_K = 20.0    # a rung needs a window, not a sliver (code constant, not physics)
 
 
-def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False):
+def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False,
+                  tmax_rungs=None):
     """(primary full-window FitResult with ladder flags attached, ladder, theta_spread_k,
     mu_eff_spread). Mirrors fit_kappa_ph_ladder (thermal.py:105).
 
@@ -137,9 +159,17 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False
     full fit: its displacement from the rungs is the signal.
     `windowed=True` (the points ARE a user fit window): a rung at or below their lower edge
     would refit exactly the primary's points, so it is skipped, and one surviving rung
-    already gives a spread (primary + rung = two fits). Without a user window a spread needs
-    >= 2 rungs. In both modes a rung selecting the same points as the full fit or a lower rung
-    is dropped (below), so data starting above a cutoff lose that rung.
+    already gives a spread (primary + rung = two fits). Without a user window the ladder is
+    exactly the original one: no skip, a spread from >= 2 rungs.
+    `tmax_rungs` (vsm.cw_ladder_tmax_k): walk the UPPER edge instead -- rung k fits the
+    points with T <= cutoff_k, the lower edge staying at the data's (or window's) T_min. For a
+    weak Curie tail on a temperature-independent background only low-T windows are
+    meaningful, so the question is how theta moves between 3-30 K and 3-200 K, not between
+    T >= 25 K and T >= 200 K. Same rules mirrored: a cutoff within _CW_RUNG_MARGIN_K of T_min
+    is a sliver and a cutoff at or above T_max is the primary itself (both skipped), equal
+    point sets are dropped, and one surviving rung already gives a spread (the primary is a
+    different, wider window). Entries carry `tmax_k` (the cutoff) and `tmin_k` (the rung's
+    lowest fitted T).
     Raises only what the primary CurieWeissModel().fit raises; rung failures are omitted."""
     T = np.asarray(T, float); inv_chi = np.asarray(inv_chi, float)
     primary = CurieWeissModel().fit(T, inv_chi, unit_system=unit_system)
@@ -151,6 +181,9 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False
     # counting it made data lying entirely above every cutoff (e.g. a 250-320 K file) report
     # five identical rungs and spread 0.0 — "window-stable" for a window that never moved.
     prev_n = int((np.isfinite(T) & np.isfinite(inv_chi)).sum())
+    if tmax_rungs is not None:
+        ladder = _cw_tmax_rungs(T, inv_chi, unit_system, tmax_rungs, tmin, tmax, prev_n)
+        rungs = ()                           # the T_min loop below does not run
     for cutoff in sorted(rungs):
         if cutoff >= tmax - _CW_RUNG_MARGIN_K:
             continue
@@ -167,15 +200,23 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False
             fr = CurieWeissModel().fit(T[m], inv_chi[m], unit_system=unit_system)
         except (ValueError, ZeroDivisionError, np.linalg.LinAlgError):
             continue
-        ladder.append({"tmin_k": float(cutoff),
+        ladder.append(_mark_c_nonpositive(fr, {"tmin_k": float(cutoff),
                        "theta_k": float(fr.params["theta"]),
                        "sigma_theta_k": float(fr.sigma["theta"]),
                        "mu_eff": fr.params["mu_eff"],          # None where C <= 0
                        "sigma_mu_eff": fr.sigma["mu_eff"],
-                       "r2": float(fr.r2), "n_points": int(fr.n_points)})
-    if len(ladder) >= (1 if windowed else 2):
-        thetas = [e["theta_k"] for e in ladder] + [float(primary.params["theta"])]
-        mus = [m for m in [e["mu_eff"] for e in ladder] + [primary.params["mu_eff"]]
+                       "r2": float(fr.r2), "n_points": int(fr.n_points)}))
+    # A rung (or primary) whose own line has C <= 0 is not a Curie-Weiss measurement: it
+    # stays listed (flagged c_nonpositive) but takes no part in the spread -- the resistivity
+    # precedent for bound-pinned rungs. Otherwise a turned-over 1/chi window put an
+    # arbitrary theta into the "window sensitivity" number.
+    good = [e for e in ladder if not e.get("c_nonpositive")]
+    prim_ok = (primary.params.get("C") or 0.0) > 0
+    if len(good) >= (1 if (windowed or tmax_rungs is not None) else 2) and (
+            prim_ok or len(good) >= 2):
+        thetas = [e["theta_k"] for e in good] + (
+            [float(primary.params["theta"])] if prim_ok else [])
+        mus = [m for m in [e["mu_eff"] for e in good] + [primary.params["mu_eff"]]
                if m is not None]
         theta_spread = float(max(thetas) - min(thetas))
         mu_spread = float(max(mus) - min(mus)) if len(mus) >= 2 else None
@@ -183,15 +224,49 @@ def fit_cw_ladder(T, inv_chi, unit_system="CGS", rungs=_CW_RUNGS, windowed=False
         theta_spread = mu_spread = None       # U2: None, never 0.0
     flags = list(primary.quality_flags)
     if theta_spread is None:
-        # no spread claim: fewer than two distinct fits -- no surviving rung inside a user
-        # window, fewer than two distinct rungs without one
-        flags.append("ladder_incomplete")
+        flags.append("ladder_incomplete")     # fewer than two DISTINCT rungs -> no spread claim
     if (theta_spread is not None
             and theta_spread > max(3.0 * float(primary.sigma["theta"]), _CW_SPREAD_FLOOR_K)):
         flags.append("window_sensitive")
     if flags != list(primary.quality_flags):  # FitResult is frozen: copy, don't mutate
         primary = primary.model_copy(update={"quality_flags": flags})
     return primary, ladder, theta_spread, mu_spread
+
+
+def _cw_tmax_rungs(T, inv_chi, unit_system, cutoffs, tmin, tmax, n_full):
+    """The T_max ladder's rungs (see fit_cw_ladder): T <= cutoff, ascending, nested."""
+    out: list[dict] = []
+    prev_n = 0
+    for cutoff in sorted(float(c) for c in cutoffs):
+        if cutoff >= tmax or cutoff <= tmin + _CW_RUNG_MARGIN_K:
+            continue
+        m = np.isfinite(T) & np.isfinite(inv_chi) & (T <= cutoff)
+        n_rung = int(m.sum())
+        if n_rung in (prev_n, n_full):       # same points as a lower rung or the primary
+            continue
+        prev_n = n_rung
+        if n_rung < _CW_MIN_RUNG_PTS:
+            continue
+        try:
+            fr = CurieWeissModel().fit(T[m], inv_chi[m], unit_system=unit_system)
+        except (ValueError, ZeroDivisionError, np.linalg.LinAlgError):
+            continue
+        out.append(_mark_c_nonpositive(fr, {"tmin_k": float(np.min(T[m])),
+                    "theta_k": float(fr.params["theta"]),
+                    "sigma_theta_k": float(fr.sigma["theta"]),
+                    "mu_eff": fr.params["mu_eff"],
+                    "sigma_mu_eff": fr.sigma["mu_eff"],
+                    "r2": float(fr.r2), "n_points": int(fr.n_points),
+                    "tmax_k": cutoff}))
+    return out
+
+
+def _mark_c_nonpositive(fr, entry):
+    """Flag a ladder rung whose fit has C <= 0 (key present only then, so a normal ladder's
+    JSON is unchanged)."""
+    if not ((fr.params.get("C") or 0.0) > 0):
+        entry["c_nonpositive"] = True
+    return entry
 
 
 #: Samples across a drawn Curie-Weiss curve (before the exact window edges are inserted).

@@ -27,7 +27,7 @@ def _frame(ratio_jitter=0.0, n=50, rho_unit="Ohm-m", std_unit="Ohm-m"):
                    "rho_std_bridge1": std_unit}))
 
 def test_row_sigma_brings_the_std_into_the_resistivity_columns_unit():
-    """KNOWN-ISSUES 43: a std in Ohm-m beside a resistivity in Ohm-cm is 100x the cell."""
+    """KNOWN-ISSUES 52: a std in Ohm-m beside a resistivity in Ohm-cm is 100x the cell."""
     df, cmap = _frame(rho_unit="Ohm-cm", std_unit="Ohm-m")
     assert np.allclose(row_sigma_R(df, cmap, 1), 2e-9 * 100.0 * 1000.0)
 

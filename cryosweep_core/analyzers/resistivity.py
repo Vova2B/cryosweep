@@ -2,14 +2,15 @@ from __future__ import annotations
 import hashlib, pathlib
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 from cryosweep_core.io.columns import canonicalize_columns, UNIT_OHM_CM, rho_factor
 from cryosweep_core.detect.sweeps import segment_sweeps
 from cryosweep_core.detect.hall_channel import detect_hall_channel
 from cryosweep_core.analyzers.resistive_tc import detect_resistive_tc
 from cryosweep_core.analyzers.field_symmetrization import (FieldSymmetrization,
                                                            symmetrize_field_loop,
-                                                           DEFAULT_B_SAT_OE,
+                                                           DEFAULT_B_SAT_OE, DEFAULT_RHO0_BASELINE,
+                                                           DEFAULT_RHO0_DOWN,
                                                            DEFAULT_ZERO_TOL_OE)
 from cryosweep_core.fitting.transport import (LinearFitModel, PowerLawRhoModel,
                                          RhoT2FermiLiquidModel, fit_rho_powerlaw_ladder)
@@ -17,19 +18,26 @@ from cryosweep_core.fitting.uncertainty import rrr_sigma
 
 _HONESTY_FLAGS = {"window_sensitive", "ladder_incomplete"}   # closed O7: annotations
                                        # that do not revoke capability
+from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Result, FitResult, Provenance, Diagnostic, Gate
 from cryosweep_core.robust import outlier_stats, outlier_mask, is_log_space
 from cryosweep_core.registry import Need
 from cryosweep_core.grouping import group_segments_by_setpoint
 from cryosweep_core.detect.gaps import chunk_ids
 from cryosweep_core.analyzers.hall import _loop_instances, REPEAT_LOOP
-from cryosweep_core.fitting.transport import (NO_FIT_LINE_FLAGS,
+from cryosweep_core.fitting.transport import (NO_FIT_LINE_FLAGS, POWER_LAW_DECLINE_FLAGS,
                                               _RHO_LADDER_RUNGS,
                                               fit_arrhenius_ladder,
                                               ARRHENIUS_DECLINE_FLAGS)
 
 from cryosweep_core.units import ZERO_FIELD_OE as _ZERO_FIELD_OE   # single-sourced
+from cryosweep_core.units import OE_PER_T
 _RRR_K = 5                 # nearest-extreme physical points to median for RRR endpoints
+# RRR is a residual-resistivity ratio only when the ramp reaches both ends of the definition
+# (2026-11-14 review D2: 18-70 K and 119-181 K fragments were labelled "RRR"). Below these
+# bounds the ratio is still reported, under its real name (`rho_ratio`) with both temperatures.
+_RRR_T_HIGH_MIN_K = 250.0
+_RRR_T_LOW_MAX_K = 20.0
 _LOWT_MAX_K = 30.0         # low-T window for power-law / linear fit
 _MR_NOISE_FLOOR = 1e-9     # Ohm*cm; rho0 below this -> MR low_confidence
 _OUTLIER_WARN_FRACTION = 0.005   # outlier fraction at/above which a diagnostic is severity "warning"
@@ -57,7 +65,12 @@ class RhoHCurve(BaseModel):
     held_temp_k: float | None = None
     direction: int = 0
     n_points: int = 0
+    # baseline of the ONE-BRANCH (raw) MR: rho(0) interpolated at H = 0 on the widest ramp, so
+    # it carries that branch's remanent odd pickup. mr_percent_at_max_field, the raw MR(H)
+    # curve and mr_raw_percent_at_common_field divide by it. The even MR's baseline is
+    # symmetrization.rho_zero_field (named by symmetrization.rho0_baseline).
     rho_zero_field: float | None = None
+    rho_zero_field_basis: str = "one_branch"
     mr_percent_at_max_field: float | None = None
     max_abs_field_oe: float | None = None
     low_confidence: bool = False
@@ -72,12 +85,38 @@ class RhoHCurve(BaseModel):
     mr_odd_contaminated: bool | None = None
     symmetrization: FieldSymmetrization | None = None
     # --- 0.8.0-dev loop instances (appended last; additive-only). The drawn loop above still
-    # groups every field segment at the setpoint (KNOWN-ISSUES 44). The MR fields and
+    # groups every field segment at the setpoint (KNOWN-ISSUES 53). The MR fields and
     # `symmetrization` describe ONE loop instance (hall._loop_instances: temperature cluster x
     # contiguous run, split at time gaps), the one holding the widest ramp: mr_loop_index is
     # its position in time order, n_loops_at_temperature how many instances the setpoint has.
     mr_loop_index: int = 0
     n_loops_at_temperature: int = 1
+    # --- 0.8.0 MR at a common field B_c (appended last; additive-only; ResistivityCfg.mr_field_T,
+    # docs/physics-reference.md "MR at a common field"). mr_percent_at_common_field = MR at
+    # mr_common_field_T (the field it was evaluated at: B_c, or the loop's own reach within 5 %
+    # of it), from `mr_common_field_basis` ("even" = branch-paired even part, "raw" = the
+    # one-branch loop). mr_raw_percent_at_common_field / mr_odd_percent_at_common_field: the
+    # raw loop and the odd part [O(+b) - O(-b)]/2 / rho(0) at the same field, for display.
+    # mr_flags: mr_field_short (the loop stops short of B_c: declined, never extrapolated). ---
+    mr_percent_at_common_field: float | None = None
+    # the same even MR normalised by the second rho(0) (symmetrization.rho0_end0, the 0 T end
+    # reading); equal to mr_percent_at_common_field when the loop has no separate end reading
+    mr_percent_at_common_field_end0: float | None = None
+    # the same even MR normalised by symmetrization.rho0_uncorrected (flag
+    # rho0_drift_extrapolated); None when no rho(0) reading is drift-extrapolated
+    mr_percent_at_common_field_uncorrected: float | None = None
+    mr_common_field_T: float | None = None
+    mr_common_field_basis: str | None = None
+    # even basis: which time-reversal pair(s) the value comes from - "down+return" (main +b
+    # with the return at -b; "up+return" for a loop run the other way) | "both_pairs" (closed
+    # loop: both genuine pairs averaged). Virgin-paired values are never used.
+    mr_common_field_pairing: str | None = None
+    mr_raw_percent_at_common_field: float | None = None
+    mr_odd_percent_at_common_field: float | None = None
+    mr_flags: list[str] = []
+    _raw_H: object = PrivateAttr(default=None)       # the widest ramp (legacy MR basis), Oe
+    _raw_rho: object = PrivateAttr(default=None)
+    _raw_side: float = PrivateAttr(default=0.0)      # sign of the field legacy MR is taken at
 
 class BridgeResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -113,6 +152,16 @@ class BridgeResult(BaseModel):
     arrhenius_ladder: list[dict] | None = None
     arrhenius_ea_spread_mev: float | None = None
     arrhenius_alt_models: dict | None = None
+    # --- 2026-11-14 RRR definition (review D2; appended last). rrr_basis says which rho the
+    # denominator is: "lowest_t" (rho at the bottom of the ramp) or "normal_state_above_tc"
+    # (a detected resistive transition: rho_N just above onset, never the zero-resistance
+    # floor). When the ramp does not reach both _RRR_T_* bounds, rrr is None, rrr_declined
+    # carries the reason, and the plain endpoint ratio is rho_ratio with its two temperatures.
+    rrr_basis: str | None = None
+    rrr_declined: str | None = None
+    rho_ratio: float | None = None
+    rho_ratio_t_high: float | None = None
+    rho_ratio_t_low: float | None = None
     # --- 0.8.0-dev (append-only): how rho was obtained. rho_flags carries
     # rho_from_resistance_and_geometry (rho = R*A/L from the user's geometry, echoed in
     # `geometry`) and rho_column_geometry_mismatch (rho_column_consistency = median of
@@ -126,6 +175,10 @@ class Capability(BaseModel):
     name: str
     applicable: bool
     reason: str = ""
+    # Review D12 (additive): set only where a user input can make this capability
+    # applicable -- the structured remedy (cryosweep_core.remedy) for that input. Empty
+    # means nothing the user can type changes it, so a front end must not suggest one.
+    remedy: dict[str, str] = {}
 
 class ResistivityData(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -135,6 +188,10 @@ class ResistivityData(BaseModel):
     capabilities: list[Capability] = []
     excluded_hall_channel: int | None = None   # bridge routed out as Hall-wired (None = none)
     excluded_hall_source: str = ""             # "detected" | "override" | ""
+    # 0.8.0: the common field every loop's MR is evaluated at (tesla) and where it came from:
+    # "auto" (smallest |B|max among the loops) | "config" (resistivity.mr_field_T) | "".
+    mr_common_field_T: float | None = None
+    mr_common_field_source: str = ""
 
 
 # ---- pure helpers ----------------------------------------------------------
@@ -191,6 +248,18 @@ def _endpoint(T, rho, lowest: bool, k: int, cfg=None):
     order = np.argsort(T)
     sel = order[:kk] if lowest else order[-kk:]
     return float(np.median(T[sel])), float(np.median(rho[sel]))
+
+def _rrr_t_floor(tc: dict | None):
+    """Lowest T the RRR denominator may use. None without a transition. With one, one
+    transition width (onset - zero) above onset, so the denominator is the normal state and
+    not the rounding of the drop; 10 % above onset when the zero crossing is unresolved."""
+    onset = (tc or {}).get("tc_onset_k")
+    if onset is None:
+        return None
+    zero = (tc or {}).get("tc_zero_k")
+    width = (onset - zero) if (zero is not None and onset > zero) else 0.1 * onset
+    return float(onset + width)
+
 
 def _rrr(T, rho, k: int = _RRR_K, cfg=None):
     """RRR = rho(T_high)/rho(T_low). Returns (rrr, t_high, t_low) or (None,None,None)."""
@@ -333,9 +402,11 @@ def _routing_reason(ch, source, det):
         else:
             note = f"detection picked Ch{det[0]} (odd-in-B fraction {det[1]:.2f})"
         return (f"Ch{ch} excluded from resistivity by user override ({note}) — "
-                f"analyze it in the Hall tab")
+                f"analyze it as Hall data"
+                + cli_hint(f"cryosweep hall <file> --hall-channel {ch}"))
     return (f"Ch{ch} classified as Hall-wired (odd-in-B fraction {det[1]:.2f}) — "
-            f"excluded from resistivity; analyze it in the Hall tab")
+            f"excluded from resistivity; analyze it as Hall data"
+            + cli_hint(f"cryosweep hall <file> --hall-channel {ch}"))
 
 
 #: |rho_column / (R*A/L) - 1| above this flags rho_column_geometry_mismatch: the user's
@@ -464,9 +535,11 @@ _SYM_DISABLED_REASON = ("branch-paired odd/even separation disabled by the user 
                         "the one-branch MR may contain odd Hall pickup")
 
 
-def _symmetrize_group(H, rho, keep, cfg=None, t=None) -> FieldSymmetrization:
+def _symmetrize_group(H, rho, keep, cfg=None, t=None, T=None) -> FieldSymmetrization:
     """Branch-paired odd/even separation over ALL the group's cleaned readings in acquisition
-    order (the pairing needs the virgin/down/return branches together, not the widest ramp)."""
+    order (the pairing needs the virgin/down/return branches together, not the widest ramp).
+    T: the temperatures, for the pre-loop rho(0) fallback's guard -- the loop's own
+    temperature tolerance is the loop-instance one (hall.temp_interval)."""
     rcfg = getattr(cfg, "resistivity", None)
     if not getattr(rcfg, "mr_symmetrization", True):
         return FieldSymmetrization(
@@ -474,13 +547,18 @@ def _symmetrize_group(H, rho, keep, cfg=None, t=None) -> FieldSymmetrization:
             reason=_SYM_DISABLED_REASON)
     b_sat = getattr(rcfg, "mr_drift_bmin_oe", DEFAULT_B_SAT_OE)
     ztol = getattr(rcfg, "mr_zero_field_tol_oe", DEFAULT_ZERO_TOL_OE)   # None = auto per loop
+    base = getattr(rcfg, "mr_rho0_baseline", DEFAULT_RHO0_BASELINE)
+    down = getattr(rcfg, "mr_rho0_down", DEFAULT_RHO0_DOWN)
+    t_tol = getattr(getattr(cfg, "hall", None), "temp_interval", None)
     order = np.sort(keep)
     return symmetrize_field_loop(H[order], rho[order], None if t is None else t[order],
-                                 b_sat_oe=b_sat, zero_tol_oe=ztol)
+                                 b_sat_oe=b_sat, zero_tol_oe=ztol, rho0_baseline=base,
+                                 rho0_down=down, temp=None if T is None else T[order],
+                                 temp_tol_k=t_tol)
 
 
 def _build_h_curve_grouped(H, rho, group_segs, key, cfg=None, t=None,
-                           instances=None) -> RhoHCurve:
+                           instances=None, T=None) -> RhoHCurve:
     """One combined display loop per setpoint. Points = cleaned concatenation of the group's
     field segments (direction=0). MR%/rho0/etc. are computed on the WIDEST constituent ramp
     (largest field span = the full bidirectional sweep) so the numbers are byte-identical to
@@ -504,17 +582,190 @@ def _build_h_curve_grouped(H, rho, group_segs, key, cfg=None, t=None,
         loop_index = next(i for i, segs in enumerate(instances) if any(s is rep for s in segs))
         sidx = np.concatenate([s.idx for s in instances[loop_index]])
         sym_keep = sidx[_clean_mask(rho[sidx], cfg) & np.isfinite(H[sidx])]
-    sym = _symmetrize_group(H, rho, sym_keep, cfg, t)
+    sym = _symmetrize_group(H, rho, sym_keep, cfg, t, T)
     if n_loops > 1:
         sym.flags = [*sym.flags, REPEAT_LOOP]
     contaminated = (sym.odd_significant if sym.applicable and mr is not None else None)
-    return RhoHCurve(held_temp_k=float(key), direction=0,
-                     n_points=int(keep.size), rho_zero_field=rho0,
-                     mr_percent_at_max_field=mr, max_abs_field_oe=hmax, low_confidence=low,
-                     field=H[keep].tolist(), rho=rho[keep].tolist(),
-                     directions=sorted({int(s.direction) for s in group_segs}),
-                     mr_odd_contaminated=contaminated, symmetrization=sym,
-                     mr_loop_index=loop_index, n_loops_at_temperature=n_loops)
+    curve = RhoHCurve(held_temp_k=float(key), direction=0,
+                      n_points=int(keep.size), rho_zero_field=rho0,
+                      mr_percent_at_max_field=mr, max_abs_field_oe=hmax, low_confidence=low,
+                      field=H[keep].tolist(), rho=rho[keep].tolist(),
+                      directions=sorted({int(s.direction) for s in group_segs}),
+                      mr_odd_contaminated=contaminated, symmetrization=sym,
+                      mr_loop_index=loop_index, n_loops_at_temperature=n_loops)
+    rm = _clean_mask(rho[rep.idx], cfg) & np.isfinite(H[rep.idx])
+    curve._raw_H, curve._raw_rho = H[rep.idx][rm], rho[rep.idx][rm]
+    if curve._raw_H.size:
+        curve._raw_side = float(np.sign(curve._raw_H[int(np.argmax(np.abs(curve._raw_H)))]))
+    return curve
+
+
+#: a loop whose reach is within this fraction below B_c is evaluated at its own reach (same
+#: 5 % as the Hall fit_bmax_varies / fit_bmax_short rule); further short it is declined
+MR_FIELD_REL_TOL = 0.05
+#: setpoint jitter: a reading this fraction below b still counts as reaching b
+_MR_JITTER = 1e-3
+
+
+def _side_interp(F, Y, side, b):
+    """Y at |B| = b on one field sign, linear in |B| over that side's readings; None when the
+    side does not reach b (no extrapolation) or has no readings."""
+    F = np.asarray(F, float); Y = np.asarray(Y, float)
+    m = (np.sign(F) == side) & np.isfinite(F) & np.isfinite(Y)
+    if int(m.sum()) < 1:
+        return None
+    a, y = np.abs(F[m]), Y[m]
+    o = np.argsort(a, kind="stable")
+    a, y = a[o], y[o]
+    if a[-1] < b * (1 - _MR_JITTER):
+        return None
+    if a[0] > b:
+        return None
+    return float(np.interp(min(b, a[-1]), a, y))
+
+
+def _even_reach(c):
+    s = c.symmetrization
+    if (s is None or not s.applicable or s.mr_percent_at_max_field is None
+            or not s.max_abs_field_oe or not s.mr_percent):
+        return None
+    return float(s.max_abs_field_oe)
+
+
+def _mr_basis(c):
+    """(basis, reach_oe): the even part when the loop was separated, else the raw loop."""
+    r = _even_reach(c)
+    if r is not None:
+        return "even", r
+    if c.mr_percent_at_max_field is not None and c.max_abs_field_oe:
+        return "raw", float(c.max_abs_field_oe)
+    return None, None
+
+
+def _no_hole(F, side, b):
+    """False when |B| = b falls inside a hole of the genuine pairs on one side: between two
+    consecutive genuine fields more than 1.5 local spacings apart (pairs declined as
+    "return_gap" leave such holes) and not on a genuine field itself. The down(0) bracket
+    rule: never interpolate across a hole."""
+    from cryosweep_core.analyzers.field_symmetrization import _BRACKET_STEPS
+    F = np.asarray(F, float)
+    a = np.sort(np.abs(F[(np.sign(F) == side) & np.isfinite(F)]))
+    if a.size < 3:
+        return True
+    j = int(np.searchsorted(a, b))
+    if j <= 0 or j >= a.size:
+        return True                                   # reach is _side_interp's business
+    jit = _MR_JITTER * max(b, 1.0)
+    if min(b - a[j - 1], a[j] - b) <= jit:
+        return True
+    d = np.diff(a)
+    nb = np.concatenate([d[max(0, j - 4): j - 1], d[j: j + 3]])
+    nb = nb[nb > jit]
+    return not nb.size or (a[j] - a[j - 1]) <= _BRACKET_STEPS * float(np.median(nb)) + jit
+
+
+def _mr_even_at(c, b):
+    """Even MR at |B| = b from the genuine time-reversal pair(s) only (owner decision R9):
+    main(s*b) with the RETURN at -s*b. Returns (value, pairing) or (None, None) when no
+    genuine pair reaches b. A side whose mirror came from the virgin curve is never used."""
+    s = c.symmetrization
+    F = np.asarray(s.field, float)
+    src = np.asarray(s.pair_source or [], dtype=object)
+    if src.size != F.size:
+        return None, None
+    M = np.asarray(s.mr_percent, float)
+    g = src == "return"
+    vals = {sd: (_side_interp(F[g], M[g], sd, b) if _no_hole(F[g], sd, b) else None)
+            for sd in (1.0, -1.0)}
+    got = {sd: v for sd, v in vals.items() if v is not None}
+    if not got:
+        return None, None
+    if len(got) == 2:
+        return 0.5 * (got[1.0] + got[-1.0]), "both_pairs"
+    return next(iter(got.values())), f"{s.main_branch or 'main'}+return"
+
+
+def _mr_odd_at(c, b):
+    s = c.symmetrization
+    if s is None or not s.applicable or not s.rho_odd or not s.rho_zero_field:
+        return None
+    hi = _side_interp(s.field, s.rho_odd, 1.0, b)
+    lo = _side_interp(s.field, s.rho_odd, -1.0, b)
+    if hi is None or lo is None:
+        return None
+    return 100.0 * 0.5 * (hi - lo) / s.rho_zero_field
+
+
+def _mr_raw_at(c, b):
+    if c._raw_H is None or not c._raw_side or not c.rho_zero_field or c.rho_zero_field <= 0:
+        return None
+    v = _side_interp(c._raw_H, c._raw_rho, c._raw_side, b)
+    return None if v is None else 100.0 * (v - c.rho_zero_field) / c.rho_zero_field
+
+
+def _apply_common_field(bridges, cfg, warnings):
+    """Evaluate every loop's MR at one field B_c (see ResistivityCfg.mr_field_T).
+    Returns (B_c in tesla | None, source)."""
+    curves = [c for b in bridges for c in b.rho_h_curves]
+    bases = {id(c): _mr_basis(c) for c in curves}
+    reaches = [r for (bs, r) in bases.values() if bs is not None]
+    user = getattr(getattr(cfg, "resistivity", None), "mr_field_T", None)
+    if user is not None and not (np.isfinite(user) and user > 0):
+        warnings.append(f"resistivity.mr_field_T={user!r} is not a positive field; ignored "
+                        "(the common field is the smallest |B|max among the loops)")
+        user = None
+    if not reaches:
+        return None, ""
+    bc = float(user) * OE_PER_T if user is not None else min(reaches)
+    source = "config" if user is not None else "auto"
+    short, no_pair = [], []
+    for c in curves:
+        basis, reach = bases[id(c)]
+        if basis is None:
+            continue
+        c.mr_common_field_basis = basis
+        if reach < bc * (1 - MR_FIELD_REL_TOL):
+            c.mr_flags = [*c.mr_flags, "mr_field_short"]
+            short.append(c.held_temp_k)
+            continue
+        b = min(bc, reach)
+        if basis == "even":
+            val, pairing = _mr_even_at(c, b)
+            if val is None:
+                c.mr_flags = [*c.mr_flags, "mr_no_time_reversal_pair"]
+                no_pair.append(c.held_temp_k)
+                continue
+            c.mr_common_field_pairing = pairing
+        else:
+            val = _mr_raw_at(c, b)
+        if val is None:
+            c.mr_flags = [*c.mr_flags, "mr_field_short"]
+            short.append(c.held_temp_k)
+            continue
+        c.mr_percent_at_common_field = float(val)
+        s_ = c.symmetrization
+        if basis == "even" and s_ is not None and s_.rho0_end0 and s_.rho_zero_field:
+            c.mr_percent_at_common_field_end0 = float(
+                ((1.0 + val / 100.0) * s_.rho_zero_field / s_.rho0_end0 - 1.0) * 100.0)
+        if basis == "even" and s_ is not None and s_.rho0_uncorrected and s_.rho_zero_field:
+            c.mr_percent_at_common_field_uncorrected = float(
+                ((1.0 + val / 100.0) * s_.rho_zero_field / s_.rho0_uncorrected - 1.0) * 100.0)
+        c.mr_common_field_T = b / OE_PER_T
+        c.mr_raw_percent_at_common_field = _mr_raw_at(c, b)
+        c.mr_odd_percent_at_common_field = _mr_odd_at(c, b) if basis == "even" else None
+    if no_pair:
+        temps = ", ".join("%.4g K" % t for t in no_pair if t is not None)
+        warnings.append(f"MR at the common field |B| = {bc / OE_PER_T:.4g} T declined for "
+                        f"{len(no_pair)} loop(s) with no time-reversal pair (main branch + "
+                        f"return) reaching it ({temps}; flag mr_no_time_reversal_pair): a "
+                        "virgin-paired even value is never used.")
+    if short:
+        temps = ", ".join("%.4g K" % t for t in short if t is not None)
+        warnings.append(f"MR at the common field |B| = {bc / OE_PER_T:.4g} T declined for "
+                        f"{len(short)} loop(s) that stop short of it ({temps}; flag "
+                        f"mr_field_short): never extrapolated. mr_percent_at_max_field is "
+                        f"still reported at each loop's own field.")
+    return bc / OE_PER_T, source
 
 
 def _field_loop_instances(df, cmap, cfg, T, H, fgroups) -> dict:
@@ -551,8 +802,29 @@ def _time_seconds(df):
     return None
 
 
+def _power_law_window(cfg, warnings):
+    """The user's (lo, hi) power-law window from cfg.resistivity, or None (automatic).
+
+    A bound that is not finite and positive, or lo >= the top, is ignored with a warning
+    naming the keys (a typo must not silently fit nothing)."""
+    rcfg = getattr(cfg, "resistivity", None)
+    lo = getattr(rcfg, "power_law_fit_min_k", None)
+    hi = getattr(rcfg, "power_law_fit_max_k", None)
+    if lo is None and hi is None:
+        return None
+    top = hi if hi is not None else _LOWT_MAX_K
+    if (any(v is not None and not (np.isfinite(v) and v > 0) for v in (lo, hi))
+            or (lo is not None and lo >= top)):
+        warnings.append(f"resistivity.power_law_fit_min_k={lo!r}, "
+                        f"resistivity.power_law_fit_max_k={hi!r} is not a valid temperature "
+                        f"window; ignored (the power law uses the automatic window, "
+                        f"T <= {_LOWT_MAX_K:g} K)")
+        return None
+    return (lo, hi)
+
+
 def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None, t=None,
-                   instances=None):
+                   instances=None, pl_window=None, notes=None):
     rho, source, info = _bridge_rho_ex(df, cmap, cfg, ch)
     if rho is None:
         if info["needs_geometry"] and needs_geometry is not None:
@@ -560,7 +832,8 @@ def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None,
         return None
     t_curves = [_build_t_curve(T, rho, s, cfg) for s in tsegs]
     t_curves = [c for c in t_curves if c.n_points >= 2]
-    h_curves = [_build_h_curve_grouped(H, rho, segs, key, cfg, t, (instances or {}).get(float(key)))
+    h_curves = [_build_h_curve_grouped(H, rho, segs, key, cfg, t, (instances or {}).get(float(key)),
+                                       T)
                 for key, segs in fgroups]
     h_curves = [c for c in h_curves if c.n_points >= 3]
     br = BridgeResult(channel=ch, rho_source=source, rho_t_curves=t_curves, rho_h_curves=h_curves,
@@ -569,12 +842,28 @@ def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None,
     ramp = _widest_zero_field_ramp(T, tsegs)
     if ramp is not None:
         idx = ramp.idx
-        rrr, t_hi, t_lo = _rrr(T[idx], rho[idx], cfg=cfg)
-        br.rrr, br.rrr_t_high, br.rrr_t_low = rrr, t_hi, t_lo
-        br.rrr_std = _rrr_std_for_ramp(df, cmap, cfg, ch, T, idx, rrr)
+        _mr = _clean_mask(rho[idx], cfg, T=T[idx]) & np.isfinite(T[idx])
+        _tc_r = detect_resistive_tc(T[idx][_mr], rho[idx][_mr]) if _mr.any() else None
+        t_floor = _rrr_t_floor(_tc_r)
+        sub = idx if t_floor is None else idx[T[idx] >= t_floor]
+        ratio, t_hi, t_lo = _rrr(T[sub], rho[sub], cfg=cfg)
+        full_span = (_mr.any() and float(np.min(T[idx][_mr])) <= _RRR_T_LOW_MAX_K
+                     and float(np.max(T[idx][_mr])) >= _RRR_T_HIGH_MIN_K)
+        if ratio is not None and full_span:
+            br.rrr, br.rrr_t_high, br.rrr_t_low = ratio, t_hi, t_lo
+            br.rrr_basis = "lowest_t" if t_floor is None else "normal_state_above_tc"
+            br.rrr_std = _rrr_std_for_ramp(df, cmap, cfg, ch, T, sub, ratio)
+        elif ratio is not None:
+            br.rrr_declined = "partial_ramp"
+            br.rho_ratio, br.rho_ratio_t_high, br.rho_ratio_t_low = ratio, t_hi, t_lo
         br.classification = _classify(T[idx], rho[idx], cfg)
         # low-T fits on the physical low-T portion of the zero-field ramp
-        m = _clean_mask(rho[idx], cfg, T=T[idx]) & np.isfinite(T[idx]) & (T[idx] > 0) & (T[idx] <= _LOWT_MAX_K)
+        # user window (resistivity.power_law_fit_min_k/max_k), else the automatic <= 30 K
+        w_lo, w_hi = pl_window if pl_window is not None else (None, None)
+        top_k = w_hi if w_hi is not None else _LOWT_MAX_K
+        m = _clean_mask(rho[idx], cfg, T=T[idx]) & np.isfinite(T[idx]) & (T[idx] > 0) & (T[idx] <= top_k)
+        if w_lo is not None:
+            m = m & (T[idx] >= w_lo)
         # SC gate (owner-approved, same rule as the outlier exemption): these fits describe
         # the METALLIC normal state, and below a detected transition the ramp is
         # superconducting - fitting rho0 + A*T^n through the drop yields a meaningless
@@ -591,6 +880,11 @@ def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None,
                 br.low_t_linear = LinearFitModel().fit(Tk, Rk)
             except ValueError:
                 pass
+        if (pl_window is not None and notes is not None and br.classification == "metallic"
+                and Tk.size < 4):
+            notes.append(f"ch{ch}: the power-law window resistivity.power_law_fit_min_k="
+                         f"{w_lo!r} .. power_law_fit_max_k={w_hi!r} leaves {int(Tk.size)} "
+                         f"point(s) (4 needed): no power-law fit; widen the window")
         if br.classification == "metallic" and Tk.size >= 4:
             try:
                 # Tk is already masked to <= _LOWT_MAX_K (30 K), so the ladder's primary
@@ -601,13 +895,16 @@ def _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry=None,
                 # stub and pin at the search bound - the ladder then reports a spread of 0.118
                 # for an exponent that truly runs 0.5->0.99. Relative rungs only when gated, so
                 # every ungated curve keeps the absolute cutoffs byte-identically.
+                # A user window: the ladder runs INSIDE it, rungs relative to the points
+                # actually fitted, the top rung = the window's top (the primary fit).
                 rungs = _RHO_LADDER_RUNGS
-                if _onset is not None and Tk.size:
+                if (_onset is not None or pl_window is not None) and Tk.size:
                     lo, hi = float(Tk.min()), float(Tk.max())
                     if hi > lo:
                         rungs = tuple(lo + f * (hi - lo)
-                                      for f in (0.25, 0.5, 0.75)) + (_LOWT_MAX_K,)
-                pl, pl_ladder, pl_spread = fit_rho_powerlaw_ladder(Tk, Rk, rungs=rungs)
+                                      for f in (0.25, 0.5, 0.75)) + (top_k,)
+                pl, pl_ladder, pl_spread = fit_rho_powerlaw_ladder(Tk, Rk, rungs=rungs,
+                                                                   primary=top_k)
                 br.power_law = pl
                 br.power_law_ladder = pl_ladder or None
                 br.power_law_n_spread = pl_spread
@@ -667,6 +964,7 @@ def _activated_transport_cap(bridges, has_insulating) -> Capability:
 
 def _capabilities(bridges, tsegs, fsegs) -> list[Capability]:
     has_zero_field_ramp = any(b.rrr is not None for b in bridges)
+    partial = [b for b in bridges if b.rrr is None and b.rrr_declined == "partial_ramp"]
     has_field_loop = len(fsegs) > 0
     has_metallic = any(b.classification == "metallic" for b in bridges)
     has_insulating = any(c.classification == "insulating"
@@ -681,8 +979,12 @@ def _capabilities(bridges, tsegs, fsegs) -> list[Capability]:
         Capability(name="curve_separation", applicable=True,
                    reason=f"{len(tsegs)} temperature sweeps + {len(fsegs)} field sweeps"),
         Capability(name="RRR", applicable=has_zero_field_ramp,
-                   reason="zero-field temperature ramp present" if has_zero_field_ramp
-                   else "no wide zero-field temperature ramp"),
+                   reason=("zero-field temperature ramp present" if has_zero_field_ramp
+                           else (f"partial zero-field ramp ({partial[0].rho_ratio_t_low:.3g}-"
+                                 f"{partial[0].rho_ratio_t_high:.3g} K) does not reach "
+                                 f"<= {_RRR_T_LOW_MAX_K:g} K and >= {_RRR_T_HIGH_MIN_K:g} K; "
+                                 "the endpoint ratio is reported as rho_ratio")
+                           if partial else "no wide zero-field temperature ramp")),
         Capability(name="magnetoresistance", applicable=has_field_loop,
                    reason="field sweep(s) present" if has_field_loop else "no field sweep present"),
         Capability(name="power_law_fit", applicable=has_clean_powerlaw,
@@ -762,9 +1064,24 @@ def _geometry_unset_warnings(bridges, header) -> list[str]:
                 f"ch{b.channel}: ρ scale is arbitrary — the file's resistivity column was "
                 "computed with unset instrument geometry (Cross Section = Length = 1) and no "
                 "sample geometry was supplied. Ratios are unaffected (RRR, MR%); absolute ρ "
-                "and the power-law residual ρ₀ are scale-arbitrary. Enter width / thickness / "
-                "length in the resistivity panel to recompute ρ from geometry.")
+                "and the power-law residual ρ₀ are scale-arbitrary. Supply the sample "
+                "width, thickness and length to recompute ρ from geometry."
+                + cli_hint("--width-mm W --thickness-mm T --length-mm L"))
     return warns
+
+
+def _withhold_declined_power_law(data: dict) -> dict:
+    """Decline rather than fabricate, in the JSON too (2026-11-14 review D1): a power law
+    flagged n_at_bound / n_unresolved publishes null params and sigma; the numbers behind
+    the refusal move to power_law.withheld, the Hall `withheld` pattern."""
+    for b in data.get("bridges", []):
+        pl = b.get("power_law")
+        if pl and set(pl.get("quality_flags") or []) & POWER_LAW_DECLINE_FLAGS:
+            pl["withheld"] = {"params": dict(pl.get("params") or {}),
+                              "sigma": dict(pl.get("sigma") or {})}
+            pl["params"] = {k: None for k in (pl.get("params") or {})}
+            pl["sigma"] = {k: None for k in (pl.get("sigma") or {})}
+    return data
 
 
 _GEOMETRY_FLAGS = "--area-mm2 (or --width-mm and --thickness-mm) and --length-mm"
@@ -831,9 +1148,11 @@ class ResistivityAnalyzer:
         needs_geometry: list = []        # (ch, why the column was unusable) with R data present
         t_s = _time_seconds(df)
         instances = _field_loop_instances(df, cmap, cfg, T, H, fgroups)
+        notes: list[str] = []
+        pl_window = _power_law_window(cfg, notes)
         for ch in _BRIDGES:
             br = _bridge_result(df, cmap, cfg, ch, T, H, tsegs, fgroups, needs_geometry, t_s,
-                                instances)
+                                instances, pl_window, notes)
             if br is not None:
                 bridges.append(br)
         if not bridges and needs_geometry:
@@ -861,6 +1180,7 @@ class ResistivityAnalyzer:
                     name="hall_channel_excluded", applicable=False,
                     reason=f"Ch{excl_ch} scores as Hall-wired but is the only populated "
                            f"bridge — kept in resistivity (exclusion would leave no bridges)")
+        mr_bc, mr_bc_src = _apply_common_field(bridges, cfg, notes)
         sources = {b.rho_source for b in bridges}
         top_source = next(iter(sources)) if len(sources) == 1 else "mixed"
         caps = _capabilities(bridges, tsegs, fsegs)
@@ -869,26 +1189,34 @@ class ResistivityAnalyzer:
         rdata = ResistivityData(probe="resistivity", rho_source=top_source,
                                 bridges=bridges, capabilities=caps,
                                 excluded_hall_channel=excluded_channel,
-                                excluded_hall_source=excluded_source)
+                                excluded_hall_source=excluded_source,
+                                mr_common_field_T=mr_bc, mr_common_field_source=mr_bc_src)
         # confidence: only CLEAN power-law fits (no quality flags) count; otherwise fall
         # back to RRR presence. A marginal/unresolved fit must not inflate confidence.
         clean_r2s = [b.power_law.r2 for b in bridges
                      if b.power_law and b.power_law.r2 is not None
                      and not (set(b.power_law.quality_flags) - _HONESTY_FLAGS)]
+        # Q17a / D11b: without a clean fit the confidence is a SET value (0.7 with an RRR or
+        # rho ratio, 0.4 with neither), labelled `fixed_prior` and named when it binds.
+        parts = {"detector": 1.0, "segmentation": 1.0,
+                 "fit": (float(np.mean(clean_r2s)) if clean_r2s else None)}
         if clean_r2s:
-            conf = float(np.mean(clean_r2s))
-        elif any(b.rrr is not None for b in bridges):
-            conf = 0.7
+            conf, prior_why = float(np.mean(clean_r2s)), ""
+        elif any(b.rrr is not None or b.rho_ratio is not None for b in bridges):
+            conf, prior_why = 0.7, "no clean power-law fit; an RRR or rho ratio is present"
+            parts[FIXED_PRIOR] = conf
         else:
-            conf = 0.4
+            conf, prior_why = 0.4, "no clean power-law fit and no RRR or rho ratio"
+            parts[FIXED_PRIOR] = conf
         diags = (_outlier_diagnostics(bridges, cfg.quality.outlier_k)
                  + _duplicate_setpoint_diagnostics(fsegs, cfg))
-        status = "ok" if conf >= cfg.confidence_min else "low_confidence"
+        status, why = status_from_confidence(conf, cfg.confidence_min, parts, prior_why)
         return Result(status=status, confidence=conf,
-                      confidence_parts={"detector": 1.0, "segmentation": 1.0,
-                                        "fit": (float(np.mean(clean_r2s)) if clean_r2s else None)},
-                      data=rdata.model_dump(mode="json"), provenance=prov,
+                      confidence_parts=parts,
+                      data=_withhold_declined_power_law(rdata.model_dump(mode="json")),
+                      provenance=prov,
                       warnings=(_geometry_unset_warnings(bridges, header)
                                 + _geometry_consistency_warnings(bridges)
-                                + _skipped_bridge_warnings(needs_geometry, bridges)),
+                                + _skipped_bridge_warnings(needs_geometry, bridges)
+                                + notes + why),
                       diagnostics=diags)

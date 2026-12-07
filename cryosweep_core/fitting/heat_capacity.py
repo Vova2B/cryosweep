@@ -294,7 +294,7 @@ def _full_curve(params, fit_lo, fit_hi, top):
 
 
 def fit_full_range(T, cp, *, init, fixed, fit_min_k=None, fit_max_k=None, seed=None,
-                   curve_max_k=None):
+                   curve_max_k=None, rel_sigma=1.0, bound_rail_frac=0.01):
     """Config-driven full-range Debye-Einstein fit. Returns a plain dict (NOT FitResult).
 
     `fit_min_k`/`fit_max_k` bound the points that are FITTED. The returned curve
@@ -332,14 +332,29 @@ def fit_full_range(T, cp, *, init, fixed, fit_min_k=None, fit_max_k=None, seed=N
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", OptimizeWarning)
-            popt, _ = curve_fit(model, T, cp, p0=p0, bounds=(lo, hi),
-                                method="trf", maxfev=20000)
+            popt, pcov = curve_fit(model, T, cp, p0=p0, bounds=(lo, hi),
+                                   method="trf", maxfev=20000)
     except Exception as e:
         fail["reason"] = f"curve_fit failed: {type(e).__name__}"; return fail
     p = dict(base); p.update(zip(free, (float(v) for v in popt)))
+    with np.errstate(invalid="ignore"):
+        perr = np.sqrt(np.diag(np.asarray(pcov, float)))
+    sig = {k: float(s) for k, s in zip(free, perr)}
+    ident = _identifiability(free, p, sig, (lo, hi), rel_sigma, bound_rail_frac)
+    flags = {k: (f"{k}_at_bound" if v["railed"] else f"{k}_unresolved")
+             for k, v in ident.items() if not v["ok"]}
+    # An Einstein temperature with no resolved weight is not a measurement: m_i at the zero
+    # bound (or sigma >= m_i) means the term contributes nothing the data can see.
+    for i in ("1", "2"):
+        if f"m{i}" in flags and f"theta_E{i}" not in flags:
+            flags[f"theta_E{i}"] = f"theta_E{i}_no_weight"
     if p["theta_E1"] > p["theta_E2"]:                 # canonical ordering
         p["theta_E1"], p["theta_E2"] = p["theta_E2"], p["theta_E1"]
         p["m1"], p["m2"] = p["m2"], p["m1"]
+        sw = {"theta_E1": "theta_E2", "theta_E2": "theta_E1", "m1": "m2", "m2": "m1"}
+        sig = {sw.get(k, k): v for k, v in sig.items()}
+        flags = {sw.get(k, k): (sw[k] + v[len(k):] if k in sw else v)
+                 for k, v in flags.items()}
     yhat = specific_heat_full(T, **{k: p[k] for k in _FULL_PARAMS})
     ss_res = float(np.sum((cp - yhat) ** 2)); ss_tot = float(np.sum((cp - cp.mean()) ** 2))
     r2 = 1.0 - ss_res / ss_tot if ss_tot else 0.0
@@ -349,7 +364,11 @@ def fit_full_range(T, cp, *, init, fixed, fit_min_k=None, fit_max_k=None, seed=N
     return {"ok": True, "reason": "", "params": p, "fixed": fixed, "r2": r2,
             "n_points": int(T.size), "fit_range": [lo_k, hi_k],
             "units": dict(_FULL_UNITS),
-            "t_grid": grid, "cp_fit": curve, "in_fit_window": inside}
+            "t_grid": grid, "cp_fit": curve, "in_fit_window": inside,
+            # 2026-11-14 (review D3): sigma from the covariance (was discarded) and the
+            # parameters the decline rule refuses; hc.py nulls those at the JSON boundary.
+            "sigma": {k: _fin(v) for k, v in sig.items()},
+            "declined": sorted(flags), "quality_flags": [flags[k] for k in sorted(flags)]}
 
 
 def debye_temp_from_beta(beta, n_atoms=1):
@@ -578,9 +597,11 @@ def fit_lowt_models(T, cp, n_atoms=1.0, parsimony_r2=0.99, extended=False,
                 curve = spec["func"](grid, *popt)
             theta_pub = float(theta)
             ext = {}
-            if extended:
+            if True:                                 # 2026-11-14 (review D3): sigma and the
+                # decline verdict are computed on every path, not only the multi-field one --
+                # the single-field fit used to publish gamma/theta_D with sigma = {}.
                 is_lattice = spec["key"] in ("debye_t3", "debye_t3_t5")
-                if not is_lattice:
+                if extended and not is_lattice:
                     theta_pub = float("nan")         # C4: spin-fluct beta non-lattice -> theta_D meaningless
                 if spec["key"] == "debye_t3":
                     sigma_raw = {"gamma": float(fr.sigma["gamma"]), "beta": float(fr.sigma["beta"])}
@@ -605,13 +626,39 @@ def fit_lowt_models(T, cp, n_atoms=1.0, parsimony_r2=0.99, extended=False,
                                          rel_sigma, bound_rail_frac)
                 fit_ok = all(pp["ok"] for pp in ident.values()) and \
                          (max_corr is None or max_corr < corr_warn)
+                if (spec["key"] != "debye_t3" and np.isfinite(theta)
+                        and np.isfinite(sigma_raw.get("beta", np.nan)) and params["beta"] != 0):
+                    sigma_raw["theta_D"] = abs(theta / (3 * params["beta"])) * sigma_raw["beta"]
+                # Decline rule (CLAUDE.md): sigma >= |value| (rel_sigma), non-finite sigma or
+                # a railed bound. theta_D is a function of beta, so it falls with beta.
+                declined = [nm for nm in spec["param_names"] if not ident[nm]["ok"]]
+                if "beta" in declined and np.isfinite(theta_pub):
+                    declined.append("theta_D")
+                # O7b2 (VERIFY-O7G a): theta_D undefined is declined BY NAME, with a reason --
+                # a blank with no reason reads as "not computed" or as a lost value.
+                reasons = {}
+                if not np.isfinite(theta_pub):
+                    if not is_lattice:
+                        reasons["theta_D"] = ("not a lattice model: its beta is not the Debye "
+                                              "T^3 term, so theta_D is not defined")
+                    elif not (np.isfinite(params["beta"]) and params["beta"] > 0):
+                        reasons["theta_D"] = (f"β = {params['beta']:.3g} ≤ 0: no Debye "
+                                              "temperature (θ_D = (12π⁴nR/5β)^(1/3) needs "
+                                              "β > 0); low-T upturn")
+                    else:
+                        reasons["theta_D"] = "theta_D not finite"
+                    if "theta_D" not in declined:
+                        declined.append("theta_D")
                 for nm in ident:
                     ident[nm]["sigma"] = _fin(ident[nm]["sigma"])
                     ident[nm]["rel_sigma"] = _fin(ident[nm]["rel_sigma"])
                 ext = {"sigma": {nm: _fin(s) for nm, s in sigma_raw.items()},
-                       "aic": aic, "bic": bic, "aicc": aicc,
-                       "max_abs_corr": (_fin(max_corr) if max_corr is not None else None),
-                       "identifiable": bool(fit_ok), "identifiability": ident}
+                       "declined": declined, "declined_reasons": reasons}
+                if extended:
+                    ext.update({"aic": aic, "bic": bic, "aicc": aicc,
+                                "max_abs_corr": (_fin(max_corr) if max_corr is not None
+                                                 else None),
+                                "identifiable": bool(fit_ok), "identifiability": ident})
             curve = np.asarray(curve, float)
             fin = np.isfinite(curve)                 # non-finite must never reach JSON/CSV
             fr_params = dict(params); fr_params["theta_D"] = theta_pub
@@ -619,7 +666,11 @@ def fit_lowt_models(T, cp, n_atoms=1.0, parsimony_r2=0.99, extended=False,
             # measured value: flag it machine-readably rather than blanking it, so every
             # surface that prints gamma (the figure annotation included) can say so.
             qflags = ["gamma_negative"] if fr_params.get("gamma", 0.0) < 0 else []
+            qflags += [(f"{nm}_undefined" if nm in ext["declined_reasons"] else f"{nm}_unresolved")
+                       for nm in ext["declined"]]
             fitresult = FitResult(model=spec["key"], params=fr_params, r2=r2, n_points=n,
+                                  sigma={k: v for k, v in ext["sigma"].items()
+                                         if v is not None and k in fr_params},
                                   fit_range=[float(T.min()), float(T.max())],
                                   units=_units_for(spec["param_names"]),
                                   quality_flags=qflags)
@@ -636,10 +687,154 @@ def fit_lowt_models(T, cp, n_atoms=1.0, parsimony_r2=0.99, extended=False,
     if chosen is None:
         ok = [f for f in fits if f["ok"]]
         chosen = max(ok, key=lambda f: f["adj_r2"]) if ok else None
-    _extra = ("sigma", "aic", "bic", "aicc", "max_abs_corr", "identifiable", "identifiability")
+    _extra = ("sigma", "declined", "declined_reasons", "aic", "bic", "aicc", "max_abs_corr", "identifiable",
+              "identifiability")
     public = [{**{k: f[k] for k in ("key", "label", "ok", "r2", "adj_r2", "params", "theta_D",
                                     "n_params", "t2_grid", "cp_over_t_fit",
                                     "in_fit_window", "fit_range")},
                **{k: f[k] for k in _extra if k in f}} for f in fits]
     return {"fits": public, "chosen": (chosen["fitresult"] if chosen else None),
             "chosen_key": (chosen["key"] if chosen else None)}
+
+
+# --- Low-T fit-window ladder (2026-11-14 review D3b). Modelled on the Curie-Weiss ladder
+#     (fitting/models.py fit_cw_ladder: default-on, nested windows, identical point sets
+#     skipped, spread None never 0.0) and on the AHE/Hall rule for the flag. ---
+#: Upper edge of each rung as a fraction of the published window's top temperature. Lowering
+#: the top is the test of the T^3 law's assumption -- that the window sits at T << theta_D,
+#: where Cp/T is linear in T^2: a dispersive T^5 lattice term bends the top, a nuclear-Schottky
+#: tail lifts the bottom, and either makes gamma/beta depend on where the window ends.
+#: Rung 0 (1.0) IS the published fit.
+_LOWT_LADDER_TOP_FRACS = (1.0, 0.85, 0.7, 0.55)
+#: A rung needs a window, not a sliver: at least this many points (and n_params + 2).
+_LOWT_LADDER_MIN_PTS = 6
+#: `<p>_window_sensitive` fires when the spread exceeds 3 x the largest resolved-rung sigma.
+#: Only when that sigma is DEGENERATE (analyzers/hall.py degenerate_residual_sigma: non-finite,
+#: or below SIGMA_REL_FLOOR relative to the rung-0 value -- in practice exact data, where sigma
+#: and spread collapse to float noise together) does this fraction of the rung-0 value stand
+#: in as the threshold, max(3 sigma, floor). Owner decision 2026-12-03 (O8H): with a reliable
+#: sigma the floor used to hide a many-sigma shift that happened to be under 5 %. The Hall
+#: and AHE ladders keep max(3 sigma, 5 %) unconditionally. Not physics-derived; tunable.
+_LOWT_LADDER_REL_FLOOR = 0.05
+
+
+def _sigma_degenerate(sigma, value) -> bool:
+    """hall.degenerate_residual_sigma, looked up at call time (one rule, one floor; the
+    analyzers import this module, so no load-time import back -- the hall_ahe precedent)."""
+    from cryosweep_core.analyzers.hall import degenerate_residual_sigma as rule
+    return rule(sigma, value)
+
+
+def fit_lowt_ladder(T, cp, model_key, n_atoms=1.0, fracs=_LOWT_LADDER_TOP_FRACS,
+                    rel_sigma=1.0, bound_rail_frac=0.01):
+    """Re-fit the chosen low-T model on T <= f * T_top for f in `fracs` (T_top = top of the
+    window passed in, which is the published window). Returns
+    {"rungs", "gamma_spread", "theta_D_spread_k", "flags"}.
+
+    Each rung carries gamma/beta/theta_D with sigma_stat; a value the decline rule withholds
+    (sigma >= |value|, non-finite sigma, at a bound) is None and the rung lists it under
+    `declined` -- unresolved rungs agree with each other for the wrong reason, so they stay
+    listed but do not enter the spread. theta_D is None on every rung for a non-lattice
+    (spin-fluctuation) model: its beta is not a lattice term. spread = max-min over resolved
+    rungs, None (never 0.0) with fewer than two. Flags: gamma_/theta_D_window_sensitive,
+    lowt_ladder_incomplete (< 2 resolved gamma rungs), lowt_ladder_thin (exactly 2).
+    window_sensitive: spread > 3 sigma_max, or > max(3 sigma_max, 5 % of rung 0) when
+    sigma_max is degenerate (see _LOWT_LADDER_REL_FLOOR). A spread is NOT an error bar: it is published next to sigma, never merged into it."""
+    T = np.asarray(T, float); cp = np.asarray(cp, float)
+    ok = np.isfinite(T) & np.isfinite(cp) & (T > 0)
+    T, cp = T[ok], cp[ok]
+    spec = next(s for s in _LOWT_MODELS if s["key"] == model_key)
+    lattice = spec["lattice"]
+    min_pts = max(_LOWT_LADDER_MIN_PTS, len(spec["param_names"]) + 2)
+    rungs: list[dict] = []
+    if T.size:
+        t_top = float(T.max()); prev_n = None
+        for frac in sorted(fracs, reverse=True):
+            m = T <= frac * t_top * (1.0 + 1e-12)
+            n = int(m.sum())
+            if n == prev_n or n < min_pts:   # same point set is not a new window
+                continue
+            prev_n = n
+            fs = fit_lowt_models(T[m], cp[m], n_atoms, rel_sigma=rel_sigma,
+                                 bound_rail_frac=bound_rail_frac)
+            f = next(x for x in fs["fits"] if x["key"] == model_key)
+            if not f["ok"]:
+                continue
+            declined = list(f.get("declined") or [])
+            sig = f.get("sigma") or {}
+            prm = f.get("params") or {}
+
+            def _val(k):
+                v = prm.get(k)
+                return None if (k in declined or v is None or not np.isfinite(v)) else float(v)
+
+            th = _val("theta_D") if lattice else None
+            rungs.append({"t_max_k": float(T[m].max()), "t_min_k": float(T[m].min()),
+                          "n_points": n,
+                          "gamma": _val("gamma"),
+                          "sigma_gamma": sig.get("gamma") if _val("gamma") is not None else None,
+                          "beta": _val("beta"),
+                          "sigma_beta": sig.get("beta") if _val("beta") is not None else None,
+                          "theta_D_k": th,
+                          "sigma_theta_D_k": sig.get("theta_D") if th is not None else None,
+                          "r2": _fin(f.get("r2")), "declined": declined})
+    flags: list[str] = []
+    spreads, verdicts = {}, {}
+    for key, skey, tag in (("gamma", "sigma_gamma", "gamma"),
+                           ("theta_D_k", "sigma_theta_D_k", "theta_D")):
+        v = lowt_ladder_verdict(rungs, key, skey)
+        verdicts[key] = v
+        spreads[key] = v["spread"] if v else None
+        if v and v["flagged"]:
+            flags.append(f"{tag}_window_sensitive")
+    n_gamma = sum(1 for r in rungs if r["gamma"] is not None and r["sigma_gamma"] is not None)
+    if n_gamma < 2:
+        flags.append("lowt_ladder_incomplete")
+    elif n_gamma == 2:
+        flags.append("lowt_ladder_thin")
+    return {"rungs": rungs, "gamma_spread": spreads["gamma"],
+            "theta_D_spread_k": spreads["theta_D_k"], "flags": flags, "verdicts": verdicts}
+
+
+def lowt_ladder_verdict(rungs, key, skey):
+    """The window_sensitive verdict for one parameter of a low-T ladder, as a record a
+    warning or report can quote: {spread, sigma_max, value0, degenerate, threshold, flagged},
+    or None with fewer than two resolved rungs. `rungs` = fit_lowt_ladder's rungs or the
+    published `lowt_ladder` (same keys), so the flag, the analyzer warning and the report
+    share ONE computation: sigma_max = the largest resolved-rung sigma, threshold =
+    3 sigma_max, or max(3 sigma_max, 5 % of rung 0) when sigma_max is degenerate.
+    Internal: not a JSON key."""
+    good = [r for r in rungs if r.get(key) is not None and r.get(skey) is not None]
+    if len(good) < 2:
+        return None
+    vals = [r[key] for r in good]
+    spread = float(max(vals) - min(vals))
+    sig_max = float(max(abs(r[skey]) for r in good))
+    value0 = float(good[0][key])
+    degenerate = bool(_sigma_degenerate(sig_max, value0))
+    threshold = 3.0 * sig_max
+    if degenerate:
+        threshold = max(threshold, _LOWT_LADDER_REL_FLOOR * abs(value0))
+    return {"spread": spread, "sigma_max": sig_max, "value0": value0,
+            "degenerate": degenerate, "threshold": threshold,
+            "flagged": bool(spread > threshold)}
+
+
+def lowt_verdict_phrase(v, unit, fmt):
+    """The verdict in words, quoting the sigma the test used: "spread X = N σ_max (σ_max = Y,
+    largest resolved-rung σ ...)". With a degenerate sigma_max the 5 % floor decided, so the
+    spread is quoted as a percentage of the value and the floor is named."""
+    sp, sm = fmt % v["spread"], fmt % v["sigma_max"]
+    if v["degenerate"] or not v["sigma_max"]:
+        pct = 100.0 * v["spread"] / abs(v["value0"]) if v["value0"] else float("nan")
+        return (f"spread {sp} {unit} = {pct:.2g} % of the value (σ_max = {sm} {unit} is "
+                f"degenerate, so the {100 * _LOWT_LADDER_REL_FLOOR:g} % floor applies)")
+    n = v["spread"] / v["sigma_max"]
+    # one decimal, more when needed so a multiple never PRINTS as the 3 it is compared with
+    # (3.04 -> "3.04", not "3"; verify M2)
+    for d in range(1, 7):
+        ns = f"{n:.{d}f}"
+        if float(ns) != 3.0:
+            break
+    return (f"spread {sp} {unit} = {ns} σ_max (σ_max = {sm} {unit}, largest resolved-rung "
+            f"σ; the flag needs > 3 σ_max)")

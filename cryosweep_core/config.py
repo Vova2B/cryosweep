@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import Literal
-from pydantic import BaseModel, Field, NonNegativeInt, model_validator
+from pydantic import (BaseModel, Field, NonNegativeFloat, NonNegativeInt, PositiveFloat,
+                      model_validator)
 
 class SampleGeometry(BaseModel):
     """The sample's transport geometry, shared by every probe that turns a resistance into a
@@ -67,7 +68,7 @@ class HallCfg(BaseModel):
     # zero-subtracted fallback) are always low_confidence regardless of this knob.
     tdep_min_antisym_points: int = 1
     tdep_two_point_fallback: bool = True     # zero-field-subtracted 2-point R_H(T) fallback (Sub-feature B)
-    # KNOWN-ISSUES 47 (odd-part integrity; docs/physics-reference.md, "Temperature-dependent
+    # KNOWN-ISSUES 57 (odd-part integrity; docs/physics-reference.md, "Temperature-dependent
     # Hall: when the odd part is not R0*B"). n = 1/(e|R_H|) needs an odd part that is R0*B:
     # R_asym(B)/B must agree across the |B| values within this relative tolerance (or 3x the
     # per-field instrument sigma, where the file has one); otherwise n is withheld
@@ -97,6 +98,39 @@ class HallCfg(BaseModel):
     # two populations. Dropping row 0 unconditionally cost a good row on every other file
     # -- up to 9.6% on a published R_H -- to catch a defect no good file comes near.
     skip_rows: Literal["auto"] | NonNegativeInt = "auto"
+    # Branch-resolved anomalous-Hall antisymmetrisation (opt-in, 2026-10). Off by default:
+    # Stage B's field-sorted antisymmetrisation averages the up and down branches, which is
+    # exact without hysteresis and is what every non-magnetic file wants. On, each held-T
+    # loop is ALSO split by sweep direction and paired branch against branch (see
+    # docs/physics-reference.md, "Branch-resolved anomalous Hall"); the result goes to
+    # point.ahe and Stage B is left untouched. ahe_b_min_T is the |B| above which M is
+    # ASSERTED saturated -- the fit window and the drift window both rest on it, so it must
+    # sit above the switching field (from M(H) where available). ahe_drift removes a linear
+    # time drift estimated from saturated points measured twice in the same state.
+    #
+    # ahe_coercive_field_T maps temperature (K) -> |H_c| (T), e.g. from M(H) of the same
+    # sample, matched within temp_interval. Where absent, H_c is taken from the steepest
+    # switch of the raw down sweep. The fit/drift window is |B| >= max(ahe_b_min_T,
+    # H_c + ahe_hc_margin_T), and the step estimator is evaluated at B = -H_c.
+    ahe_branch: bool = False
+    ahe_b_min_T: PositiveFloat = 1.0
+    ahe_hc_margin_T: NonNegativeFloat = 0.5
+    ahe_coercive_field_T: dict[float, NonNegativeFloat] = Field(default_factory=dict)
+    ahe_drift: bool = True
+    ahe_drop_first: bool = True     # first reading after the temperature change (settling)
+    # Headline R_H fit window (2026-11-19). The Stage-B line is fitted over 0..B_max of EACH
+    # loop; loops that reach different fields (e.g. +-8 T at low T, +-5 T above) then fit
+    # different windows, and any curvature in R_xy(B) steps R_H(T) where B_max changes.
+    # fit_bmax_T fits every loop over |B| <= this (tesla), the ladder included; None =
+    # each loop's own B_max (unchanged behaviour), and the result is flagged
+    # `fit_bmax_varies` when the loops' B_max differ by > 5 %.
+    fit_bmax_T: PositiveFloat | None = None
+    # Stage-B line through the origin. The antisymmetrised R_xy is odd by construction, so
+    # its physical intercept is 0; a free intercept absorbs curvature (an S-shaped R_xy)
+    # into the offset and moves the slope. Off by default so no published R_H moves; both
+    # fits and the free fit's intercept are always reported (R_H_free_intercept,
+    # R_H_through_origin, asym_intercept_free_ohm).
+    fit_through_origin: bool = False
     # Field-sweep Hall: loops measured more than once at one temperature (a second series, a
     # different excitation, a repeat after a pause) are separate LOOP INSTANCES, each its own
     # point. Opt in to combine them -- only where the reported excitation matches and their
@@ -119,6 +153,31 @@ class ResistivityCfg(BaseModel):
     mr_symmetrization: bool = True            # False: skip it (CLI --no-mr-symmetrization)
     mr_drift_bmin_oe: float = 10000.0
     mr_zero_field_tol_oe: float | None = None
+    # Even-MR zero-field baseline rho(0) (0.8.0, R9; CLI --mr-rho0). "remanent_pair" (default):
+    # [down(0) + return(0)]/2, the descending branch's zero crossing and the return branch's
+    # arrival at B = 0 - the time-reversal pair of remanent states. "main_post_mean": the
+    # pre-R9 rule, the reading nearest 0 Oe on the main and on the return branch. Both values
+    # are reported per loop (symmetrization.rho0_remanent_pair / rho0_main_post_mean).
+    mr_rho0_baseline: Literal["remanent_pair", "main_post_mean"] = "remanent_pair"
+    # down(0) of the remanent pair (CLI --mr-rho0-down). "interpolate" (default): linear
+    # interpolation to B = 0 between the two down-branch readings that bracket 0, the nearer
+    # within the zero-field tolerance, else declined (never extrapolated). "nearest": the
+    # down-branch reading nearest 0 Oe (may already sit past zero, where rho(B) is steep).
+    mr_rho0_down: Literal["interpolate", "nearest"] = "interpolate"
+    # rho(T) power-law fit window (K; CLI --rho-fit-tmin/--rho-fit-tmax). None = the automatic
+    # window (T <= 30 K on the zero-field ramp, above a detected resistive transition),
+    # unchanged. Set, the power law, its cutoff ladder (rungs relative to the window) and the
+    # other low-T fits use only T inside it; the transition gate still applies. A bound left
+    # None keeps its automatic value (no lower bound / 30 K).
+    power_law_fit_min_k: float | None = None
+    power_law_fit_max_k: float | None = None
+    # MR at a common field (tesla; CLI --mr-field). Loops reaching different |B|max give MR
+    # values that do not compare across temperature. Every loop's MR is also evaluated at one
+    # field B_c (rho_h_curves[].mr_percent_at_common_field): this value, or None = the smallest
+    # |B|max among the loops. Interpolated inside each loop's data (the even part when the loop
+    # was separated), never extrapolated: a loop within 5 % of B_c is evaluated at its own
+    # reach, one short of that is declined (null + mr_field_short).
+    mr_field_T: float | None = None
 
 
 class StabilityCfg(BaseModel):
@@ -231,6 +290,10 @@ class VSMCfg(BaseModel):
     # Upper end of both DRAWN/EXPORTED curves (each starts where it reaches 1/chi = 0, at its
     # own theta). None = the highest data temperature. Does not change which points are fitted.
     cw_curve_max_k: float | None = None
+    # Curie-Weiss window ladder on the UPPER edge (K): rung k refits T <= cutoff_k. None = the
+    # default T_min ladder (T >= 25/50/100/150/200 K). For a weak Curie tail on a diamagnetic
+    # background, where only low-T windows mean anything: e.g. [30, 50, 100, 150, 200].
+    cw_ladder_tmax_k: list[float] | None = None
 
 
 class RunConfig(BaseModel):

@@ -18,13 +18,21 @@ class Provenance(BaseModel):
 class FitResult(BaseModel):
     model_config = ConfigDict(frozen=True, protected_namespaces=())  # allow field named "model"
     model: str
-    # None = a parameter the fit DECLINES to report (pinned at a bound, or sigma >= |value|);
-    # quality_flags names why. Never NaN.
+    # None = a parameter the fit DECLINES to report or cannot form (mu_eff = k*sqrt(C) for
+    # C <= 0); quality_flags names why. Never NaN. (cw-fit-window, 2026-10-01)
     params: dict[str, float | None]
     sigma: dict[str, float | None] = Field(default_factory=dict)
-    covariance: list[list[float]] = Field(default_factory=list)
+    # 0.8.0 (owner B10): fields that are not computed say so -- an empty value is by design,
+    # not a lost result.
+    covariance: list[list[float]] = Field(
+        default_factory=list,
+        description="parameter covariance; filled by the Curie-Weiss fits only, an empty list "
+                    "everywhere else (not computed, by design)")
     r2: float | None = None
-    chi2_red: float | None = None
+    chi2_red: float | None = Field(
+        default=None,
+        description="always null: reduced chi-square is not computed (no fit here weights "
+                    "residuals by per-point uncertainties); use r2 and sigma")
     n_points: int = 0
     fit_range: list[float] = Field(default_factory=list)
     units: dict[str, str] = Field(default_factory=dict)

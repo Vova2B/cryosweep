@@ -38,7 +38,9 @@ def test_delete_builtin_is_noop(qapp, tmp_path):
 def test_load_builtin_applies_journal_layout(qapp, tmp_path):
     win, tab = _win(qapp, tmp_path)
     tab.preset_bar.load("★ Journal")
-    assert [e.kind for e in tab._layout_state.plots] == ["vsm_moment_t", "vsm_chi_t", "vsm_mh"]
+    # Journal asks for moment/chi/M(H); the synthetic file has no M(H) sweep, so since D13
+    # (batch 3) the preset shows only what this file can draw -- no empty M(H) card.
+    assert [e.kind for e in tab._layout_state.plots] == ["vsm_moment_t", "vsm_chi_t"]
 
 
 def test_save_as_builtin_name_keeps_builtin(qapp, tmp_path):

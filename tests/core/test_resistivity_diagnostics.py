@@ -48,3 +48,15 @@ def test_exclusion_skipped_on_sparse_curve():
     cfg = RunConfig.load(quality={"exclude_outliers": True})
     m = _clean_mask(rho, cfg=cfg)
     assert m.all()
+
+
+def test_superconductor_example_has_no_outlier_badge():
+    """examples/README.md promises exactly this: the superconducting state below the
+    transition onset is a phase, not bad data (owner-approved exemption), and the
+    normal-state points that remain are clean, so no `outliers` diagnostic is emitted."""
+    import pathlib
+    p = pathlib.Path(__file__).resolve().parents[2] / "examples" / "resistivity_superconductor.dat"
+    r = ResistivityAnalyzer().analyze(load_dat(str(p)), RunConfig())
+    assert [d for d in r.diagnostics if d.kind == "outliers"] == []
+    readme = (p.parent / "README.md").read_text(encoding="utf-8")
+    assert "There is no outlier badge" in readme

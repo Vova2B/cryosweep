@@ -58,7 +58,7 @@ def test_window_bespoke_panels_for_res_and_hc(qapp):
     assert panels["resistivity"] == "ResistivityInputPanel"
     assert panels["heatcapacity"] == "HCInputPanel"
     assert panels["hall"] == "HallInputPanel"
-    assert panels["hall_tdep"] == "HallInputPanel"   # D7: Temp-Dep Hall is now drivable
+    assert panels["hall_tdep"] == "HallTDepInputPanel"   # D7: drivable; Hall inputs minus AHE
 
 def test_window_no_rawtable_mutation_across_tabs(qapp, vsm_path):
     from cryosweep_gui.main_window import MainWindow
