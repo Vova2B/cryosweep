@@ -198,7 +198,9 @@ def test_order_pinned_inset_labels_legend_no_overlap_and_deterministic():
             assert not leg.get_window_extent(rend).overlaps(tb), "legend on label"
     p1 = sorted(t.get_position() for t in _labels(fig1))
     p2 = sorted(t.get_position() for t in _labels(fig2))
-    assert p1 == pytest.approx(p2)
+    # approx() takes flat sequences only (pytest >= 9.2 rejects a list of (x, y) pairs)
+    assert len(p1) == len(p2)
+    assert [c for p in p1 for c in p] == pytest.approx([c for p in p2 for c in p])
     plt.close(fig1); plt.close(fig2)
 
 

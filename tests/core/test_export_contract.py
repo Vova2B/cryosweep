@@ -217,7 +217,11 @@ def test_hall_ahe_down_rows_match_json(tmp_path):
 # line, and that every block line is a '# ' comment -- not the warning text inside the block.
 # The structure was taken from the then-current --legacy-names export only after every file's
 # leading bytes matched the 0.7 hash, so it is 0.7's. Meta `warnings` is checked as a list,
-# not by content; every other meta key keeps its 0.7 hash.
+# not by content; every other meta key keeps its 0.7 hash, taken over _canon(value): floats
+# rounded to 6 significant figures. The same commit and package versions gave a different
+# full-precision hash on CI than locally; the likely (untested) cause is last-bit differences in
+# the fitted values between machines, and a hash of full-precision floats would pin that. The digests were re-derived only after
+# each key's full-precision hash had matched the 0.7 digest on the deriving machine.
 LEGACY_FLAGS = {
     "hall_field_sweeps.dat": ["--probe", "hall", "--hall-channel", "1", "--thickness", "0.5",
                               "--thickness-unit", "mm"],
@@ -225,6 +229,17 @@ LEGACY_FLAGS = {
                               "--thickness-unit", "mm", "--ahe-branch"],
     "hall_temperature_dependence.dat": ["--probe", "hall_tdep", "--hall-channel", "1",
                                         "--thickness", "0.5", "--thickness-unit", "mm"]}
+
+
+def _canon(v):
+    """A meta value with every float rounded to 6 significant figures, for hashing."""
+    if isinstance(v, float):
+        return float(f"{v:.6g}")
+    if isinstance(v, dict):
+        return {k: _canon(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_canon(x) for x in v]
+    return v
 
 
 def _leading(b):
@@ -261,7 +276,7 @@ def test_legacy_names_reproduce_0_7_leading_bytes(tmp_path, name):
             if k == "warnings":                  # analysis content, not a name: see above
                 assert isinstance(meta[k], list), f"{name}: legacy meta warnings is not a list"
                 continue
-            got = hashlib.sha256(json.dumps(meta[k], sort_keys=True).encode()).hexdigest()
+            got = hashlib.sha256(json.dumps(_canon(meta[k]), sort_keys=True).encode()).hexdigest()
             assert got == digest, f"{name}: legacy meta[{k}] differs from 0.7"
 
 

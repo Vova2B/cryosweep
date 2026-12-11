@@ -39,7 +39,7 @@ def write_vsm_mh_only(path, temps=(2.0, 30.0), h_max=50000.0, n=60, mass_mg=5.0,
             m = ms * np.tanh(H / 20000.0)
             for ti, h, mi in zip(T, H, m):
                 lines.append(f"{ti:.6f},{h:.4f},{mi:.8e},{abs(mi) * 1e-4 + 1e-12:.2e}\n")
-    with open(path, "w") as f:
+    with open(path, "w", newline="\n") as f:      # LF on every OS: the fixture is byte-pinned
         f.writelines(lines)
     return {"temps": list(temps), "n_loops": 2 * len(temps), "n_per_loop": n}
 

@@ -77,7 +77,7 @@ class Hit(NamedTuple):
     cls: str         # block | warn | base
     where: str       # path:line, msg:<sha>:line, ref:<name>, ROLES:<generator>:<name>
     index: int       # role / entry index, or -1
-    key: str = ""    # line hash (path + line) for the base allowlist, or ""
+    key: str = ""    # line hash (path + line) or role key (rule a) for the base allowlist, or ""
 
 
 class GuardError(RuntimeError):
@@ -406,14 +406,17 @@ def _rows(text, is_dat):
 
 
 class CopyIndex:
-    """Sorted 64-bit window hashes of the mapped raw files, cached next to the oracle
-    (outside every repository) and keyed by the raw files' sha256."""
+    """Sorted 64-bit window hashes of the mapped raw files and of every raw text file in the
+    oracle's `copy_dirs`, cached next to the oracle (outside every repository) and keyed by the
+    raw files' and folders' sha256."""
 
     def __init__(self, g):
         root = dev_root(g["_oracle_path"])
         mp = json.loads((root / "real_data_map.json").read_text(encoding="utf-8"))
         keys = g["copy_keys"]
-        stamp = hashlib.sha256(json.dumps(["v3"] + [g["_sources"].get(k) for k in keys]).encode()).hexdigest()
+        dirs = g.get("copy_dirs", {})          # {raw folder: sha256} recorded by the oracle builder
+        stamp = hashlib.sha256(json.dumps(["v4"] + [g["_sources"].get(k) for k in keys]
+                                          + sorted(dirs.items())).encode()).hexdigest()
         cache = pathlib.Path(g["_oracle_path"] + ".copyidx")
         if cache.exists() and cache.read_bytes()[:64].decode("ascii", "replace") == stamp:
             self.arr = array("Q")
@@ -426,6 +429,14 @@ class CopyIndex:
                 raise GuardError("a raw file for copy detection is missing")
             for _, cells in _rows(p.read_text(encoding="latin-1"), True):
                 acc.update(_windows(cells))
+        for rel in sorted(dirs):                # every raw text file of each folder, not only mapped ones
+            d = root / rel
+            if not d.is_dir():
+                raise GuardError("a raw folder for copy detection is missing")
+            for p in sorted(d.rglob("*")):
+                if p.is_file() and p.suffix.lower() in (".dat", ".txt", ".csv"):
+                    for _, cells in _rows(p.read_text(encoding="latin-1"), p.suffix.lower() == ".dat"):
+                        acc.update(_windows(cells))
         self.arr = array("Q", sorted(acc))
         cache.write_bytes(stamp.encode("ascii") + self.arr.tobytes())
 
@@ -510,6 +521,16 @@ def _exempt(g, group, v):
     return False
 
 
+def role_key(gen, e):
+    """Base key of one ROLES / PARAMS entry: generator path (without the `@sha` of a static read),
+    name, role, kind, unit and exact value(s). A public entry is base (classify); a new or changed
+    value has another key and is judged by the rule: a value already public is no new disclosure."""
+    path = gen.rsplit("@", 1)[0] if "@" in gen else gen
+    ident = [path, e.get("name"), e.get("role"), e.get("kind"), e.get("unit"),
+             e.get("value"), e.get("values")]
+    return "role:" + hashlib.sha256(json.dumps(ident, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def scan_roles(g, gen_roles):
     out = []
     rmap, none_ok = g["role_map"], set(g["no_real_counterpart"])
@@ -541,9 +562,9 @@ def scan_roles(g, gen_roles):
                     continue
                 thr = g["thresholds"].get(group, g["thresholds"]["default"])
                 if any(_close(s, r, thr, use_abs) for r in grp["block"]):
-                    out.append(Hit("a", "block", where, i))
+                    out.append(Hit("a", "block", where, i, role_key(gen, e)))
                 elif any(_close(s, r, thr, use_abs) for r in grp["warn"]):
-                    out.append(Hit("a", "warn", where, i))
+                    out.append(Hit("a", "warn", where, i, role_key(gen, e)))
     return out
 
 
