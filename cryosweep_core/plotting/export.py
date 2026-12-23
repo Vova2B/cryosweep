@@ -95,7 +95,8 @@ def export_plots(result, layout: PlotLayout, style: GlobalStyle, out_dir, prefix
     each format as {prefix}_{kind}.{ext}. Unrenderable kinds are skipped, not
     fatal; pass a list as `skipped` to receive (kind, reason) for each one, so a
     caller can say what was not drawn. Returns written paths in layout order x
-    formats order. Pass a dict as `acted` to receive, per drawn kind, the OPTIONS names the
+    formats order. A kind whose render raises anything else is skipped too, with the
+    reason "render failed: <Type>: <message>". Pass a dict as `acted` to receive, per drawn kind, the OPTIONS names the
     render acted on (plotting/acted.py; the D4 no-effect warnings)."""
     from cryosweep_core.plotting.acted import track
     out_dir = pathlib.Path(out_dir)
@@ -113,6 +114,10 @@ def export_plots(result, layout: PlotLayout, style: GlobalStyle, out_dir, prefix
             if skipped is not None:
                 skipped.append((entry.kind, str(e).strip("'\"") or type(e).__name__))
             continue        # gated / unknown-for-probe kind: skip, keep going
+        except Exception as e:      # a defect in one renderer must not cost the other figures
+            if skipped is not None:
+                skipped.append((entry.kind, f"render failed: {type(e).__name__}: {e}"))
+            continue
         try:
             for f in formats:
                 written.append(save_figure(fig, out_dir / f"{prefix}_{entry.kind}",

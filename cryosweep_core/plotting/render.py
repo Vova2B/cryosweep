@@ -7525,7 +7525,7 @@ def render_hall_r2_t(results, spec=None, style=None, overlay=None):
     ax.relim(); ax.autoscale_view()
     ys = np.concatenate(ys) if ys else np.array([])
     if spec.yscale is None and ys.size and (ys > 0).all() and ys.max() >= 10.0 * ys.min():
-        spec = dataclasses.replace(spec, yscale="log")    # a zero misfit stays visible: linear
+        spec = spec.model_copy(update={"yscale": "log"})  # a zero misfit stays visible: linear
     _finish(ax, kind, spec, style, "Temperature (K)", "1 − R² (Stage-B fit)")
     _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header (no-op on log)
     if overlay is None:

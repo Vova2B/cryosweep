@@ -75,6 +75,14 @@ class _FileEntry:
         self.file_id = file_id; self.path = path; self.label = label
         self.include = True; self.colour = None; self.result = None; self.state = {}
 
+def export_notice(n_written, skipped, out_dir) -> str:
+    """Status text after a figure export. Kinds with no data in this file are expected and
+    stay unnamed; a kind whose render failed is named with its reason."""
+    msg = f"Exported {n_written} file(s) → {out_dir}"
+    failed = [f"{k} ({why})" for k, why in skipped if str(why).startswith("render failed")]
+    return msg + (" — not drawn: " + "; ".join(failed) if failed else "")
+
+
 class ProbeTab(QWidget):
     def __init__(self, probe, panel, registry, get_raw, get_unit):
         super().__init__()
@@ -1084,8 +1092,9 @@ class ProbeTab(QWidget):
         s = gui_settings.app_settings()
         s.setValue(_EXPORT_DIR_KEY, str(out_dir))
         s.sync()
+        skipped: list = []
         paths = export_plots(self._last_result, self._layout_state, self.controls.style,
                              args["out_dir"], args["prefix"], kinds=args["kinds"],
-                             formats=args["formats"], tight=args["tight"])
+                             formats=args["formats"], tight=args["tight"], skipped=skipped)
         if self.banner is not None:
-            self.banner.show_notice(f"Exported {len(paths)} file(s) → {args['out_dir']}")
+            self.banner.show_notice(export_notice(len(paths), skipped, args["out_dir"]))
