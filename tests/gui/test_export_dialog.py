@@ -106,9 +106,10 @@ def test_export_plots_invoked_with_assembled_args(qapp, vsm_path, monkeypatch, t
     tab = _setup_vsm(win)
     calls = {}
 
-    def fake_export(result, layout, style, out_dir, prefix, kinds=None, formats=("png",), tight=False):
+    def fake_export(result, layout, style, out_dir, prefix, kinds=None, formats=("png",), tight=False,
+                    skipped=None):
         calls.update(result=result, layout=layout, style=style, out_dir=out_dir,
-                     prefix=prefix, kinds=kinds, formats=formats, tight=tight)
+                     prefix=prefix, kinds=kinds, formats=formats, tight=tight, skipped=skipped)
         return []
 
     monkeypatch.setattr(pt, "export_plots", fake_export)
@@ -126,6 +127,7 @@ def test_export_plots_invoked_with_assembled_args(qapp, vsm_path, monkeypatch, t
     assert calls["prefix"] == "zz" and calls["out_dir"] == tmp_path
     assert calls["style"].dpi == 500                  # dpi write-back applied before export
     assert tab.controls.style.dpi == 500              # ...and persisted to the panel style
+    assert isinstance(calls["skipped"], list)         # the GUI collects the kinds not drawn
 
 
 def test_single_save_routes_through_save_figure(qapp, vsm_path, monkeypatch, tmp_path):
