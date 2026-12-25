@@ -11,7 +11,8 @@ from cryosweep_core.analyzers.field_symmetrization import (FieldSymmetrization,
                                                            symmetrize_field_loop,
                                                            DEFAULT_B_SAT_OE, DEFAULT_RHO0_BASELINE,
                                                            DEFAULT_RHO0_DOWN,
-                                                           DEFAULT_ZERO_TOL_OE)
+                                                           DEFAULT_ZERO_TOL_OE,
+                                                           DEFAULT_OUTLIER_K)
 from cryosweep_core.fitting.transport import (LinearFitModel, PowerLawRhoModel,
                                          RhoT2FermiLiquidModel, fit_rho_powerlaw_ladder)
 from cryosweep_core.fitting.uncertainty import rrr_sigma
@@ -20,7 +21,7 @@ _HONESTY_FLAGS = {"window_sensitive", "ladder_incomplete"}   # closed O7: annota
                                        # that do not revoke capability
 from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Result, FitResult, Provenance, Diagnostic, Gate
-from cryosweep_core.robust import outlier_stats, outlier_mask, is_log_space
+from cryosweep_core.robust import outlier_stats, outlier_mask, is_log_space, OUTLIER_MIN_N
 from cryosweep_core.registry import Need
 from cryosweep_core.grouping import group_segments_by_setpoint
 from cryosweep_core.detect.gaps import chunk_ids
@@ -41,7 +42,7 @@ _RRR_T_LOW_MAX_K = 20.0
 _LOWT_MAX_K = 30.0         # low-T window for power-law / linear fit
 _MR_NOISE_FLOOR = 1e-9     # Ohm*cm; rho0 below this -> MR low_confidence
 _OUTLIER_WARN_FRACTION = 0.005   # outlier fraction at/above which a diagnostic is severity "warning"
-_EXCLUDE_MIN_N = 8         # below this, MAD is too unstable -> diagnostic-only, never exclude
+_EXCLUDE_MIN_N = OUTLIER_MIN_N   # below this, MAD is too unstable -> diagnostic-only, never exclude
 
 
 # ---- typed result models ---------------------------------------------------
@@ -550,11 +551,13 @@ def _symmetrize_group(H, rho, keep, cfg=None, t=None, T=None) -> FieldSymmetriza
     base = getattr(rcfg, "mr_rho0_baseline", DEFAULT_RHO0_BASELINE)
     down = getattr(rcfg, "mr_rho0_down", DEFAULT_RHO0_DOWN)
     t_tol = getattr(getattr(cfg, "hall", None), "temp_interval", None)
+    # the drift fit is clipped with the outlier rule's own k (quality.outlier_k)
+    k_out = getattr(getattr(cfg, "quality", None), "outlier_k", DEFAULT_OUTLIER_K)
     order = np.sort(keep)
     return symmetrize_field_loop(H[order], rho[order], None if t is None else t[order],
                                  b_sat_oe=b_sat, zero_tol_oe=ztol, rho0_baseline=base,
                                  rho0_down=down, temp=None if T is None else T[order],
-                                 temp_tol_k=t_tol)
+                                 temp_tol_k=t_tol, outlier_k=float(k_out))
 
 
 def _build_h_curve_grouped(H, rho, group_segs, key, cfg=None, t=None,

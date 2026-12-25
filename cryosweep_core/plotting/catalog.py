@@ -757,6 +757,8 @@ def _no_even_reason(sym) -> str:
             if f in flags:
                 return txt
         return "not separated"
+    if "mr_nonpositive_declined" in flags:
+        return "drift-corrected reading not positive"
     if "rho0_down_gap_at_zero" in flags:
         return "gap around 0 T on the down branch"
     if "rho0_down_no_bracket" in flags:

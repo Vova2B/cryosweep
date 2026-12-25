@@ -76,7 +76,9 @@ warnings.
   loop (0.8.0): `mr_odd_contaminated` (blank = unknown), `mr_even_percent_at_max_field` (%),
   `mr_even_max_abs_field (Oe)`, `rho0_even (Ohm*cm)`, `rho0_source`, `odd_fraction`,
   `noise_fraction`, `drift_per_hour (Ohm*cm/h)`, `drift_sigma_per_hour (Ohm*cm/h)`,
-  `symmetrization_flags`, `rho0_zero_field_tol (Oe)`, `rho0_zero_field_tol_source`, and the loop
+  `symmetrization_flags` (among them `drift_fit_outliers_excluded`, count in the JSON's
+  `symmetrization.drift_fit_outliers_excluded`, and `mr_nonpositive_declined`, which leaves the
+  even columns blank; the raw one-branch columns stay, labelled by `mr_common_field_basis`), `rho0_zero_field_tol (Oe)`, `rho0_zero_field_tol_source`, and the loop
   instance the row describes, `mr_loop_index` of `n_loops_at_temperature`. The one-branch
   `mr_percent_at_max_field` never travels without `mr_odd_contaminated` beside it. Then the MR
   at a common field (`resistivity.mr_field_T`): `mr_percent_at_common_field` (%),

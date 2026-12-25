@@ -47,7 +47,7 @@ mean of the zero-field reading(s) taken BEFORE the loop - the readings that lead
 the full branch) within `temp_tol_k`, else the MR declines (`rho0_preloop_off_temperature`).
 No temperatures given, or no such reading -> declined as above. Its band is the one value.
 Drift extrapolation (owner: "Corrected, band + flag"): a rho(0) reading taken outside the
-drift-fit window (the time span of the saturated readings the drift is fitted on) by MORE than
+drift-fit window (the time span of the saturated readings the drift fit keeps) by MORE than
 its own branch's sweep time from b_sat to 0 (b_sat / median |dB/dt| of that branch) carries an
 extrapolated drift correction. rho_zero_field keeps the corrected value; `rho0_uncorrected` is
 the same rho(0) with those readings uncorrected, the band (rho0_band_min/max) spans both, flag
@@ -67,6 +67,9 @@ from __future__ import annotations
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
+from cryosweep_core.config import QualityCfg
+from cryosweep_core.robust import OUTLIER_MIN_N, _center_scale
+
 DEFAULT_B_SAT_OE = 10000.0      # repeated-point drift fit uses |B| >= 1 T
 DEFAULT_ZERO_TOL_OE = None      # auto: half the main-branch field step near 0 T, capped ...
 ZERO_TOL_CAP_OE = 500.0         # ... at 0.05 T (a "measured" zero-field reading)
@@ -83,6 +86,14 @@ _SWEEP_STEP_REL = 0.25          # a return arrival whose step differs from the r
                                 # by more than 25 % is a separate end reading, not a swept one
 END0_REL_TOL = 0.005            # rho0_end_reading_differs: |rho0_end0 / rho0 - 1| > 0.5 %
 DEFAULT_RHO0_DOWN = "interpolate"
+DEFAULT_OUTLIER_K = QualityCfg().outlier_k   # the outlier rule's k (quality.outlier_k), not a new one
+_CLIP_MAX_FITS = 30             # drift-fit clipping: refits until the marked set is stable, at most 30
+#: readings whose relative drift-fit residual the outlier rule marks were left out of the drift
+#: fit only (count in `drift_fit_outliers_excluded`); E(B), O(B) and rho(0) keep them
+DRIFT_FIT_OUTLIERS = "drift_fit_outliers_excluded"
+#: backstop: a drift-corrected reading behind rho(0), the 0 T end reading or the even part is not
+#: positive, so the MR would imply a resistance at or below zero: declined, never reported
+MR_NONPOSITIVE = "mr_nonpositive_declined"
 
 
 class FieldSymmetrization(BaseModel):
@@ -139,6 +150,10 @@ class FieldSymmetrization(BaseModel):
     # flagged (both_pairs_interp_across_switch), never dropped
     interp_across_switch_oe: list[float] = []
     main_branch: str = ""                        # "down" | "up": the full branch's direction
+    # readings the outlier rule marked on the drift fit's relative residuals and left out of the
+    # drift fit and its window only (flag drift_fit_outliers_excluded); with drift_not_estimable,
+    # the readings left were too few (or rank-deficient) for the drift fit
+    drift_fit_outliers_excluded: int = 0
 
 
 def _declined(reason, flags, **kw) -> FieldSymmetrization:
@@ -174,10 +189,52 @@ def _runs(H, thr):
     return runs
 
 
-def _drift(groups, b_sat):
+def _underdetermined(X, keep, ncol):
+    """The drift fit's rank and n check on the readings in keep."""
+    return bool(keep.sum() <= ncol + 1 or np.linalg.matrix_rank(X[keep]) < ncol)
+
+
+def _clip_keep(X, y, ncol, outlier_k):
+    """Readings the drift fit keeps. cryosweep's outlier rule (robust.outlier_mask: median +-
+    k*1.4826*MAD, k = quality.outlier_k) applied to the fit's RELATIVE residuals (residual /
+    fitted value): marked readings are left out and the fit repeated until the marked set is
+    stable (at most _CLIP_MAX_FITS fits). Fewer than OUTLIER_MIN_N readings: no clipping (MAD
+    too unstable, as for quality.exclude_outliers). Stops at a marked set that leaves the fit
+    under-determined (_underdetermined); the caller checks the returned set, the capped one
+    included."""
+    keep = np.ones(y.size, dtype=bool)
+    if y.size < OUTLIER_MIN_N:
+        return keep
+    for _ in range(_CLIP_MAX_FITS):
+        if _underdetermined(X, keep, ncol):
+            return keep
+        coef, *_ = np.linalg.lstsq(X[keep], y[keep], rcond=None)
+        fit = X @ coef
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = (y - fit) / np.abs(fit)
+        fin = np.isfinite(r)
+        if not np.any(fin & keep):
+            break
+        med, s = _center_scale(r[fin & keep])
+        if not s > 0:
+            break
+        new = fin & (np.abs(r - med) <= outlier_k * s)
+        if np.array_equal(new, keep):
+            break
+        keep = new
+    return keep
+
+
+def _drift(groups, b_sat, outlier_k=DEFAULT_OUTLIER_K):
     """groups: list of (H, R, t) per branch (turning points counted once). A side (sign of B)
-    informs the drift only when >= 2 branches visit it at |B| >= b_sat. Returns (k, sigma) in
-    R-unit per second, or (None, None) when not estimable."""
+    informs the drift only when >= 2 branches visit it at |B| >= b_sat. The fit leaves out the
+    readings _clip_keep marks (gross readings would otherwise steer the unweighted fit); they
+    leave the drift fit only, and its window. Returns (k, sigma, n_marked, t_kept, dropped): k
+    and sigma in R-unit per second, t_kept the times of the readings the fit kept
+    (_drift_window), dropped the (degree, n_marked) pairs whose clipped fit was under-determined
+    (too few kept readings or rank-deficient), each followed by the next lower degree, as an
+    under-determined unclipped fit is. No degree left: k and sigma None, n_marked from the last
+    dropped degree (zero when nothing was clipped), t_kept None."""
     sides = []
     for side in (+1, -1):
         visits = []
@@ -188,9 +245,10 @@ def _drift(groups, b_sat):
         if len(visits) >= 2:
             sides.append((side, visits))
     if not sides:
-        return None, None
+        return None, None, 0, None, []
+    dropped = []
     for deg in (2, 1, 0):
-        rows, ys = [], []
+        rows, ys, ts = [], [], []
         ncol = len(sides) * (deg + 1) + 1
         for j, (side, visits) in enumerate(sides):
             for H, R, tt in visits:
@@ -200,33 +258,36 @@ def _drift(groups, b_sat):
                     for p in range(deg + 1):
                         x[j * (deg + 1) + p] = b ** p
                     x[-1] = ti
-                    rows.append(x); ys.append(r)
-        X = np.array(rows); y = np.array(ys)
+                    rows.append(x); ys.append(r); ts.append(float(ti))
+        X = np.array(rows); y = np.array(ys); tk = np.array(ts)
         X[:, -1] -= X[:, -1].mean()
         if X.shape[0] <= ncol + 1 or np.linalg.matrix_rank(X) < ncol:
             continue
-        coef, *_ = np.linalg.lstsq(X, y, rcond=None)
-        res = y - X @ coef
-        dof = X.shape[0] - ncol
+        keep = _clip_keep(X, y, ncol, outlier_k)
+        n_marked = int((~keep).sum())
+        if _underdetermined(X, keep, ncol):
+            dropped.append((deg, n_marked))
+            continue
+        Xk, yk = X[keep], y[keep]
+        coef, *_ = np.linalg.lstsq(Xk, yk, rcond=None)
+        res = yk - Xk @ coef
+        dof = Xk.shape[0] - ncol
         try:
-            cov = np.linalg.inv(X.T @ X) * float(res @ res) / dof
+            cov = np.linalg.inv(Xk.T @ Xk) * float(res @ res) / dof
         except np.linalg.LinAlgError:
             continue
         k, sk = float(coef[-1]), float(np.sqrt(cov[-1, -1])) if cov[-1, -1] >= 0 else float("nan")
         if np.isfinite(k) and np.isfinite(sk):
-            return k, sk
-    return None, None
+            return k, sk, n_marked, tk[keep], dropped
+    return None, None, (dropped[-1][1] if dropped else 0), None, dropped
 
 
-def _drift_window(groups, b_sat):
-    """(t_first, t_last) of the saturated readings _drift fits on (sides visited by >= 2
-    branches at |B| >= b_sat), or None."""
-    ts = []
-    for side in (+1, -1):
-        visits = [tt[side * H >= b_sat] for H, _R, tt in groups if np.any(side * H >= b_sat)]
-        if len(visits) >= 2:
-            ts.extend(float(x) for v in visits for x in v)
-    return (min(ts), max(ts)) if ts else None
+def _drift_window(t_kept):
+    """(t_first, t_last) of the saturated readings the drift fit keeps (t_kept from _drift), or
+    None: readings the clip marks leave the window as well as the fit."""
+    if t_kept is None or not np.size(t_kept):
+        return None
+    return float(np.min(t_kept)), float(np.max(t_kept))
 
 
 def _noise(R):
@@ -311,12 +372,14 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
                           zero_tol_oe: float | None = DEFAULT_ZERO_TOL_OE,
                           rho0_baseline: str = DEFAULT_RHO0_BASELINE,
                           rho0_down: str = DEFAULT_RHO0_DOWN, temp=None,
-                          temp_tol_k: float | None = None) -> FieldSymmetrization:
+                          temp_tol_k: float | None = None,
+                          outlier_k: float = DEFAULT_OUTLIER_K) -> FieldSymmetrization:
     """Odd/even separation of one field loop. H (Oe), R (any resistance/resistivity unit;
     results carry the same unit), t (s) - all in acquisition order. Non-finite rows dropped.
     rho0_baseline: "remanent_pair" | "main_post_mean"; rho0_down: "interpolate" | "nearest"
     (down(0) of the remanent pair; module docstring). temp (K, acquisition order) and
-    temp_tol_k: only for the pre-loop rho(0) fallback (module docstring); None -> no fallback."""
+    temp_tol_k: only for the pre-loop rho(0) fallback (module docstring); None -> no fallback.
+    outlier_k: the outlier rule's k (quality.outlier_k) for clipping the drift fit (_clip_keep)."""
     if rho0_baseline not in RHO0_BASELINES:
         raise ValueError(f"rho0_baseline must be one of {RHO0_BASELINES}, got {rho0_baseline!r}")
     if rho0_down not in RHO0_DOWN_METHODS:
@@ -377,16 +440,29 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
     # ---- drift (repeated saturated readings), removed before any pairing ----
     k = sk = None
     dwin = None
+    n_clip, dropped = 0, []
     if tt is None:
         flags.append("drift_not_estimable")
     else:
         groups = [(H[ix], R[ix], tt[ix]) for ix in
                   (pre[:-1] if pre.size else pre, main, post[1:]) if ix.size]
-        k, sk = _drift(groups, b_sat_oe)
+        k, sk, n_clip, t_kept, dropped = _drift(groups, b_sat_oe, outlier_k)
         if k is None:
             flags.append("drift_not_estimable")
         else:
-            dwin = _drift_window(groups, b_sat_oe)
+            dwin = _drift_window(t_kept)
+        if n_clip:
+            flags.append(DRIFT_FIT_OUTLIERS)
+    clip_note = "" if not n_clip else (
+        f"; {n_clip} reading(s) outside median ± {outlier_k:g}·MAD of the drift fit's relative "
+        + ("residuals left out of the drift fit and its window (kept in the even part and "
+           "rho(0))" if k is not None else
+           "residuals marked, and the readings left are too few (or rank-deficient) for the "
+           "drift fit at every degree: drift not estimable, no correction"))
+    if dropped and k is not None:
+        clip_note += ("; the outlier rule left the drift fit under-determined at degree "
+                      + ", ".join(f"{d} ({n} reading(s) marked)" for d, n in dropped)
+                      + ", so a lower degree was fitted")
     Rc = R.copy()
     if k is not None:
         Rc = R - k * (tt - tt.mean())
@@ -539,8 +615,9 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
     mtol = _MIRROR_TOL_FRAC * hmax
     inside = (-mB >= cB.min() - mtol) & (-mB <= cB.max() + mtol)
     if inside.sum() < 3:
-        return _declined("fewer than 3 main-branch readings have a mirror reading at -B",
-                         flags + ["no_mirror_overlap"])
+        return _declined("fewer than 3 main-branch readings have a mirror reading at -B"
+                         + clip_note, flags + ["no_mirror_overlap"],
+                         drift_fit_outliers_excluded=int(n_clip))
     Bp = mB[inside]
     Rm = mR[inside]
     Rmirror = np.interp(-Bp, cB, cR)
@@ -608,6 +685,21 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
         if "return" in missing:
             flags.extend(ret_fail)
         flags.append("rho0_preloop_fallback")
+    # backstop: raw readings are > 0 (physical mask), so a drift-corrected value <= 0 means the
+    # drift correction failed. A non-positive reading behind rho(0), 0 T end reading or even part
+    # declines rho(0) and the MR (the separation and its odd diagnostic stand); no other value
+    # takes their place, and an alternative baseline built on such a reading is null too.
+    end_rd = ret_end if rho0_baseline == "remanent_pair" and not preloop else None
+    nonpos = [what for what, bad in (
+        ("a drift-corrected reading behind rho(0)", any(r["value"] <= 0 for r in used)),
+        ("the 0 T end reading", end_rd is not None and end_rd["value"] <= 0),
+        ("the even part E(B)", bool(E.size) and float(np.min(E)) <= 0)) if bad]
+    if nonpos:
+        flags.append(MR_NONPOSITIVE)
+        rho0 = None
+        for nm, rd in pair.items():
+            if any(r is not None and r["value"] <= 0 for r in rd):
+                rho0_alt[nm] = None
     if rho0 is not None:
         # "bracket" is the chosen down(0) method within the tolerance, not a fallback
         src = ("measured" if all(r["how"] in ("measured", "held") or (
@@ -629,8 +721,8 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
     down_method = rho0_down if rho0_baseline == "remanent_pair" else "nearest"
     # the band: second value from the 0 T end reading (remanent pair only); none -> coincide
     # (a pre-loop fallback has no band: one value)
-    end_rd = ret_end if rho0_baseline == "remanent_pair" and not preloop else None
-    rho0_end0 = _mean((down0, end_rd)) if end_rd is not None else rho0
+    rho0_end0 = (None if nonpos else
+                 _mean((down0, end_rd)) if end_rd is not None else rho0)
     band = {}
     if rho0 is not None and rho0_end0 is not None:
         rel = float(rho0_end0 / rho0 - 1.0)
@@ -696,12 +788,16 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
                   field=Bp.tolist(), rho_even=E.tolist(), rho_odd=O.tolist(),
                   pair_source=pair_src.tolist(),
                   interp_across_switch_oe=Bp[sw].tolist(),
-                  main_branch=main_branch, **rho0_info)
+                  main_branch=main_branch, drift_fit_outliers_excluded=int(n_clip),
+                  **rho0_info)
     if rho0 is None:
         # the separation itself stands (odd diagnostic, contamination verdict); the MR does not
+        backstop = (f"{' and '.join(nonpos)} is not positive, and a resistance cannot be zero or "
+                    "negative, so rho(0) and the MR are declined"
+                    + ("; " if missing else "")) if nonpos else ""
         return FieldSymmetrization(
             applicable=True, flags=sorted(set(flags)),
-            reason=("branch-paired even part; MR not reported: "
+            reason=("branch-paired even part; MR not reported: " + backstop
                     + (f"no zero-field reading on the {' or '.join(missing)} branch "
                        f"(rho(0) baseline {rho0_baseline}: the {main_branch} branch and the "
                        "return branch must each reach or cross B = 0"
@@ -710,12 +806,14 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
                           f"({_BRACKET_STEPS * step:g} Oe) apart"
                           if main_branch in missing and down_fail else "")
                        + ")" if missing else
-                       "the zero-field value is not positive")
+                       "" if nonpos else "the zero-field value is not positive")
                     + ("; the zero-field reading(s) before the loop are not at the loop's "
                        f"held temperature (more than {temp_tol_k:g} K off), so the pre-loop "
                        "fallback is declined" if pre_fail else "")
-                    + "; interpolating the even part across the low-field reversal would "
-                      "cut through the cusp, and the virgin branch is not a remanent state"),
+                    + ("" if nonpos and not missing else
+                       "; interpolating the even part across the low-field reversal would "
+                       "cut through the cusp, and the virgin branch is not a remanent state")
+                    + clip_note),
             **common)
 
     mr = (E / rho0 - 1.0) * 100.0
@@ -744,7 +842,7 @@ def symmetrize_field_loop(H, R, t=None, *, b_sat_oe: float = DEFAULT_B_SAT_OE,
         f"; return(0) held at its last swept reading ({used[-1]['field_oe']:.0f} Oe), the 0 T end "
         "reading gives rho0_end0" if end_rd is not None else "")
     return FieldSymmetrization(
-        applicable=True, reason=reason, flags=sorted(set(flags)),
+        applicable=True, reason=reason + clip_note, flags=sorted(set(flags)),
         rho_zero_field=float(rho0), rho_zero_field_source=src, rho_zero_field_max_abs_oe=b0,
         mr_percent_at_max_field=float(mr_max), max_abs_field_oe=float(brep),
         mr_percent=mr.tolist(), mr_percent_at_max_field_end0=float(mr_max_end0),

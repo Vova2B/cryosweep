@@ -597,6 +597,22 @@ identifies the contract version: absent means a pre-0.8 export.
   and `hall_ahe_hc_t`. No scale-plus-offset header on Hall temperature-dependence axes.
 
 ### Fixed
+- **Resistivity MR: gross readings no longer steer the drift fit of the field separation.** The
+  unweighted drift fit took every saturated reading, so a few spikes or a run of high readings
+  could bias the fitted drift, shift every corrected reading and publish a wrong or impossible
+  MR. The fit is now clipped with the existing outlier rule (median ± k·MAD,
+  `quality.outlier_k`) applied to its relative residuals, refitted until the marked set is
+  stable. Marked readings leave the drift fit and its window only; the even part, ρ(0) and the
+  drawn loop keep them. Such a loop carries the flag `drift_fit_outliers_excluded` and the count
+  in `symmetrization.drift_fit_outliers_excluded`. Where the clip leaves too few readings for a
+  degree of the drift fit, a lower degree is fitted and `reason` says so; with no degree left the
+  drift is not estimable (`drift_not_estimable` with the clip flag and count), no correction.
+  Backstop: when a drift-corrected reading
+  behind ρ(0), the 0 T end reading or the even part at any field is not positive, ρ(0) and every
+  even-basis MR are declined (null, flag `mr_nonpositive_declined`); no other value takes their
+  place, and the raw one-branch values stay, labelled by `mr_common_field_basis`. Loops where
+  the rule marks nothing are unchanged; where the drift model misfits, the clip can also leave
+  good saturated readings out of the fit (physics reference). Additive: export contract 1.
 - **Figures: tick labels in the figure's font.** Tick numbers used matplotlib's default sans
   font at 10 pt next to 9 pt axis labels in every figure; they now use `font_family` at
   `tick_size` (else `font_pt`), twin and panel axes included. Every figure changes slightly.
