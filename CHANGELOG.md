@@ -603,6 +603,11 @@ identifies the contract version: absent means a pre-0.8 export.
   a refit or an Analyze, was parked again and never run, so the screen kept a result for
   inputs that no longer matched. Each result handler now waits for the delivering thread to
   end (it has only to return) before it starts anything.
+- **Hall fit-quality figure (1 − R² vs T) no longer fails when the misfit spans a decade** or
+  more; it is drawn on a log axis, as intended.
+- **Figure export skips a kind whose render fails** and writes the others, instead of
+  aborting the whole export. A `skipped` list passed to `export_plots` receives
+  `(kind, "render failed: ...")`, and the GUI export notice names the kind.
 - **Resistivity MR: gross readings no longer steer the drift fit of the field separation.** The
   unweighted drift fit took every saturated reading, so a few spikes or a run of high readings
   could bias the fitted drift, shift every corrected reading and publish a wrong or impossible
