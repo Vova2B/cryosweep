@@ -608,6 +608,12 @@ identifies the contract version: absent means a pre-0.8 export.
 - **Figure export skips a kind whose render fails** and writes the others, instead of
   aborting the whole export. A `skipped` list passed to `export_plots` receives
   `(kind, "render failed: ...")`, and the GUI export notice names the kind.
+- **Hall AHE: a virgin sweep is never searched for the switch.** On a loop measured mirrored
+  (virgin to −B_max first) the virgin curve is the only down sweep below 0 T. A broad rise of
+  its magnetisation passed for a switch, so H_c was under-read and an anomalous step was
+  published where the same sample measured the standard way declines. Such a loop now
+  declines with `hc_not_detected` / `rho_ahe_no_switch`; a supplied `--ahe-hc` still sets
+  H_c.
 - **Resistivity MR: gross readings no longer steer the drift fit of the field separation.** The
   unweighted drift fit took every saturated reading, so a few spikes or a run of high readings
   could bias the fitted drift, shift every corrected reading and publish a wrong or impossible

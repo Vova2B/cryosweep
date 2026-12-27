@@ -9,7 +9,7 @@ the anomalous step and **not R₀**. Turn it on for a hysteretic/ferromagnetic s
 `cryosweep hall <file> --hall-channel 1 --thickness 0.1 --ahe-branch --ahe-hc 150:0.1,100:0.95`
 
 - `--ahe-hc T:HC,...`: |H_c| (tesla) per temperature, ideally from M(H) of the same sample.
-  Without it H_c is detected from the raw down sweep: the steepest departure from the
+  Without it H_c is detected from the raw down sweep (never a virgin sweep): the steepest departure from the
   background gradient that also changes level at ≥ 5σ, so a single outlier is not a switch
   (`hc_source` says which; `hc_detected_T` is always reported). `hc_not_detected` when there
   is no clear switch. A supplied H_c that disagrees with the detected switch by > 0.3 T is

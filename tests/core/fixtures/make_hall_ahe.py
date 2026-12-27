@@ -15,6 +15,11 @@ on a virgin sweep from the demagnetised state. Two protocols:
 * "aborted": a virgin sweep and a down sweep abandoned at 0.5 T, then the "virgin" sequence
   resumed from there -- the same field interval measured twice in one direction at one
   temperature (a partial repeat, as on a real file).
+* "mirror": the virgin sweep goes to -Bmax (fine), then -Bmax -> +Bmax (fine) -> 0 (coarse).
+  The only down sweeps below zero field are the virgin curve and nothing else, so a switch
+  on B < 0 was never measured on a true down branch.
+* "virgin_fine": the "virgin" sequence with the virgin sweep on the fine mirror grid, the
+  same sample measured the standard way (the comparison for "mirror").
 
 Generated into tmp_path by the tests; nothing here is real data.
 """
@@ -60,6 +65,14 @@ def _sweeps(protocol):
         return [(np.arange(0.0, BMAX + 1e-9, coarse), "virgin"),
                 (np.arange(BMAX, 0.5 - 1e-9, -coarse), "down"),
                 (np.arange(0.5, BMAX + 1e-9, coarse), "up"),
+                (np.arange(BMAX, -BMAX - 1e-9, -fine), "down"),
+                (np.arange(-BMAX, 1e-9, coarse), "up")]
+    if protocol == "mirror":
+        return [(np.arange(0.0, -BMAX - 1e-9, -0.1), "virgin"),
+                (np.arange(-BMAX, BMAX + 1e-9, fine), "up"),
+                (np.arange(BMAX, -1e-9, -coarse), "down")]
+    if protocol == "virgin_fine":
+        return [(np.arange(0.0, BMAX + 1e-9, 0.1), "virgin"),
                 (np.arange(BMAX, -BMAX - 1e-9, -fine), "down"),
                 (np.arange(-BMAX, 1e-9, coarse), "up")]
     raise ValueError(protocol)

@@ -699,3 +699,36 @@ def test_noisy_drift_is_not_degenerate(virgin):
     p, _ = virgin
     for pt in _analyze(p, ahe_branch=True).data["points"]:
         assert "drift_sigma_degenerate" not in pt["ahe"]["flags"]
+
+
+@pytest.mark.parametrize("w", [0.08, 0.6])
+def test_a_virgin_sweep_is_never_searched_for_the_switch(tmp_path, w):
+    """Mirror protocol (virgin to -Bmax first): the only sweep running down through B < 0
+    is the virgin curve, which crosses zero magnetisation at B = 0 and has no coercive
+    field. Searched for the switch, a broad virgin rise (w = 0.6 T) passed for one: H_c came
+    out at a fraction of the true value and an anomalous step was published that the same
+    sample, measured the standard way, declines. The mirror loop must decline (no switch,
+    nothing published) at either width; at w = 0.6 T that is the standard protocol's outcome."""
+    if w > 0.5:
+        q = tmp_path / "standard.dat"
+        mk.write_hall_ahe(q, temps=(150.0,), protocol="virgin_fine", w=w)
+        std = _analyze(q, ahe_branch=True).data["points"][0]["ahe"]
+        assert std["rho_ahe_ohm_m"] is None and "rho_ahe_no_switch" in std["flags"]   # premise
+    p = tmp_path / "mirror.dat"
+    mk.write_hall_ahe(p, temps=(150.0,), protocol="mirror", w=w)
+    for pt in _analyze(p, ahe_branch=True).data["points"]:
+        a = pt["ahe"]
+        assert a["hc_T"] is None and "hc_not_detected" in a["flags"]
+        assert a["rho_ahe_ohm_m"] is None and a["R_ahe_ohm"] is None
+        assert "rho_ahe_no_switch" in a["flags"]
+
+
+def test_a_mirror_loop_with_a_supplied_hc_still_measures(tmp_path):
+    """The virgin is only kept out of the switch search: a supplied H_c sets the window,
+    and the mirror loop then gives the anomalous step."""
+    p = tmp_path / "mirror.dat"
+    truth = mk.write_hall_ahe(p, temps=(150.0,), protocol="mirror")
+    for pt in _analyze(p, ahe_branch=True, ahe_coercive_field_T={150.0: truth["bc"]}).data["points"]:
+        a = pt["ahe"]
+        assert a["rho_ahe_ohm_m"] == pytest.approx(truth["rho_ahe"], rel=0.02)
+        assert "rho_ahe_no_switch" not in a["flags"]

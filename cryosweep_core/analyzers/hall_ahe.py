@@ -225,10 +225,14 @@ def _ahe_switch_field(sweeps, H, R):
     common-slope window fit of _ahe_step on the raw sweep, centred there, must give a
     step at >= _AHE_SCAN_MIN_SIGNIFICANCE sigma. One outlier reading makes two steep
     gradients but no level change, so it is not a switch. The candidates are tried in
-    order of departure, and the first that persists wins."""
+    order of departure, and the first that persists wins.
+
+    A virgin sweep is never searched: it starts from the demagnetised state, has no
+    coercive field, and a broad rise of its magnetisation can pass for a switch (a virgin
+    sweep to -Bmax is the only down sweep through B < 0 when the loop is measured mirrored)."""
     best = None
     for rows, d, _v in sweeps:
-        if d >= 0 or rows.size < 8:
+        if d >= 0 or _v or rows.size < 8:
             continue
         B = H[rows] / _OE_PER_T
         o = np.argsort(B)

@@ -463,7 +463,10 @@ saturation the user has to assert, and because on non-hysteretic data the two pa
    level** across it: the step estimator's common-slope window fit (item 5), applied to
    the raw sweep and centred there, must give a step at ≥ 5σ. One outlier reading makes
    two steep gradients but no level change, so it is not a switch. Candidates are tried in
-   order of departure (`hc_not_detected` when none persists). Not from the zero crossing
+   order of departure (`hc_not_detected` when none persists). A virgin sweep is never
+   searched: it starts demagnetised and has no coercive field, and on a loop measured
+   mirrored (virgin to −B_max first) it is the only down sweep below 0 T, where a broad
+   rise of the magnetisation would pass for a switch. Not from the zero crossing
    of ρ_down: with the virgin sequence that crossing needs the up branch at +B, which only
    the virgin sweep measured, and it lands at about half the true H_c. **A supplied H_c is
    cross-checked**: where the data show a switch more than 0.3 T + one field step away from
