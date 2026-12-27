@@ -4,7 +4,7 @@ import json
 import os
 import pathlib
 from collections import OrderedDict
-from PySide6.QtCore import Qt, QTimer, QEvent
+from PySide6.QtCore import Qt, QTimer, QEvent, QThread
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QFileDialog, QSplitter,
                              QScrollArea, QGroupBox, QLabel)
 from cryosweep_core.config import RunConfig
@@ -281,6 +281,18 @@ class ProbeTab(QWidget):
     def _worker_running(self) -> bool:
         return any(w is not None and w.isRunning() for w in (self._worker, self._batch_worker))
 
+    def _join_delivering_worker(self) -> None:
+        """Called first in every worker result handler. A worker emits its result as the
+        last statement of run(), so when the queued result is processed here its thread can
+        still report isRunning(). Anything the handler then asks of _worker_running() (a
+        coalesced re-run, a tab-switch analysis, the re-enabled Analyze button) would see a
+        busy worker, park the request again and never run it. The worker has nothing left
+        to do but return, and needs nothing from this thread to do so, so the wait is
+        short and cannot deadlock."""
+        src = self.sender()
+        if isinstance(src, QThread) and src is not QThread.currentThread():
+            src.wait()
+
     def request_analysis(self):
         """Async: run analyze_file off the GUI thread; render on the GUI thread when done."""
         if self._worker_running():
@@ -300,6 +312,7 @@ class ProbeTab(QWidget):
         self._worker.start()
 
     def _on_analyzed(self, result):              # GUI thread (queued delivery)
+        self._join_delivering_worker()
         self._set_busy(False)
         key, self._analysis_key = self._analysis_key, None
         self._cache_put(key, result)
@@ -418,6 +431,7 @@ class ProbeTab(QWidget):
         # and crashed ("cannot unpack NoneType"). A signal with no job in flight, or from a
         # worker that is no longer the job's, is late: ignore it (and leave the busy state
         # to the worker that owns it).
+        self._join_delivering_worker()
         job = self._reanalyze_job
         src = self.sender()
         if job is None or (src is not None and self._reanalyze_worker is not None
@@ -830,6 +844,7 @@ class ProbeTab(QWidget):
         self._batch_worker.start()
 
     def _on_batch_analyzed(self, results):        # GUI thread (queued delivery)
+        self._join_delivering_worker()
         self._set_busy(False)
         token, self._batch_token = getattr(self, "_batch_token", None), None
         if self._pending_rerun or token != self._file_token():
