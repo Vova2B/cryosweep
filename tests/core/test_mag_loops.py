@@ -331,7 +331,7 @@ def _export_csvs(res, tmp):
 # numbers get a tolerance, and a tight one. 1e-9 sits ~4 orders above the observed platform
 # spread and far below anything this project would want to miss: a real regression moves a
 # fitted parameter in its leading digits, not its fifteenth. The report markdown carries only
-# rounded values and stays an exact comparison; the PNG bytes remain pinned and version-skipped.
+# rounded values and stays an exact comparison; the PNG pixels remain pinned and version-skipped.
 _ORACLE_RTOL = 1e-9
 # CSV rows of the modified Curie-Weiss fit: an iterative solve whose sigma comes from a
 # finite-difference Jacobian drifts in the 9th digit between platforms (measured pair in
@@ -447,7 +447,7 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
     # pandas 3.0.3->3.0.5 and scipy 1.17.1->1.18.1 change nothing -- the numeric goldens
     # above hold). A fresh clone installs whatever matplotlib pip resolves, so on any other
     # version this block SKIPS rather than fails: the numeric oracle (JSON/CSV/report,
-    # asserted above) is the contract; the PNG bytes are a same-version regression pin.
+    # asserted above) is the contract; the PNG pixels are a same-version regression pin.
     import matplotlib
     _GOLDEN_MPL = "3.11.2"   # regenerated 2026-12-07: inverse_chi fit-window band, 2 K-bin house style, axis-label subscripts, tick fonts
     if matplotlib.__version__ != _GOLDEN_MPL:
@@ -457,21 +457,23 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
     from cryosweep_core.plotting.render import render_kind
     from cryosweep_core.plotting.export import save_figure
     from cryosweep_core.plotting.spec import GlobalStyle, PlotSpec
-    # The goldens were rendered on Windows. inverse_chi is the one kind that draws the fit-window
-    # band, and it is the only one whose bytes differ on Linux CI (cause untested; likely last-bit
-    # differences in the fitted curve drawn there). Off Windows that kind is held
-    # to the same canvas size (PNG IHDR width/height); every other kind stays byte-pinned on every
-    # OS, and the fitted numbers are asserted above to the oracle tolerance.
-    import sys
+    # The comparison is of decoded pixels, not file bytes. The goldens were written on Windows;
+    # on Linux all four kinds render to identical pixels but different PNG bytes, because Pillow
+    # links a different zlib there and the IDAT stream compresses differently (measured: same
+    # chunks, same decompressed IDAT, 0 differing pixels; re-saving a golden's pixels reproduces
+    # each platform's bytes). So every kind is held, on every OS, to the same canvas size and the
+    # same RGBA value at every pixel; a change in the figure still fails, a change in the encoder
+    # alone does not.
+    from PIL import Image
     for k in VSM_KINDS:
         fig = render_kind(res, k, PlotSpec(), GlobalStyle())
         p = save_figure(fig, tmp_path / f"{k}.png", GlobalStyle())
         plt.close(fig)
-        got, want = p.read_bytes(), (ORACLE / f"vsm_synth.{k}.png").read_bytes()
-        if k == "inverse_chi" and sys.platform != "win32":
-            assert got[16:24] == want[16:24], k
-        else:
-            assert got == want, k
+        with Image.open(p) as gi, Image.open(ORACLE / f"vsm_synth.{k}.png") as wi:
+            assert gi.size == wi.size, k
+            got, want = np.asarray(gi.convert("RGBA")), np.asarray(wi.convert("RGBA"))
+        assert got.shape == want.shape, k
+        assert np.array_equal(got, want), (k, int((got != want).any(axis=-1).sum()))
 
 
 def test_oracle_mpms_json_csv(tmp_path, mpms_real_path):

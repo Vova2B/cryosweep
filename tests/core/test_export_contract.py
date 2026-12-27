@@ -219,9 +219,20 @@ def test_hall_ahe_down_rows_match_json(tmp_path):
 # leading bytes matched the 0.7 hash, so it is 0.7's. Meta `warnings` is checked as a list,
 # not by content; every other meta key keeps its 0.7 hash, taken over _canon(value): floats
 # rounded to 6 significant figures. The same commit and package versions gave a different
-# full-precision hash on CI than locally; the likely (untested) cause is last-bit differences in
-# the fitted values between machines, and a hash of full-precision floats would pin that. The digests were re-derived only after
-# each key's full-precision hash had matched the 0.7 digest on the deriving machine.
+# full-precision hash on CI than locally: last-bit differences in the fitted values between
+# machines, and a hash of full-precision floats would pin that. The digests were re-derived only
+# after each key's full-precision hash had matched the 0.7 digest on the deriving machine.
+# heat_capacity `comparison`: the full-range Debye-Einstein fit (the `full` entries) has flat
+# directions (degenerate Einstein terms) that amplify last-bit differences in exp/quad between C
+# runtimes to ~2e-5 relative in gamma.full -- measured: Windows, Linux and CI each give a
+# different 6th significant figure, and a one-ulp shift of every cp value moves gamma.full by
+# 2.3e-5 relative on one machine (its own sigma is ~8 %). So, like `warnings`, the `full` entries
+# are checked for keys and type (float or null), and in addition their values against the 0.7
+# values stored under the example's "meta_full_fit" (6 significant figures, rel tolerance 1e-3,
+# ~40x the measured machine spread; heat_capacity.dat is synthetic, so values may be stored).
+# The rest of `comparison` (the low-T fit, identical on all machines) keeps a hash, taken with
+# the `full` entries removed; that digest was derived after the full hash had matched the
+# 0.7 digest on the deriving machine.
 LEGACY_FLAGS = {
     "hall_field_sweeps.dat": ["--probe", "hall", "--hall-channel", "1", "--thickness", "0.5",
                               "--thickness-unit", "mm"],
@@ -276,7 +287,21 @@ def test_legacy_names_reproduce_0_7_leading_bytes(tmp_path, name):
             if k == "warnings":                  # analysis content, not a name: see above
                 assert isinstance(meta[k], list), f"{name}: legacy meta warnings is not a list"
                 continue
-            got = hashlib.sha256(json.dumps(_canon(meta[k]), sort_keys=True).encode()).hexdigest()
+            value = meta[k]
+            stored = want.get("meta_full_fit", {}).get(k)
+            if stored is not None:               # full-range fit values: see above
+                assert set(value) == set(stored), f"{name}: legacy meta[{k}] params differ from 0.7"
+                for param, ref in stored.items():
+                    full = value[param].get("full", "missing")
+                    assert full is None or isinstance(full, float), \
+                        f"{name}: legacy meta[{k}][{param}].full is {full!r}, not a float or null"
+                    if ref is None:
+                        assert full is None, f"{name}: legacy meta[{k}][{param}].full is not null"
+                    else:
+                        assert full == pytest.approx(ref, rel=1e-3), \
+                            f"{name}: legacy meta[{k}][{param}].full = {full} differs from 0.7 ({ref})"
+                value = {p: {kk: x for kk, x in d.items() if kk != "full"} for p, d in value.items()}
+            got = hashlib.sha256(json.dumps(_canon(value), sort_keys=True).encode()).hexdigest()
             assert got == digest, f"{name}: legacy meta[{k}] differs from 0.7"
 
 

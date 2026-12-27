@@ -127,13 +127,20 @@
    }
   },
   "meta": {
-   "comparison": "ede17475461a8f3bb50847dbe2c4e57ae21841416747900112b357f3514a72d1",
+   "comparison": "b2ffdfe56ec09130bd5551cec165aaff796b36f35ae8f6cc3f397fdfe1e790a3",
    "confidence": "0699614f863252d7fe27f0335ceabf43971e700d0781a34bba0cc456f37fd181",
    "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
    "full_fit_available": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
    "sha256": "a28bf69ded07d2e07642c543b0af6c0dfd8d9dde738c4fb0ffc850f17e5686f9",
    "status": "c48b5b1a9776c84602de2306d7903a7241158a5077e7a8519af75c33441b8334",
    "warnings": "5a5832670403a08f944b492fd838d1dadf0feb28322535781bd9e81c1994298c"
+  },
+  "meta_full_fit": {
+   "comparison": {
+    "gamma": 0.00980791,
+    "r2": 0.999977,
+    "theta_D": 226.715
+   }
   }
  },
  "heat_capacity_multifield": {
