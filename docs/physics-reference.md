@@ -466,7 +466,11 @@ saturation the user has to assert, and because on non-hysteretic data the two pa
    order of departure (`hc_not_detected` when none persists). A virgin sweep is never
    searched: it starts demagnetised and has no coercive field, and on a loop measured
    mirrored (virgin to −B_max first) it is the only down sweep below 0 T, where a broad
-   rise of the magnetisation would pass for a switch. Not from the zero crossing
+   rise of the magnetisation would pass for a switch. "Virgin" is read from the field
+   alone: the loop's first sweep when it starts near 0 T. The sample's magnetic history
+   is not checked, so a first sweep from 0 T on a sample that was not demagnetised is
+   skipped all the same; on a mirrored loop the switch is then not found and the loop is
+   declined (`hc_not_detected`). Not from the zero crossing
    of ρ_down: with the virgin sequence that crossing needs the up branch at +B, which only
    the virgin sweep measured, and it lands at about half the true H_c. **A supplied H_c is
    cross-checked**: where the data show a switch more than 0.3 T + one field step away from
