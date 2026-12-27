@@ -30,12 +30,8 @@ def async_win(qapp, monkeypatch):
         win.tabs.widget(i).stop_worker()
 
 
-# The timeout only guards against a hang; no test here asserts how fast an analysis is. One
-# join can cover two heat-capacity analyses back to back (the superseded run, then the re-run
-# for the current inputs), each with the full-range Debye-Einstein fit, and on a loaded machine
-# (the full suite in parallel with other work) that pair has outlasted the former, six times
-# shorter limit. The longer one keeps a real hang failing while leaving a slow machine room.
-def _join(tab, qapp, timeout_s=120):
+# The timeout only guards against a hang; no test here asserts how fast an analysis is.
+def _join(tab, qapp, timeout_s=20):
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout_s:
         busy = any(w is not None and w.isRunning() for w in (tab._worker, tab._batch_worker))

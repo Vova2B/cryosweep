@@ -236,7 +236,8 @@ def test_mpms_zfc_fc_two_ramps_in_field_group(mpms_real_path):
 # stored under fixtures/pq3_oracle/. The analyzer growth is additive, so:
 #   - result JSON MINUS the new keys (loops, ramps) must be byte-identical,
 #   - all export CSVs / sidecar must be byte-identical,
-#   - vsm_synth report + the UNCHANGED existing-kind PNGs must be byte-identical.
+#   - the vsm_synth report must be byte-identical, and the UNCHANGED existing-kind PNGs
+#     pixel-identical (decoded pixels, see the PNG block of the test below).
 # MPMS PNGs are excluded. NOTE (PQ-3 Task 4 reality): the analyzer exports the single
 # WIDEST temperature segment, which is monotone by construction, so MPMS's ZFC/FC file
 # yields exactly ONE ramp over the flat arrays -> its existing-kind renders stay single-
@@ -442,8 +443,8 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
     from cryosweep_core.reports import build_report
     assert build_report(res)["markdown"] == (ORACLE / "vsm_synth.report.md").read_text(encoding="utf-8")
     # PNGs (default style) for all 4 existing kinds.
-    # The PNG goldens are byte-pinned to the matplotlib THAT RENDERED THEM: 3.11.1 already
-    # changes the bytes of inverse_chi (measured 2026-09-01; numpy 2.4.6->2.5.2,
+    # The PNG goldens are pinned to the matplotlib THAT RENDERED THEM: one patch release
+    # already changes the PNG of inverse_chi (measured 2026-09-01; numpy 2.4.6->2.5.2,
     # pandas 3.0.3->3.0.5 and scipy 1.17.1->1.18.1 change nothing -- the numeric goldens
     # above hold). A fresh clone installs whatever matplotlib pip resolves, so on any other
     # version this block SKIPS rather than fails: the numeric oracle (JSON/CSV/report,
