@@ -895,3 +895,47 @@ R₀·B". **Consequence on a shipped example:** `hall_mixed_sweeps.dat`'s ±9 T 
 cooling at +9 T and warming at −9 T, so by default it now publishes no carrier density (it
 published 76 of 146 after the time-gap guard of items 53–55, 73 of 130 before);
 `--allow-mixed-pairs` restores the 76, with the pair flag on each point.
+
+## Open in 0.8.0 (fix planned)
+
+Items 58–61 are **open** and ship in 0.8.0. Each publishes a number that can be wrong without
+a flag naming the cause, or drops readings it should keep, so each says what to check.
+
+**58. A broad anomalous-Hall switch reads low even with the right H_c.** *OPEN, fix planned.*
+The branch-resolved fit takes |B| ≥ max(B_min, H_c + margin) as saturated. When the switch is
+broad compared with that margin, readings that are still switching enter the high-field fit,
+and the fitted intercept (`rho_ahe_ohm_m`, `R_ahe_ohm`, and the step values built on the same
+window) reads low. On synthetic loops with a switching width comparable to H_c it is several
+percent low with the true H_c supplied. The value is published; the only hint is
+`rho_ahe_window_sensitive` / `r0_window_sensitive`, which do not name the cause.
+**Workaround:** treat a window-sensitive ρ_AHE as a lower bound and read the ladder CSV
+(`<stem>.hall_ahe_ladder.csv`); raising `--ahe-hc-margin` so the window starts where M(H)
+of the same sample is saturated is the candidate remedy (not tested).
+
+**59. The MR drift window can sit inside the hysteresis.** *OPEN, fix planned.* The
+branch-paired MR fits its linear time drift on readings at |B| ≥
+`resistivity.mr_drift_bmin_oe` (default 10000 Oe = 1 T), assumed saturated. For a sample
+whose switching extends above 1 T, the two branches still differ there because of the
+hysteresis; the fit reads that difference as drift, and the correction shifts ρ(0)
+(`rho_zero_field`) and every even-basis MR built on it (`mr_percent_*`, MR(T), Kohler). No
+flag says so. **Workaround:** set `resistivity.mr_drift_bmin_oe` above the field where M(H)
+of the same sample closes, through `--config`, and compare with the default run.
+
+**60. Apparent R_H, n and μ are published unflagged when an anomalous term is present.**
+*OPEN, fix planned.* The field-sweep Hall analysis without `--ahe-branch`, and `hall-tdep`
+at every temperature, fit one straight line to the whole odd-in-B signal. On a ferromagnet
+that line contains the anomalous term, so R_H and the carrier density and mobility derived
+from it are apparent values, not R₀. The warning that says so is raised only when
+`--ahe-branch` has resolved a step; otherwise nothing flags them. **Workaround:** on field
+sweeps run `--ahe-branch` and use `ahe.R0`; on `hall-tdep` files of a magnetic sample treat
+R_H, n and μ as apparent below the ordering temperature.
+
+**61. `quality.exclude_outliers` (opt-in) can drop real data.** *OPEN, fix planned.* In the
+resistivity analysis the rule (median ± k·MAD on the raw values, k = `quality.outlier_k`) is
+applied to each ρ(T) curve or ρ(H) loop as a whole. On a ρ(T) curve sampled densely at low temperature it can mark the
+whole high-temperature part as outliers, and on a large-MR loop measured on a fine low-field
+grid it removes the high-field readings, truncating the loop (and the fits, CSVs and common
+field built on it). The run reports how many readings were excluded, not which range they covered. Off by default, and the
+MR drift-fit clip (docs/physics-reference.md) is a different rule on relative residuals that
+is not affected. **Workaround:** leave it off, or check the excluded count and the field or
+temperature range of the output against the input before using a run with it on.
