@@ -10,7 +10,11 @@ button (and the preset row's tail) was clipped with no way to reach it.
 def _shown_window(qapp, vsm_path):
     from cryosweep_gui.main_window import MainWindow
     win = MainWindow()
-    win.show()                      # DEFAULT size — the reproduction condition
+    # The reproduction condition was the old fixed default, 1100x650. The window now opens
+    # at 85 % of the screen (GUI batch 2, U1a), which on the 800x800 offscreen screen is
+    # narrower than any real display; pin the size the issue was reported at.
+    win.resize(1100, 650)
+    win.show()
     qapp.processEvents()
     win.load_path(vsm_path)
     qapp.processEvents()

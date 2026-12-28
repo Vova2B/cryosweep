@@ -242,7 +242,7 @@ def test_cli_hall_tdep_smoke(hall_tdep_synth_path):
     import subprocess, sys, json
     out = subprocess.run([sys.executable, "-m", "cryosweep_cli", "hall-tdep", str(hall_tdep_synth_path),
                           "--hall-channel", "1", "--thickness", "0.05", "--long-channel", "2"],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, encoding="utf-8")
     env = json.loads(out.stdout)
     assert env["data"]["probe"] == "hall_tdep" and env["status"] in ("ok", "low_confidence")
 

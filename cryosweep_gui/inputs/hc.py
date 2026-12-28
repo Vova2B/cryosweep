@@ -11,6 +11,12 @@ _FULL_KEYS = ("theta_D", "n", "gamma", "theta_E1", "theta_E2", "m1", "m2")
 _FULL_DEF = {"theta_D": 100.0, "n": 7.0, "gamma": 0.007,
              "theta_E1": 50.0, "theta_E2": 150.0, "m1": 1.0, "m2": 2.0}
 _FULL_FIXDEF = {"n": True}
+#: Einstein temperatures whose box can be BLANK (owner decision Q12): a term the fit gave no
+#: weight to has no measured theta_E, so the box shows nothing rather than the fitted number.
+_BLANKABLE = ("theta_E1", "theta_E2")
+_BLANK_TIP = ("Blank: the fit left this Einstein term with no resolved weight, so its "
+              "temperature was not measured. It is not used as a starting value; type a "
+              "number to set one.")
 
 class HCInputPanel(InputPanel):
     refit_requested = Signal()
@@ -61,6 +67,8 @@ class HCInputPanel(InputPanel):
             sb = QDoubleSpinBox(); sb.setRange(-1e6, 1e6); sb.setDecimals(6)
             sb.setValue(_FULL_DEF[k]); self._val[k] = sb
             cb = QCheckBox("fix"); cb.setChecked(_FULL_FIXDEF.get(k, False)); self._fix[k] = cb
+            if k in _BLANKABLE:
+                sb.setSpecialValueText(" ")      # shown at the minimum = the blank state
             g.addWidget(QLabel(k), i, 0); g.addWidget(sb, i, 1); g.addWidget(cb, i, 2)
             sb.valueChanged.connect(self._emit_param_edited)
         self.run_full_btn = QPushButton("Run full-range fit")
@@ -146,6 +154,23 @@ class HCInputPanel(InputPanel):
         self.run_full_btn.clicked.connect(self.refit_requested)
         self.refit_lowt_btn.clicked.connect(self.refit_requested)
 
+    def refit_buttons(self) -> list:
+        return [self.run_full_btn, self.refit_lowt_btn]
+
+    def cache_key_overrides(self, overrides: dict) -> dict:
+        # Hand-set values never become a fit implicitly (VERIFY-O6E B): the start values
+        # and "fix" boxes are not part of the tab-switch key, so editing them alone never
+        # triggers an analysis on a tab switch -- only "Run full-range fit" runs it.
+        hc = {k: v for k, v in (overrides.get("heatcapacity") or {}).items()
+              if k not in ("full_init", "full_fixed")}
+        return {**overrides, "heatcapacity": hc}
+
+    def auto_refit_exclude(self) -> list:
+        # U3e: the Debye-Einstein starting values and their "fix" boxes belong to the
+        # explicit "Run full-range fit" button. Editing a value draws a hand-set MODEL curve
+        # (2(b)); refitting when the box is left would replace that model with a fit.
+        return [*self._val.values(), *self._fix.values()]
+
     # helpers used by tests + wiring
     def set_value(self, key, v): self._val[key].setValue(float(v))
     def set_fix(self, key, on): self._fix[key].setChecked(bool(on))
@@ -153,6 +178,24 @@ class HCInputPanel(InputPanel):
     def _emit_param_edited(self, *_):
         if not self._quiet:
             self.param_edited.emit()
+
+    # A blank box is the spin box sitting at its minimum with a blank special-value text.
+    def _is_blank(self, k) -> bool:
+        return k in _BLANKABLE and self._val[k].value() <= self._val[k].minimum()
+
+    def _write_box(self, k, v) -> None:
+        sb = self._val[k]
+        if v is None:
+            sb.setValue(sb.minimum()); sb.setToolTip(_BLANK_TIP)
+        else:
+            sb.setValue(float(v))
+            if k in _BLANKABLE:
+                sb.setToolTip("")
+
+    def _seed_value(self, k) -> float:
+        """The value fed to a refit as the starting point: a blank box seeds the panel
+        default, never a number the fit declined."""
+        return float(_FULL_DEF[k]) if self._is_blank(k) else float(self._val[k].value())
 
     # ---- fitted values, both directions (ROADMAP item 2) ----
 
@@ -163,10 +206,23 @@ class HCInputPanel(InputPanel):
         ff = ((getattr(result, "data", None) or {}).get("full_fit") or {}) if result else {}
         if not ff.get("ok"):
             return None
-        p = ff.get("params") or {}
-        if not all(k in p and p[k] is not None for k in _FULL_KEYS):
+        # A declined parameter is null in params and kept under withheld (2026-11-14). The
+        # boxes hold the MODEL the curve is drawn from (a refit seed, never a published
+        # value), so they take the fitted number back from withheld.
+        p = {**((ff.get("withheld") or {}).get("params") or {}),
+             **{k: v for k, v in (ff.get("params") or {}).items() if v is not None}}
+        # Q12: an Einstein term with no resolved weight (theta_E declined, or flagged
+        # theta_E<i>_no_weight, or null) is BLANK, not written back as if fitted.
+        flags = set(ff.get("quality_flags") or [])
+        blank = set()
+        for i in ("1", "2"):
+            k = f"theta_E{i}"
+            if (k in (ff.get("declined") or []) or f"{k}_no_weight" in flags
+                    or (ff.get("params") or {}).get(k) is None):
+                blank.add(k)
+        if not all(k in p and p[k] is not None for k in _FULL_KEYS if k not in blank):
             return None
-        return {k: float(p[k]) for k in _FULL_KEYS}
+        return {k: (None if k in blank else float(p[k])) for k in _FULL_KEYS}
 
     def absorb_result(self, result) -> bool:
         """2(a): write the FITTED values into the parameter boxes (quietly — this is not a
@@ -177,7 +233,7 @@ class HCInputPanel(InputPanel):
         self._quiet = True
         try:
             for k, v in vals.items():
-                self._val[k].setValue(v)
+                self._write_box(k, v)
         finally:
             self._quiet = False
         return True
@@ -216,6 +272,9 @@ class HCInputPanel(InputPanel):
             top = max(float(top), float(fr[1]))  # never inside the window, as for the fit
         x = np.linspace(0.0, float(top), 400)
         params = {k: float(self._val[k].value()) for k in _FULL_KEYS}
+        for i in ("1", "2"):                     # blank term = excluded from the model
+            if self._is_blank(f"theta_E{i}"):
+                params[f"theta_E{i}"] = 1.0; params[f"m{i}"] = 0.0
         try:                                     # the model raises at T <= 0: Cp(0) = 0
             y = np.concatenate([[0.0], specific_heat_full(x[1:], **params)])
         except (ValueError, FloatingPointError, OverflowError):
@@ -239,6 +298,7 @@ class HCInputPanel(InputPanel):
         path, _ = QFileDialog.getOpenFileName(self, "Select reference .dat", "", "Data files (*.dat);;All files (*)")
         if path:
             self.entropy_ref_path.setText(path)
+            self._on_input_left(self.entropy_ref_path)   # a picked file is a committed input (U3e)
 
     def build_header_patch(self) -> dict:
         v = opt_float(self.n_atoms_edit.text())
@@ -246,7 +306,7 @@ class HCInputPanel(InputPanel):
 
     def build_overrides(self) -> dict:
         hc = {
-            "full_init": {k: float(self._val[k].value()) for k in _FULL_KEYS},
+            "full_init": {k: self._seed_value(k) for k in _FULL_KEYS},
             "full_fixed": {k: bool(self._fix[k].isChecked()) for k in _FULL_KEYS},
         }
         for name, w in (("full_fit_min_k", self.full_min), ("full_fit_max_k", self.full_max),
@@ -281,7 +341,8 @@ class HCInputPanel(InputPanel):
                 "lowt_min": self.lowt_min.text(), "lowt_max": self.lowt_max.text(),
                 "full_min": self.full_min.text(), "full_max": self.full_max.text(),
                 "full_curve_max": self.full_curve_max.text(),
-                "val": {k: self._val[k].value() for k in _FULL_KEYS},
+                "val": {k: (None if self._is_blank(k) else self._val[k].value())
+                        for k in _FULL_KEYS},
                 "fix": {k: self._fix[k].isChecked() for k in _FULL_KEYS},
                 "schottky_enabled": self.schottky_enable.isChecked(),
                 "schottky_r": self.schottky_r.value(),
@@ -299,6 +360,36 @@ class HCInputPanel(InputPanel):
                 "entropy_extrapolate": self.entropy_extrapolate.isChecked(),
                 "entropy_rln_j": self.entropy_rln_j.value()}
 
+    def validation_rules(self) -> list:
+        return [(self.n_atoms_edit, "N atoms", "pos"),
+                (self.lowt_min, "Low-T fit T min", "nonneg"),
+                (self.lowt_max, "Low-T fit T max", "nonneg"),
+                (self.full_min, "Full-range fit T min", "nonneg"),
+                (self.full_max, "Full-range fit T max", "nonneg"),
+                (self.full_curve_max, "Curve to", "pos")]
+
+    def cross_checks(self, values: dict) -> list:
+        out = []
+        for lo, hi, edit, name in (("Low-T fit T min", "Low-T fit T max", self.lowt_min, "Low-T fit"),
+                                   ("Full-range fit T min", "Full-range fit T max", self.full_min,
+                                    "Full-range fit")):
+            a, b = values.get(lo), values.get(hi)
+            if a is not None and b is not None and not a < b:
+                out.append((edit, f"{name}: T min must be below T max (got {a:g} ≥ {b:g})"))
+        return out
+
+    def clear_sample_inputs(self) -> None:
+        """N atoms, the fit windows and the Debye-Einstein boxes belong to one file. The
+        boxes hold the previous file's FITTED values (or hand-set, possibly fixed, values):
+        carried over they would seed -- or, when fixed, pin -- the next sample's fit. Back to
+        the panel defaults. The opt-in analyses (entropy, Schottky, transitions) are
+        analysis choices and are left as the user set them."""
+        state = {k: "" for k in ("n_atoms", "lowt_min", "lowt_max",
+                                 "full_min", "full_max", "full_curve_max")}
+        state["val"] = dict(_FULL_DEF)
+        state["fix"] = {k: _FULL_FIXDEF.get(k, False) for k in _FULL_KEYS}
+        self.set_state({**self.get_state(), **state})
+
     def set_state(self, state: dict) -> None:
         self._quiet = True                       # programmatic restore, not a user edit
         try:
@@ -312,7 +403,7 @@ class HCInputPanel(InputPanel):
         self.full_min.setText(state.get("full_min", "")); self.full_max.setText(state.get("full_max", ""))
         self.full_curve_max.setText(state.get("full_curve_max", ""))
         for k, v in (state.get("val") or {}).items():
-            if k in self._val: self._val[k].setValue(float(v))
+            if k in self._val: self._write_box(k, v)
         for k, v in (state.get("fix") or {}).items():
             if k in self._fix: self._fix[k].setChecked(bool(v))
         self.schottky_enable.setChecked(bool(state.get("schottky_enabled", False)))

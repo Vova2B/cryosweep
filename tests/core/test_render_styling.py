@@ -40,7 +40,10 @@ def test_color_wins_for_single_series_even_with_colormap():
     assert matplotlib.colors.to_hex(fig.axes[0].lines[0].get_color()) == "#ff0000"
 
 def test_default_legend_size_is_font_pt_minus_one():
-    fig = render_kind(_res(), "resistivity_rho_t", PlotSpec(), GlobalStyle(font_pt=10))
+    # legend_loc="inside": at 10 pt this figure has no clear inside spot, and since the figure
+    # review an auto legend then goes outside, where the dense-legend font cap applies
+    fig = render_kind(_res(), "resistivity_rho_t", PlotSpec(legend_loc="inside"),
+                      GlobalStyle(font_pt=10))
     leg = fig.axes[0].get_legend()
     assert leg is not None
     assert all(t.get_fontsize() == 9.0 for t in leg.get_texts())   # font_pt - 1 (prop= equivalence)

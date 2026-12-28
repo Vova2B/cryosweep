@@ -80,21 +80,33 @@ def _artists(fig):
     removing a series legitimately re-slots the colour cycle of its neighbours)."""
     out = []
     for ax in fig.axes:
+        layout = ax.get_label() == "inset"
         for ln in ax.lines:
             lbl = str(ln.get_label())
             if lbl.startswith("_"):
                 # matplotlib auto-labels ('_child3', '_nolegend_') are POSITION-dependent:
                 # removing an earlier line renumbers them. Identity = gid + data.
                 lbl = ""
-            out.append(("line", lbl, ln.get_gid(), _h(ln.get_xydata().tobytes())))
+            out.append(("inset-line" if layout else "line", lbl, ln.get_gid(),
+                        _h(ln.get_xydata().tobytes())))
         for c in ax.collections:
             verts = b"".join(p.vertices.tobytes() for p in c.get_paths())
             out.append(("coll", type(c).__name__, c.get_gid(), _h(verts)))
         for p in ax.patches:
             out.append(("patch", type(p).__name__, p.get_gid()))
         for t in ax.texts:
-            out.append(("text", t.get_text()))
+            out.append(("layout-text" if t.get_gid() == "inset_note" else "text",
+                        t.get_text()))
     return out
+
+
+def _owned(fp):
+    """Footprint minus LAYOUT artists. Whether the low-T inset fits is decided by the space
+    the visible series leave (2026-11-14: with the full-range default view, hiding one
+    channel frees a corner), so the inset and its 'omitted' note legitimately follow every
+    peer toggle -- they belong to the figure's layout, not to one checkbox. The round-trip
+    identity check above still covers them."""
+    return {a for a in fp if a[0] not in ("inset-line", "layout-text")}
 
 
 def _inventory(fig):
@@ -188,7 +200,7 @@ def test_strip_toggles_round_trip_and_peers_own_disjoint_artists(qapp, probe, fn
         for group, members in groups.items():
             for i, (da, fa) in enumerate(members):
                 for db, fb in members[i + 1:]:
-                    overlap = fa & fb
+                    overlap = _owned(fa) & _owned(fb)
                     assert not overlap, (
                         f"{kind}: peer toggles {da!r} and {db!r} both control "
                         f"{sorted(overlap)[:4]}{'…' if len(overlap) > 4 else ''} — each "
@@ -245,7 +257,10 @@ def test_export_after_refit_carries_no_stale_state(qapp, tmp_path, monkeypatch, 
                         staticmethod(lambda *a, **k: (str(stem), "")))
     assert tab.export_btn.isEnabled()
     tab.export_btn.click()
-    gui_files = {p.name.replace("gui_export", "X"): p.read_bytes()
+    # 0.8.0: meta.json `files` names each sibling by its stem, so the stem is normalised in
+    # the CONTENT too -- the two exports legitimately differ only in the stem they were
+    # given; what this test pins is staleness, not the file name.
+    gui_files = {p.name.replace("gui_export", "X"): p.read_bytes().replace(b"gui_export", b"X")
                  for p in tmp_path.glob("gui_export*")}
     assert gui_files, "the export button wrote nothing"
 
@@ -260,7 +275,7 @@ def test_export_after_refit_carries_no_stale_state(qapp, tmp_path, monkeypatch, 
     # (written by the batch completion) and _last_result (what the button exports)
     tstem = tmp_path / "truth"
     export_result(tab._files[0].result, str(tstem), fmt="csv")
-    truth_files = {p.name.replace("truth", "X"): p.read_bytes()
+    truth_files = {p.name.replace("truth", "X"): p.read_bytes().replace(b"truth", b"X")
                    for p in tmp_path.glob("truth*")}
     assert gui_files == truth_files, (
         "the export button and the entry's stored result disagree — the export path "

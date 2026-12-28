@@ -19,6 +19,24 @@ from cryosweep_core.fitting.heat_capacity import (fit_full_range, fit_lowt_model
                                                   specific_heat_full)
 from cryosweep_core.io.export import export_result
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 _TRUE = {"theta_D": 220.0, "n": 3.0, "gamma": 0.01, "theta_E1": 60.0, "theta_E2": 180.0,
          "m1": 1.0, "m2": 1.5}
 _INIT = {"theta_D": 100.0, "n": 3.0, "gamma": 0.007, "theta_E1": 50.0, "theta_E2": 150.0,
@@ -174,7 +192,7 @@ def test_model_curves_csv_spans_the_drawn_curve_and_marks_the_fitted_rows(tmp_pa
                  lowt_fit_max_k=20.0)
     out = export_result(r, tmp_path / "hc")
     with open(out["model_curves"], newline="") as f:
-        rd = csv.reader(f)
+        rd = _R(f)
         assert next(rd) == ["model", "x", "y", "in_fit_window"]
         rows = list(rd)
     de = [(float(x), int(w)) for m, x, y, w in rows if m == "full:debye_einstein"]

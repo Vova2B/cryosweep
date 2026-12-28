@@ -108,3 +108,25 @@ def write_real_example(src, dst, step=1, molar=950.0, mass_mg=5.0,
     write_subset(dst, head, body, step=step)
     return {"step": step, "molar": molar, "mass_mg": mass_mg,
             "n_rows": len(body[::step]), **rep}
+
+
+# --------------------------------------------------------------------------------------
+# Low-T window-ladder fixtures (review D3b). Generated at test time into tmp_path, never
+# committed. Same header/columns as write_hc; zero field; 2-10 K in 0.25 K steps so every
+# rung of the low-T ladder holds enough points.
+# --------------------------------------------------------------------------------------
+def write_hc_lowt(path, t5=0.0, nuclear=0.0, noise=0.0, seed=11):
+    """Cp = GAMMA*T + BETA*T^3 + t5*T^5 + nuclear/T^2 (J/(mol*K)), optional relative noise.
+
+    t5 = 0 and nuclear = 0 is the clean Debye T^3 case the ladder must call window-stable.
+    t5 > 0 bends Cp/T vs T^2 upward at the top of the window (a dispersive lattice term the
+    Debye T^3 model omits); nuclear > 0 adds a nuclear-Schottky high-T tail that lifts Cp/T at
+    the bottom. Either one makes the debye_t3 parameters depend on where the window ends."""
+    T = np.arange(2.0, 10.0 + 1e-9, 0.25)
+    cp_J = GAMMA * T + BETA * T**3 + t5 * T**5 + nuclear / T**2
+    if noise:
+        cp_J = cp_J * (1.0 + noise * np.random.default_rng(seed).standard_normal(T.size))
+    with open(path, "w") as f:
+        f.write(_HEADER); f.write(_COLS)
+        f.writelines(f",0,,{t:.4f},0.0,{c * 1e3:.6f}\n" for t, c in zip(T, cp_J))
+    return path

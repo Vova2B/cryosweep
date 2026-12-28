@@ -72,8 +72,8 @@ def test_flatten_rows_emit_mr_percent():
                 {"held_temp_k": 10.0, "mr_percent_at_max_field": None},
             ]}]}
     rows = dict(flatten_rows(data))
-    assert rows["ch2.mr%@2.0K"] == "90.60%"
-    assert "ch2.mr%@10.0K" not in rows
+    assert rows["Ch2 mr%@2.0K"] == "90.60%"
+    assert "Ch2 mr%@10.0K" not in rows
 
 
 def test_flatten_rows_mr_low_confidence_flagged():
@@ -82,7 +82,20 @@ def test_flatten_rows_mr_low_confidence_flagged():
             "bridges": [{"channel": 1, "rho_h_curves": [
                 {"held_temp_k": 5.0, "mr_percent_at_max_field": 3.2, "low_confidence": True}]}]}
     rows = dict(flatten_rows(data))
-    assert rows["ch1.mr%@5.0K"] == "3.20% (low confidence)"
+    assert rows["Ch1 mr%@5.0K"] == "3.20% (low confidence)"
+
+
+def test_flatten_rows_show_odd_contamination_and_even_mr():
+    from cryosweep_gui.output_panel import flatten_rows
+    data = {"probe": "resistivity",
+            "bridges": [{"channel": 1, "rho_h_curves": [
+                {"held_temp_k": 40.0, "mr_percent_at_max_field": 3.1, "low_confidence": False,
+                 "mr_odd_contaminated": True,
+                 "symmetrization": {"applicable": True, "mr_percent_at_max_field": -4.8,
+                                    "rho_zero_field_source": "measured"}}]}]}
+    rows = dict(flatten_rows(data))
+    assert rows["Ch1 mr%@40.0K"] == "3.10% (one branch, includes odd Hall pickup)"
+    assert rows["Ch1 mr% even@40.0K"] == "-4.80% (branch-paired, ρ(0) measured)"
 
 
 def test_output_panel_placeholder_on_error(qapp):
@@ -101,10 +114,10 @@ def test_flatten_rows_picks_scalars_fit_and_capabilities():
             "capabilities": [{"name": "mobility", "applicable": True, "reason": "ok"}]}
     rows = flatten_rows(data)
     labels = [r[0] for r in rows]
-    assert "probe" in labels and "thickness_m" in labels
+    assert "probe" in labels and "thickness (m)" in labels
     assert "points" not in labels
-    assert "fit.slope" in labels and "fit.r2" in labels
-    assert any(l.startswith("capability:mobility") for l in labels)
+    assert "fit slope" in labels and "fit R²" in labels
+    assert any(l.startswith("analysis: mobility") for l in labels)
 
 def test_output_panel_swaps_canvas_without_leak(qapp, vsm_path):
     from cryosweep_gui.output_panel import OutputPanel
@@ -169,3 +182,18 @@ def test_canvas_hidden_before_orphaned_on_card_rerender(qapp, vsm_path):
     assert ("setParent", True) in rec, f"canvas was not orphaned: {rec}"
     assert "hide" in rec and rec.index("hide") < rec.index(("setParent", True)), \
         f"canvas orphaned while visible (macOS window flash): {rec}"
+
+
+def test_flatten_rows_name_the_rho0_baseline():
+    from cryosweep_gui.output_panel import flatten_rows
+    for base, words in (("remanent_pair", "remanent pair, down(0) interpolated"),
+                        ("main_post_mean", "main/post mean")):
+        data = {"probe": "resistivity",
+                "bridges": [{"channel": 1, "rho_h_curves": [
+                    {"held_temp_k": 40.0, "mr_percent_at_max_field": 3.1,
+                     "symmetrization": {"applicable": True, "mr_percent_at_max_field": -4.8,
+                                        "rho_zero_field_source": "measured",
+                                        "rho0_baseline": base,
+                                        "rho0_down_method": "interpolate"}}]}]}
+        rows = dict(flatten_rows(data))
+        assert rows["Ch1 mr% even@40.0K"] == f"-4.80% (branch-paired, ρ(0) measured, {words})"

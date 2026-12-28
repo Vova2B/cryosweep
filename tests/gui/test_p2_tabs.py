@@ -51,7 +51,7 @@ def test_hc_tab_ui_state(qapp, hc_synth_path):
     assert tab.output.last_figure is not None                   # HC plot rendered
     assert tab.export_btn.isEnabled() and tab.saveplot_btn.isEnabled()
     rows = {tab.output.table.item(i, 0).text() for i in range(tab.output.table.rowCount())}
-    assert any("theta_D" in r for r in rows)                    # fit params shown in the generic table
+    assert any("θ_D" in r for r in rows)                    # fit params shown in the generic table
 
 def test_hc_n_atoms_override_changes_theta_d(qapp, hc_synth_path):
     from cryosweep_gui.main_window import MainWindow

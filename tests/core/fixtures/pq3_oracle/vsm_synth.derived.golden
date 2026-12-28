@@ -1,4 +1,9 @@
 quantity,value,sigma,unit,model
-C,0.4999877936375178,6.513943392271297e-06,emu*K/(mol*Oe),curie_weiss
-theta,-9.99745924893789,0.002379922331788902,K,curie_weiss
-mu_eff,1.9989664698582852,1.302147231732757e-05,mu_B,curie_weiss
+C,0.4999877936375179,6.513943392271479e-06,emu*K/(mol*Oe),curie_weiss
+theta,-9.997459248937902,0.002379922331788967,K,curie_weiss
+mu_eff,1.9995807886073393,1.3025474052577346e-05,mu_B,curie_weiss
+C,0.4999904544302405,8.998909773183972e-06,emu*K/(mol*Oe),curie_weiss_modified
+theta,-9.999676816192537,0.0002805696749569574,K,curie_weiss_modified
+chi0,,,emu/(mol*Oe),curie_weiss_modified
+mu_eff,1.9995861092001614,1.79944385147405e-05,mu_B,curie_weiss_modified
+quality_flags,chi0_unresolved,,,curie_weiss_modified

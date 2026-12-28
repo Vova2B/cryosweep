@@ -114,7 +114,7 @@ def test_real_dc_rho_ladder_oracles(dc_rho_path):
     # at the n = 0.5 search BOUND (n = 0.5000 exactly, 166 pts, r2 = 0.957), so 0.269 was the
     # distance to a bound, not a measured drift. Bound-pinned rungs no longer enter the
     # spread: the resolved rungs run 0.5729 (15 K) -> 0.7686 (30 K) = 0.1957. The physics
-    # reading is unchanged — the spread is still ~15x the pcov sigma 0.0131 and still fires
+    # reading is unchanged — the spread is still ~15x the pcov sigma and still fires
     # window_sensitive; only the overstated magnitude is gone. The 10 K rung is still IN the
     # ladder, carrying at_bound=True, so nothing is hidden from the reader.
     assert br["power_law_n_spread"] == pytest.approx(0.1957, abs=0.005)

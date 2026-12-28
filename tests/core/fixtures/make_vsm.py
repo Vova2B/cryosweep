@@ -22,7 +22,26 @@ def write_vsm(path, C=0.5, theta=-10.0, field=1000.0, mass_mg=5.0, molar=200.0, 
         lines.append(f"{t:.6f},{field:.4f},{m:.8e},{abs(m)*1e-4:.2e}\n")
     with open(path, "w") as f:
         f.writelines(lines)
-    return {"C": C, "theta": theta, "field": field, "mass_mg": mass_mg, "molar": molar, "mu_eff": 2.827 * (C ** 0.5)}
+    return {"C": C, "theta": theta, "field": field, "mass_mg": mass_mg, "molar": molar, "mu_eff": 2.82787 * (C ** 0.5)}
+
+
+def write_vsm_mh_only(path, temps=(2.0, 30.0), h_max=50000.0, n=60, mass_mg=5.0, molar=200.0,
+                      seed=0):
+    """M(H)-only VSM file: at each held temperature one rising and one falling field branch,
+    and NO M(T) ramp — the file shape whose export used to crash (fit is None)."""
+    rng = np.random.default_rng(seed)
+    cols = "Temperature (K),Magnetic Field (Oe),Moment (emu),M. Std. Err. (emu)\n"
+    lines = [HEADER.replace("vsm_synth", "vsm_mh_only_synth"), cols]
+    for t in temps:
+        ms = 1e-3 * 30.0 / (t + 28.0)                 # saturation falls with T (arbitrary)
+        for H in (np.linspace(-h_max, h_max, n), np.linspace(h_max, -h_max, n)):
+            T = t + 0.01 * rng.standard_normal(n)
+            m = ms * np.tanh(H / 20000.0)
+            for ti, h, mi in zip(T, H, m):
+                lines.append(f"{ti:.6f},{h:.4f},{mi:.8e},{abs(mi) * 1e-4 + 1e-12:.2e}\n")
+    with open(path, "w", newline="\n") as f:      # LF on every OS: the fixture is byte-pinned
+        f.writelines(lines)
+    return {"temps": list(temps), "n_loops": 2 * len(temps), "n_per_loop": n}
 
 
 # --------------------------------------------------------------------------------------

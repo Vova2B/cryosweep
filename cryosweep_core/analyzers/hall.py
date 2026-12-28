@@ -4,9 +4,12 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
-from cryosweep_core.io.columns import canonicalize_columns
+from cryosweep_core.io.columns import canonicalize_columns, rho_factor, UNIT_OHM_M
 from cryosweep_core.detect.sweeps import segment_sweeps
+from cryosweep_core.detect.gaps import (chunk_ids, describe_gaps, max_gap_s, time_origin,
+                                        time_seconds)
 from cryosweep_core.fitting.transport import LinearFitModel
+from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Result, Provenance, Gate
 from cryosweep_core.registry import Need
 from cryosweep_core.io.loader import load_dat
@@ -18,6 +21,19 @@ from cryosweep_core.analyzers.hall_sigma import (row_sigma_R, slope_sigma_ols,
 E_CHG = 1.602176634e-19     # Coulomb
 from cryosweep_core.units import OE_PER_T as _OE_PER_T   # single-sourced
 from cryosweep_core.units import ZERO_FIELD_OE as _ZERO_FIELD_OE   # single-sourced
+# Branch-resolved anomalous Hall lives in hall_ahe.py (2026-11-15, review m8); every name
+# is re-exported here so imports from this module keep working.
+from cryosweep_core.analyzers.hall_ahe import (  # noqa: F401
+    HallAHEBranch, HallAHE, _AHE_VIRGIN_START_FRAC, _AHE_MIN_FIT_POINTS, _AHE_STEP_INNER_T,
+    _AHE_STEP_OUTER_T, _AHE_SWITCH_CONTRAST, _AHE_VIRGIN_SAFE_PAST_HC_T,
+    _AHE_CROSSING_MAX_GAP, _AHE_SCAN_MIN_SIGNIFICANCE, _AHE_STEP_BACKGROUND_TOL,
+    _AHE_HC_AGREE_T, _AHE_LADDER_STEPS_T, _AHE_LADDER_REL_FLOOR, _AHE_REPEAT_OVERLAP_STEPS,
+    _AHE_REPEAT_MIN_OVERLAP_T, _time_seconds, _ahe_sweeps, _ahe_repeated_interval,
+    _ahe_switch_field, _ahe_drift, _ahe_drift_degenerate, _interp_flagged, _ahe_pair,
+    _ahe_resolved, _ahe_line_fit, _ahe_fit_down, _ahe_fit_flags, _ahe_fit_ladder,
+    _ahe_crossing, _ahe_remanence, _ahe_branch_noise, _ahe_step, _ahe_step_background_ok,
+    _ahe_hc_from_config, _ahe_branch_analysis, _ahe_capability, ahe_stage_b_warning,
+    ahe_degenerate_sigma_warning, _AHE_CFG_FLAGS, ahe_config_warnings)
 
 
 # ---- typed result models ---------------------------------------------------
@@ -124,12 +140,41 @@ class HallTempPoint(BaseModel):
     carrier_sign_confidence: float | None = None
     carrier_n_ci_low: float | None = None            # 1/m^3
     carrier_n_ci_high: float | None = None           # 1/m^3
+    # 2026-10 (append-only): branch-resolved anomalous-Hall analysis. None unless
+    # HallCfg.ahe_branch is on; then always a HallAHE, whose flags say why it is empty.
+    ahe: HallAHE | None = None
+    # 2026-11-19 (append-only): the headline fit's window and model. fit_bmax_T = the top
+    # |B| (T) the Stage-B line was fitted over (HallCfg.fit_bmax_T, or this loop's own
+    # B_max). r_h_fit_model = which line R_H is ("free_intercept" | "through_origin"); BOTH
+    # are always computed on the same window, with the free fit's intercept, so the
+    # difference is visible whatever was chosen. asym_intercept_ohm stays the intercept of
+    # the line R_H came from (0.0 through the origin) -- the one the figures draw.
+    fit_bmax_T: float | None = None
+    r_h_fit_model: str | None = None
+    R_H_free_intercept: float | None = None
+    R_H_through_origin: float | None = None
+    asym_intercept_free_ohm: float | None = None
+    # Append-only: which LOOP INSTANCE this point is. Loops repeated at one temperature (a
+    # second series, another excitation, a repeat hours later) are separate points, never
+    # one antisymmetrisation -- see _loop_instances. loop_index counts the instances at this
+    # temperature in time order from 0; n_loops_at_temperature is how many were measured
+    # there (> 1 on a combined point too, see HallCfg.combine_repeat_loops). t_start_h /
+    # t_end_h: first and last reading of the instance, hours after the file's first timed
+    # row (None without a usable time column).
+    loop_index: int = 0
+    n_loops_at_temperature: int = 1
+    t_start_h: float | None = None
+    t_end_h: float | None = None
 
 class Capability(BaseModel):
     model_config = ConfigDict(extra="ignore")
     name: str
     applicable: bool
     reason: str = ""
+    # Review D12 (additive): set only where a user input can make this capability
+    # applicable -- the structured remedy (cryosweep_core.remedy) for that input. Empty
+    # means nothing the user can type changes it, so a front end must not suggest one.
+    remedy: dict[str, str] = {}
 
 class HallData(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -148,6 +193,16 @@ class HallData(BaseModel):
     # the whole result rather than to one point (e.g. FIT_QUALITY_UNAVAILABLE). Same field,
     # same meaning on HallTempDepData.
     flags: list[str] = []
+    # 0.8.0-dev (append-only): where rho_xx came from -- "instrument_column" (the
+    # longitudinal resistivity column, in its header's unit) or "geometry" (R*A/L from
+    # RunConfig.geometry, echoed in rho_xx_geometry; flags then carries
+    # rho_xx_from_resistance_and_geometry). None when no rho_xx source resolved.
+    rho_xx_source: str | None = None
+    rho_xx_geometry: dict | None = None
+    # Append-only: the time-gap guard (StabilityCfg.max_gap_s, None = off) and the gaps it
+    # acted on in the analysed rows: {row (raw-file row after the gap), t_h, gap_h}.
+    max_gap_s: float | None = None
+    time_gaps: list[dict] = []
 
 
 def _sha256(path):
@@ -160,7 +215,8 @@ def _antisymmetrize(H, R, sigma_R=None):
     (tolerant of non-symmetric / unevenly-spaced sweeps). Returns (H_pos, R_asym, sigma_asym).
     NOTE: on a concatenated up+down loop the same |H| appears on both branches; np.interp
     after argsort silently averages the two branches (correct for negligible-hysteresis
-    samples; a future maintainer with a hysteretic sample should branch-separate first).
+    samples). For a hysteretic sample the branch-separated path is _ahe_branch_analysis,
+    opt-in via HallCfg.ahe_branch; it runs BESIDE this one, which stays the Stage B default.
 
     sigma_R (optional, per-row, Ohm) is interpolated onto the SAME Hp query grid and
     combined as sigma_asym = sqrt(sigma(+H)^2 + sigma(-H)^2)/2 -- the exact propagation
@@ -241,15 +297,39 @@ def degenerate_residual_sigma(ssig, slope) -> bool:
     return (ssig / slope) < SIGMA_REL_FLOOR
 
 
-def _stage_fit(H, R, thickness_m, geometry_sign):
-    """Linear fit R vs B (B=H/10000); returns slope (Ohm/T), r2, R_H = slope*thickness*sign."""
+def _origin_line(B, R):
+    """Least squares R = slope*B (no intercept): slope = sum(BR)/sum(B^2), residual slope
+    sigma = sqrt(SSR/(n-1)/sum(B^2)) (one parameter, n-1 DOF), r2 = 1 - SSR/SS_tot about
+    the mean (the same definition as the free fit, so the two r2 compare; it can be lower
+    than the free fit's, and negative on data a line through 0 cannot follow)."""
+    sxx = float(np.sum(B * B))
+    slope = float(np.sum(B * R) / sxx)
+    resid = R - slope * B
+    ssr = float(np.sum(resid ** 2))
+    sst = float(np.sum((R - R.mean()) ** 2))
+    r2 = 1.0 - ssr / sst if sst > 0 else (1.0 if ssr == 0 else 0.0)
+    sig = float(np.sqrt(ssr / (B.size - 1) / sxx)) if B.size > 1 else float("nan")
+    return slope, r2, sig
+
+
+def _stage_fit(H, R, thickness_m, geometry_sign, through_origin=False):
+    """Linear fit R vs B (B=H/10000); returns slope (Ohm/T), r2, R_H = slope*thickness*sign.
+    `through_origin` (Stage B only, HallCfg.fit_through_origin): R = slope*B, intercept 0;
+    zero residual DOF then means n < 2 instead of n < 3."""
     H = np.asarray(H, float); R = np.asarray(R, float)
     m = np.isfinite(H) & np.isfinite(R)
     H, R = H[m], R[m]
     if H.size < 2 or np.ptp(H) == 0:
         return None
     B = H / _OE_PER_T
-    fit = LinearFitModel().fit(B, R, xunit="T", yunit="Ohm")
+    if through_origin:
+        if not np.any(B != 0):
+            return None
+        slope, r2o, sig_o = _origin_line(B, R)
+        fit = SimpleNamespace(params={"slope": slope, "intercept": 0.0}, r2=r2o,
+                              sigma={"slope": sig_o})
+    else:
+        fit = LinearFitModel().fit(B, R, xunit="T", yunit="Ohm")
     slope = fit.params["slope"]
     R_H = (slope * thickness_m * geometry_sign) if thickness_m else None
     out = {"slope_ohm_per_T": float(slope), "r2": float(fit.r2),
@@ -260,7 +340,7 @@ def _stage_fit(H, R, thickness_m, geometry_sign):
     # 0.0 would assert perfect certainty, so it is None + sigma_zero_dof (U4).
     out["sigma_zero_dof"] = False
     out["sigma_degenerate"] = False
-    if H.size < 3:
+    if H.size < (2 if through_origin else 3):
         out["slope_sigma_ohm_per_T"] = None
         out["r_h_sigma"] = None
         out["sigma_zero_dof"] = True
@@ -277,9 +357,13 @@ def _stage_fit(H, R, thickness_m, geometry_sign):
         # from the ABSENCE of scatter. `sigma_degenerate` is distinct from `sigma_zero_dof`
         # above: that one means n < 3, this one means the residuals vanished with DOF to
         # spare. Both may be False; they never mean the same thing.
+        # 2026-11-14 owner decision (CLI review Q6): a FINITE float-noise sigma is published
+        # with the sigma_degenerate flag (and a warning), as VSM does; only a non-finite one,
+        # which cannot be published, stays None.
         if degenerate_residual_sigma(ssig, slope):
-            ssig = None
             out["sigma_degenerate"] = True
+            if not np.isfinite(ssig):
+                ssig = None
         out["slope_sigma_ohm_per_T"] = ssig
         out["r_h_sigma"] = (ssig * thickness_m) if (ssig is not None and thickness_m) else None
     return out
@@ -382,7 +466,9 @@ def annotate_carrier_uncertainty(pt) -> None:
     a, s = abs(pt.R_H), abs(sig)
     if s >= a:
         return                       # already declined -- see decline_unresolved
-    pt.carrier_sign_confidence = float(_norm_cdf(a / s))
+    # s == 0 only on a float-noise sigma, published with sigma_degenerate (Q6): the
+    # confidence is then formally 1 and the flag + warning say what that is worth
+    pt.carrier_sign_confidence = float(_norm_cdf(a / s)) if s > 0 else 1.0
     pt.carrier_n_ci_low = float(1.0 / (E_CHG * (a + s)))
     pt.carrier_n_ci_high = float(1.0 / (E_CHG * (a - s)))
     rel = s / a
@@ -475,6 +561,25 @@ def hall_confidence(fit_quality: float | None, resolved_fraction: float,
     return status, conf, flags
 
 
+def degenerate_sigma_warning(points) -> str | None:
+    """One warning for the points whose residual sigma is float noise (owner decision Q6,
+    2026-11-14: published, flagged, said out loud). Also tags each such point."""
+    # only where the residual sigma is the one the decline judged by: with an instrument
+    # sigma on the point, that sigma decides and the residual one is not quoted
+    deg = [p for p in points if getattr(p, "sigma_degenerate", False)
+           and getattr(p, "r_h_sigma", None) is not None
+           and getattr(p, "r_h_sigma_instrument", None) is None]
+    for p in deg:
+        if "sigma_degenerate" not in p.derived_flags:
+            p.derived_flags = [*p.derived_flags, "sigma_degenerate"]
+    if not deg:
+        return None
+    return (f"{len(deg)}/{len(points)} R_H point(s) carry a residual σ at the float-noise "
+            f"floor (relative σ < {SIGMA_REL_FLOOR:g}): the input has no scatter there, so "
+            "σ_stat and the carrier-sign confidence derived from it are not uncertainty "
+            "estimates (flag sigma_degenerate)")
+
+
 def fit_quality_unavailable_warning(points, n_published: int) -> str:
     """Why no r2 reached the fit ceiling, in the reader's terms."""
     n_zero_dof = sum(1 for p in points if getattr(p, "sigma_zero_dof", False))
@@ -513,7 +618,7 @@ _LADDER_MIN_POINTS = 5
 _LADDER_REL_FLOOR = 0.05
 
 
-def _r_h_ladder(Hp, R_asym, S_asym, thickness_m, geometry_sign):
+def _r_h_ladder(Hp, R_asym, S_asym, thickness_m, geometry_sign, through_origin=False):
     """Refit R_asym vs B over |B| <= f*B_max for f in _LADDER_FRACTIONS. Returns
     (rungs, spread, flags). spread is max-min over RESOLVED rungs, None (never 0.0) when
     fewer than two resolve.
@@ -558,12 +663,13 @@ def _r_h_ladder(Hp, R_asym, S_asym, thickness_m, geometry_sign):
         m = np.abs(Hp) <= f * bmax * (1 + 1e-12)
         if m.sum() < _LADDER_MIN_POINTS or np.unique(np.abs(Hp[m])).size < 2:
             continue
-        fit = _stage_fit(Hp[m], R_asym[m], thickness_m, geometry_sign)
+        fit = _stage_fit(Hp[m], R_asym[m], thickness_m, geometry_sign,
+                         through_origin=through_origin)
         if fit is None or fit["R_H"] is None:
             continue
         sig_inst = None
         if S_asym is not None:
-            ssig_i = slope_sigma_ols(Hp[m] / _OE_PER_T, S_asym[m])
+            ssig_i = slope_sigma_ols(Hp[m] / _OE_PER_T, S_asym[m], through_origin=through_origin)
             if ssig_i is not None and thickness_m:
                 sig_inst = float(ssig_i * thickness_m)
         # The real is_resolved()/resolved_sigma() -- not a look-alike -- via a stand-in
@@ -617,6 +723,9 @@ def _r_h_ladder(Hp, R_asym, S_asym, thickness_m, geometry_sign):
 # field" means the data exists but never sat near H=0.
 _RHO_XX_CHANNEL_MISSING = "rho_xx_channel_missing"
 _RHO_XX_NO_ZERO_FIELD = "rho_xx_no_zero_field"
+# KNOWN-ISSUES 52: the column exists but its header unit is not a recognised resistivity
+# unit -- decline rather than assume Ohm-m (an Ohm-cm column read as Ohm-m is 100x off).
+_RHO_XX_UNIT_UNKNOWN = "rho_xx_unit_unrecognized"
 
 def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
     """Return (T -> (rho_xx, field_oe) | (None, None) callable, decline reason), or
@@ -661,8 +770,11 @@ def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
 
     `reason` is None on success (a callable was returned), else one of
     _RHO_XX_CHANNEL_MISSING (the resistivity/temperature/field column isn't present at
-    all -- e.g. --long-channel points at a bridge with no data) or _RHO_XX_NO_ZERO_FIELD
-    (the columns exist but not one row anywhere satisfies the mask). Important #3: keep
+    all -- e.g. --long-channel points at a bridge with no data), _RHO_XX_UNIT_UNKNOWN (the
+    column's header unit is not a recognised resistivity unit; the returned rho_xx is
+    always Ohm*m, converted from Ohm-m / Ohm-cm / ... by io.columns.rho_factor), or
+    _RHO_XX_NO_ZERO_FIELD (the columns exist but not one row anywhere satisfies the mask).
+    Important #3: keep
     these apart, so a wrong --long-channel doesn't get diagnosed as a physics finding. A
     per-setpoint decline (file-wide success, but THIS temperature isn't covered) is
     signalled by the callable's own (None, None) return, not by this reason.
@@ -670,13 +782,13 @@ def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
     if long_channel is None:
         return None, None
     src_df, src_cmap = (long_df, long_cmap) if long_df is not None else (df, cmap)
-    rk = f"resistivity_ch{long_channel}"
-    if (rk not in src_cmap.logical or "temperature" not in src_cmap.logical
-            or "field" not in src_cmap.logical):
+    if "temperature" not in src_cmap.logical or "field" not in src_cmap.logical:
         return None, _RHO_XX_CHANNEL_MISSING
+    rho, source, reason = _long_rho_array(src_df, src_cmap, long_channel, cfg)
+    if rho is None:
+        return None, reason
     T = pd.to_numeric(src_df[src_cmap.logical["temperature"]], errors="coerce").to_numpy(float)
     H = pd.to_numeric(src_df[src_cmap.logical["field"]], errors="coerce").to_numpy(float)
-    rho = pd.to_numeric(src_df[src_cmap.logical[rk]], errors="coerce").to_numpy(float)
     m = (np.isfinite(T) & np.isfinite(rho) & (rho > 0)
          & np.isfinite(H) & (np.abs(H) < _ZERO_FIELD_OE))
     if m.sum() < 1:
@@ -695,7 +807,38 @@ def _long_rho_xx(df, cmap, long_channel, long_df, long_cmap, cfg):
         if abs(nearest - temp) > tol:
             return None, None     # DECLINE: no zero-field row within temp_interval of this setpoint
         return float(np.interp(temp, uT, uR)), float(np.interp(temp, uT, uH))
+    rho_and_field_at.source = source          # "geometry" | "instrument_column"
     return rho_and_field_at, None
+
+
+def _long_rho_array(src_df, src_cmap, long_channel, cfg):
+    """(rho_xx[Ohm*m] per row | None, source, decline reason) for the longitudinal channel.
+
+    Same precedence as the resistivity probe (resistivity._bridge_rho_ex): complete user
+    geometry (RunConfig.geometry) + the channel's resistance column -> R*A/L ("geometry");
+    else its resistivity column in the unit its header names ("instrument_column"); else
+    decline -- _RHO_XX_UNIT_UNKNOWN for a column whose unit is unknown, otherwise
+    _RHO_XX_CHANNEL_MISSING. Never a guessed geometry, never an assumed Ohm-m."""
+    rk, Rk = f"resistivity_ch{long_channel}", f"resistance_ch{long_channel}"
+    a_over_l = cfg.geometry.a_over_l_m()
+    if a_over_l is not None and Rk in src_cmap.logical:
+        R = pd.to_numeric(src_df[src_cmap.logical[Rk]], errors="coerce").to_numpy(float)
+        return R * a_over_l, "geometry", None
+    if rk not in src_cmap.logical:
+        return None, None, _RHO_XX_CHANNEL_MISSING
+    to_ohm_m = rho_factor(src_cmap.unit.get(rk), UNIT_OHM_M)
+    if to_ohm_m is None:
+        return None, None, _RHO_XX_UNIT_UNKNOWN
+    rho = pd.to_numeric(src_df[src_cmap.logical[rk]], errors="coerce").to_numpy(float)
+    return rho * to_ohm_m, "instrument_column", None
+
+
+def rho_xx_provenance(rho_fn, cfg):
+    """(rho_xx_source, rho_xx_geometry echo | None, result flags) for both Hall analyzers."""
+    source = getattr(rho_fn, "source", None)
+    if source == "geometry":
+        return source, cfg.geometry.echo(), ["rho_xx_from_resistance_and_geometry"]
+    return source, None, []
 
 
 # Review round 1, Important #2: the mobility capability's decline reason must name the
@@ -728,7 +871,12 @@ def _mobility_gap_reason(long_source, rho_reason, points=None):
     if not long_source:
         return "no longitudinal channel/file supplied for rho_xx"
     if rho_reason == _RHO_XX_CHANNEL_MISSING:
-        return f"{long_source}: longitudinal resistivity/temperature/field column not found"
+        return (f"{long_source}: longitudinal resistivity/temperature/field column not found "
+                f"(with a resistance column, --area-mm2 and --length-mm give rho_xx = R*A/L)")
+    if rho_reason == _RHO_XX_UNIT_UNKNOWN:
+        return (f"{long_source}: longitudinal resistivity column's unit is not a recognised "
+                f"resistivity unit (Ohm-m, Ohm-cm, mOhm-cm, uOhm-cm); --area-mm2 and "
+                f"--length-mm give rho_xx = R*A/L from its resistance column instead")
     if rho_reason == _RHO_XX_NO_ZERO_FIELD:
         return f"{long_source} carries no |H| < {_ZERO_FIELD_OE:.0f} Oe row for rho_xx"
     # rho_reason is None: the file-level check succeeded -- rho_fn resolves somewhere in
@@ -755,7 +903,8 @@ def _mobility_gap_reason(long_source, rho_reason, points=None):
             f"(cause not established per point)")
 
 
-def _capabilities(points, has_thickness, long_source, rho_reason=None) -> list[Capability]:
+def _capabilities(points, has_thickness, long_source, rho_reason=None,
+                  ahe_requested=False) -> list[Capability]:
     any_anti = any(p.antisymmetrized for p in points)
     any_RH = any(p.R_H is not None for p in points)
     # 2026-09-10 (fix round 1): any_RH used to be an accurate proxy for "carrier_n is
@@ -769,7 +918,8 @@ def _capabilities(points, has_thickness, long_source, rho_reason=None) -> list[C
         Capability(name="hall_coefficient", applicable=any_RH,
                    reason="Stage A/B R_xy(B) line fits with thickness" if any_RH
                    else ("thickness required for R_H (slope-only)" if not has_thickness
-                         else "no field loop could be fit")),
+                         else "no field loop could be fit"),
+                   remedy=({} if any_RH or has_thickness else remedy_for("hall_thickness"))),
         Capability(name="antisymmetrization", applicable=any_anti,
                    reason="field loops contain both +H and -H" if any_anti
                    else "no loop spans both field signs; Stage B skipped"),
@@ -780,20 +930,205 @@ def _capabilities(points, has_thickness, long_source, rho_reason=None) -> list[C
                               "(r_h_unresolved) -- see point.withheld")),
         Capability(name="mobility", applicable=any_mu,
                    reason=f"mu = |R_H|/rho_xx ({long_source})" if any_mu
-                   else _mobility_gap_reason(long_source, rho_reason, points)),
-        # Recognized-but-deferred (2026-09-05): decomposing rho_xy = R0*B + R_s*mu0*M
-        # requires M(H) of the SAME sample, which no file in this corpus provides. See
-        # docs/physics-reference.md, "Anomalous Hall effect".
-        Capability(name="anomalous_hall", applicable=False,
-                   reason="requires M(H) of the same sample measured in a magnetometer "
-                          "(VSM/MPMS); without it R0 and the anomalous term are not "
-                          "separable and no partial extraction is defensible"),
+                   else _mobility_gap_reason(long_source, rho_reason, points),
+                   remedy=({} if any_mu or long_source else remedy_for("long_channel"))),
+        _ahe_capability(points, has_thickness, ahe_requested),
     ]
 
 
-def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> list[HallTempPoint]:
-    """Per-held-T field-sweep Hall points (Stage A raw + Stage B antisym + carrier/mobility).
-    Pure: no I/O, no cfg mutation. Reused by HallAnalyzer and the temp-dep dual-method block."""
+#: derived_flags tokens for loop instances (see _loop_instances / _combine_repeat_loops)
+REPEAT_LOOP = "repeat_loop_at_temperature"
+REPEAT_COMBINED = "repeat_loops_combined"
+REPEAT_OFFSET_MISMATCH = "repeat_loops_offset_mismatch"
+ONE_SIDED_JOINED = "one_sided_sweeps_joined"
+REPEAT_EXCITATION_MISMATCH = "repeat_loops_excitation_mismatch"
+#: |mean even-part difference| <= this x its standard error counts as "agree within noise"
+_COMBINE_K = 3.0
+#: excitation medians further apart than this ratio are different measurements
+_COMBINE_EXC_RATIO = 1.1
+
+
+def _loop_instances(withT, labels, T, H, chunk, tol_k):
+    """Group field segments into LOOP INSTANCES: temperature cluster x contiguous run.
+
+    Grouping by clustered temperature alone merged every loop ever measured at a setpoint
+    into one antisymmetrisation. Loops measured under different conditions
+    (another excitation current, hours apart) were merged, which can move Stage B R_H by an
+    order of magnitude, and rows logged before the contacts settled could join a loop
+    measured hours later.
+
+    Walking the segments in row order, a segment STARTS A NEW INSTANCE of its cluster when
+    any of these lies between it and the previous segment of that cluster:
+      * a field segment at another temperature (another loop was measured in between);
+      * a time gap (detect/gaps.py; the two are in different gap chunks);
+      * a temperature excursion: a row between the two more than tol_k from the setpoint
+        (HallCfg.temp_interval; the sample left the setpoint and came back).
+    Two loops back to back at one setpoint with none of these between them are one
+    continuous measurement and stay one instance -- the previous behaviour.
+
+    One exception, so that a loop measured in pieces is still analysable: two consecutive
+    instances of a temperature in the SAME gap chunk (no time gap between them) are joined
+    again when at least one of them does not reach both field signs on its own (|B| beyond
+    _ZERO_FIELD_OE on each side). A one-sided sweep cannot be antisymmetrised alone; its
+    same-session partner is the only way to an R_H, and pairing them is what the analysis
+    always did (e.g. a -B half-loop, other temperatures, then the +B half). Two complete
+    loops are never joined, and nothing is ever joined across a time gap. A joined instance
+    is returned with joined=True and flagged one_sided_sweeps_joined.
+
+    Returns [(label, [segments in row order], joined), ...] sorted by (label, time); the
+    position of an instance among its label's instances is its loop_index.
+    """
+    groups: dict = {}
+    order: list = []
+    last_label = None
+    prev_end: dict = {}
+    for (s, _t), lab in zip(withT, labels):
+        if not np.isfinite(lab):
+            continue
+        lab = float(lab)
+        lo, hi = int(s.idx.min()), int(s.idx.max())
+        if lab not in prev_end:
+            new = True
+        elif last_label != lab:
+            new = True
+        else:
+            pe = prev_end[lab]
+            between = T[pe + 1:lo] if lo > pe + 1 else np.empty(0)
+            between = between[np.isfinite(between)]
+            new = (chunk[min(lo, len(chunk) - 1)] != chunk[min(pe, len(chunk) - 1)]
+                   or bool(between.size and np.max(np.abs(between - lab)) > tol_k))
+        if new:
+            key = (lab, sum(1 for k in order if k[0] == lab))
+            order.append(key)
+            groups[key] = []
+        else:
+            key = next(k for k in reversed(order) if k[0] == lab)
+        groups[key].append(s)
+        prev_end[lab] = max(hi, prev_end.get(lab, hi))
+        last_label = lab
+
+    def two_sided(segs):
+        h = np.concatenate([H[s.idx] for s in segs])
+        h = h[np.isfinite(h)]
+        return bool(h.size) and h.max() > _ZERO_FIELD_OE and h.min() < -_ZERO_FIELD_OE
+
+    out = []
+    for k in sorted(order):
+        segs = groups[k]
+        prev = out[-1] if out and out[-1][0] == k[0] else None
+        if prev is not None:
+            p_end = max(int(s.idx.max()) for s in prev[1])
+            c_start = min(int(s.idx.min()) for s in segs)
+            same_chunk = chunk[min(p_end, len(chunk) - 1)] == chunk[min(c_start, len(chunk) - 1)]
+            if same_chunk and not (two_sided(prev[1]) and two_sided(segs)):
+                out[-1] = (k[0], prev[1] + segs, True)
+                continue
+        out.append((k[0], segs, False))
+    return out
+
+
+def _even_part(H, R, idx):
+    """Even-in-B part E(|B|) = [R(+B) + R(-B)]/2 of one instance on its own positive |B|
+    grid (same interpolation as _antisymmetrize), or None without both field signs."""
+    Hh, Rr = np.asarray(H[idx], float), np.asarray(R[idx], float)
+    m = np.isfinite(Hh) & np.isfinite(Rr)
+    Hs, Rs = Hh[m], Rr[m]
+    if Hs.size < 4:
+        return None
+    o = np.argsort(Hs)
+    Hs, Rs = Hs[o], Rs[o]
+    hi = min(Hs.max(), -Hs.min())
+    if hi <= 0:
+        return None
+    Hp = np.unique(Hs[(Hs > 0) & (Hs <= hi)])
+    if Hp.size < 2:
+        return None
+    return Hp, (np.interp(Hp, Hs, Rs) + np.interp(-Hp, Hs, Rs)) / 2.0
+
+
+def _even_parts_agree(a, b) -> bool:
+    """Do two instances' even parts differ only by noise? D(|B|) = E_a - E_b on the common
+    |B| range (E_b interpolated onto a's grid). The even magnetoresistance of one sample at
+    one temperature cancels in D, so D is the offset change plus noise: agree iff
+    |mean D| <= _COMBINE_K x its standard error (a relative 1e-9 floor keeps float noise
+    of exactly-even synthetic data from refusing)."""
+    if a is None or b is None:
+        return False
+    (ha, ea), (hb, eb) = a, b
+    m = (ha >= hb.min()) & (ha <= hb.max())
+    if m.sum() < 3:
+        return False
+    d = ea[m] - np.interp(ha[m], hb, eb)
+    se = float(np.std(d, ddof=1) / math.sqrt(d.size))
+    floor = 1e-9 * max(float(np.max(np.abs(ea))), float(np.max(np.abs(eb))))
+    return abs(float(np.mean(d))) <= max(_COMBINE_K * se, floor)
+
+
+def _combine_repeat_loops(instances, H, R, excitation=None):
+    """HallCfg.combine_repeat_loops: join the instances at one temperature into one point
+    only when (1) the instrument-reported excitation, where the file has it, is the same
+    within _COMBINE_EXC_RATIO (medians), and (2) every pair's even parts agree within noise
+    (_even_parts_agree) -- the same sample, contacts and excitation give the same even
+    offset; a changed excitation or a re-mount does not. Loops at different excitation
+    currents can have even parts that agree within noise, so (2) alone would combine them. Instances without both field signs have
+    no even part and are never combined. It can only refuse, never alter a loop.
+    Returns [(label, segs, n_loops, flag | None)]."""
+    by_lab: dict = {}
+    for lab, segs in instances:
+        by_lab.setdefault(lab, []).append(segs)
+    out = []
+    for lab in sorted(by_lab):
+        insts = by_lab[lab]
+        if len(insts) == 1:
+            out.append((lab, insts[0], 1, None))
+            continue
+        idxs = [np.concatenate([s.idx for s in segs]) for segs in insts]
+        flag = None
+        if excitation is not None:
+            meds = [np.nanmedian(excitation[i]) if np.isfinite(excitation[i]).any() else np.nan
+                    for i in idxs]
+            meds = [abs(m) for m in meds if np.isfinite(m)]
+            if len(meds) == len(idxs) and min(meds) > 0 and max(meds) / min(meds) > _COMBINE_EXC_RATIO:
+                flag = REPEAT_EXCITATION_MISMATCH
+        if flag is None:
+            evens = [_even_part(H, R, i) for i in idxs]
+            if not all(_even_parts_agree(a, b)
+                       for k, a in enumerate(evens) for b in evens[k + 1:]):
+                flag = REPEAT_OFFSET_MISMATCH
+        if flag is None:
+            merged = sorted((s for segs in insts for s in segs), key=lambda s: int(s.idx.min()))
+            out.append((lab, merged, len(insts), REPEAT_COMBINED))
+        else:
+            out.extend((lab, segs, len(insts), flag) for segs in insts)
+    return out
+
+
+def repeat_loops_warning(points) -> str | None:
+    """One warning naming the temperatures with more than one loop instance."""
+    rep: dict = {}
+    for p in points:
+        if p.n_loops_at_temperature > 1 and REPEAT_COMBINED not in p.derived_flags:
+            rep[p.temperature] = rep.get(p.temperature, 0) + 1
+    comb = sorted({p.temperature for p in points if REPEAT_COMBINED in p.derived_flags})
+    parts = []
+    if rep:
+        lst = ", ".join(f"{T:g} K x{n}" for T, n in sorted(rep.items()))
+        parts.append(f"{len(rep)} temperature(s) carry more than one loop instance ({lst}): "
+                     f"each instance is analysed and reported separately -- loop_index and "
+                     f"t_start_h tell them apart; combine only with --combine-repeat-loops, "
+                     f"which requires the excitation and the even parts to agree")
+    if comb:
+        parts.append(f"repeated loops COMBINED into one point at {', '.join(f'{T:g} K' for T in comb)} "
+                     f"(--combine-repeat-loops; excitation and even parts agree within noise)")
+    return "; ".join(parts) or None
+
+
+def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason,
+                       t_origin_s=None) -> list[HallTempPoint]:
+    """Per-loop-instance field-sweep Hall points (Stage A raw + Stage B antisym +
+    carrier/mobility), sorted by (temperature, loop_index). Pure: no I/O, no cfg mutation.
+    Reused by HallAnalyzer and the temp-dep dual-method block. t_origin_s: time origin of
+    t_start_h/t_end_h (default: the first timed row of df)."""
     T = pd.to_numeric(df[cmap.logical["temperature"]], errors="coerce").to_numpy(float)
     H = pd.to_numeric(df[cmap.logical["field"]], errors="coerce").to_numpy(float)
     Rxy = pd.to_numeric(df[cmap.logical[f"resistance_ch{hc.hall_channel}"]], errors="coerce").to_numpy(float)
@@ -806,6 +1141,7 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
     # same estimator hall_tempdep uses. None (never a shaky number) when the std column,
     # resistance or resistivity column is absent, or the R/rho ratio isn't constant.
     sigma_row = row_sigma_R(df, cmap, hc.hall_channel)
+    tstamp = _time_seconds(df) if hc.ahe_branch else None
     fsegs = [s for s in segment_sweeps(df, cmap, cfg) if s.swept.name == "field"]
     # KNOWN-ISSUES #19 (2026-09-02): a held temperature is decided ACROSS segments, not
     # per segment. round(T, 1) bins to a grid, and every grid has edges: on the real Hall
@@ -821,13 +1157,33 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
              if (t := s.setpoint.get("temperature")) is not None]
     labels = cluster_field_setpoints([t for _s, t in withT],
                                      rel_tol=1e-3, abs_floor=0.25)
-    by_T: dict = {}
-    for (s, _t), lab in zip(withT, labels):
-        if np.isfinite(lab):
-            by_T.setdefault(float(lab), []).append(s)
+    # B5: one point per LOOP INSTANCE (temperature cluster x contiguous run), not per
+    # temperature -- see _loop_instances.
+    instances = _loop_instances(withT, labels, T, H, chunk_ids(df, cmap, cfg),
+                                hc.temp_interval)
+    joined = {id(segs) for _lab, segs, j in instances if j}
+    instances = [(lab, segs) for lab, segs, _j in instances]
+    if getattr(hc, "combine_repeat_loops", False):
+        ekey = f"excitation_ch{hc.hall_channel}"
+        exc = (pd.to_numeric(df[cmap.logical[ekey]], errors="coerce").to_numpy(float)
+               if ekey in cmap.logical else None)
+        plan = _combine_repeat_loops(instances, H, Rxy, exc)
+    else:
+        n_at: dict = {}
+        for lab, _segs in instances:
+            n_at[lab] = n_at.get(lab, 0) + 1
+        plan = [(lab, segs, n_at[lab], REPEAT_LOOP if n_at[lab] > 1 else None)
+                for lab, segs in instances]
+    tsec = time_seconds(df, cmap)
+    t0 = (t_origin_s if t_origin_s is not None
+          else (float(np.nanmin(tsec)) if tsec is not None else None))
     points: list[HallTempPoint] = []
-    for Tset in sorted(by_T):
-        idx = np.concatenate([s.idx for s in by_T[Tset]])
+    fit_bmax_oe = hc.fit_bmax_T * _OE_PER_T if hc.fit_bmax_T is not None else None
+    seen: dict = {}
+    for Tset, segs, n_loops, inst_flag in plan:
+        loop_index = seen.get(Tset, 0)
+        seen[Tset] = loop_index + 1
+        idx = np.concatenate([s.idx for s in segs])
         Hh, Rr = H[idx], Rxy[idx]
         raw = _stage_fit(Hh, Rr, thickness_m, hc.geometry_sign)
         if raw is None:
@@ -836,7 +1192,18 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
                            slope_raw_ohm_per_T=raw["slope_ohm_per_T"], r2_raw=raw["r2"],
                            R_H_raw=raw["R_H"],
                            slope_sigma_raw_ohm_per_T=raw["slope_sigma_ohm_per_T"],
-                           r_h_sigma_raw=raw["r_h_sigma"])
+                           r_h_sigma_raw=raw["r_h_sigma"],
+                           loop_index=loop_index, n_loops_at_temperature=int(n_loops))
+        if id(segs) in joined:
+            pt.derived_flags = [*pt.derived_flags, ONE_SIDED_JOINED]
+        if inst_flag:
+            pt.derived_flags = [*pt.derived_flags, inst_flag]
+        if tsec is not None and t0 is not None:
+            ti = tsec[idx]
+            ti = ti[np.isfinite(ti)]
+            if ti.size:
+                pt.t_start_h = float((ti.min() - t0) / 3600.0)
+                pt.t_end_h = float((ti.max() - t0) / 3600.0)
         # SP-2: persist the finite-masked raw sweep (same mask _stage_fit fits over,
         # so len(field_raw_T) == n_points).
         mfin = np.isfinite(Hh) & np.isfinite(Rr)
@@ -849,23 +1216,47 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
             mlong = np.isfinite(Hh) & np.isfinite(Rxx_seg)
             pt.field_rxx_T = (Hh[mlong] / _OE_PER_T).tolist()
             pt.R_xx_raw = Rxx_seg[mlong].tolist()
-        Hp, R_asym, S_asym = _antisymmetrize(Hh, Rr, sigma_row[idx] if sigma_row is not None else None)
-        anti = _stage_fit(Hp, R_asym, thickness_m, hc.geometry_sign) if Hp.size >= 2 else None
+        Hp_all, R_asym_all, S_asym_all = _antisymmetrize(
+            Hh, Rr, sigma_row[idx] if sigma_row is not None else None)
+        # The headline window (HallCfg.fit_bmax_T): the fit, its instrument sigma and its
+        # ladder see |B| <= fit_bmax only; the persisted antisym arrays stay whole (data).
+        Hp, R_asym, S_asym = Hp_all, R_asym_all, S_asym_all
+        if fit_bmax_oe is not None and Hp_all.size:
+            # relative tolerance: stored setpoints scatter ~1e-5 (5.0 T reads 5.00004 T), and
+            # a grid point AT the window edge belongs inside it (1e-3 = 5 mT at 5 T)
+            wm = Hp_all <= fit_bmax_oe * (1 + _WINDOW_EDGE_TOL)
+            Hp, R_asym = Hp_all[wm], R_asym_all[wm]
+            S_asym = S_asym_all[wm] if S_asym_all is not None else None
+        free = _stage_fit(Hp, R_asym, thickness_m, hc.geometry_sign) if Hp.size >= 2 else None
+        origin = (_stage_fit(Hp, R_asym, thickness_m, hc.geometry_sign, through_origin=True)
+                  if Hp.size >= 2 else None)
+        anti = origin if hc.fit_through_origin else free
         if anti is not None:
             pt.antisymmetrized = True
+            pt.r_h_fit_model = "through_origin" if hc.fit_through_origin else "free_intercept"
+            pt.fit_bmax_T = float(np.max(Hp)) / _OE_PER_T
+            # short = the LOOP's own antisymmetrised range ends below the window, not the
+            # largest grid point inside it (a coarse grid stepping 4.3 -> 5.1 T is not short)
+            if (fit_bmax_oe is not None
+                    and float(np.max(Hp_all)) < fit_bmax_oe * (1 - _BMAX_REL_TOL)):
+                pt.derived_flags = [*pt.derived_flags, FIT_BMAX_SHORT]
+            pt.R_H_free_intercept = free["R_H"] if free is not None else None
+            pt.R_H_through_origin = origin["R_H"] if origin is not None else None
+            pt.asym_intercept_free_ohm = free["intercept"] if free is not None else None
             pt.slope_ohm_per_T = anti["slope_ohm_per_T"]; pt.r2 = anti["r2"]; pt.R_H = anti["R_H"]
             pt.slope_sigma_ohm_per_T = anti["slope_sigma_ohm_per_T"]
             pt.r_h_sigma = anti["r_h_sigma"]
             # SP-2: persist the antisym grid + Stage-B intercept for the fit line.
-            pt.field_asym_T = (Hp / _OE_PER_T).tolist()
-            pt.R_asym = R_asym.tolist()
+            pt.field_asym_T = (Hp_all / _OE_PER_T).tolist()
+            pt.R_asym = R_asym_all.tolist()
             pt.asym_intercept_ohm = anti["intercept"]
             # 2026-09-07 (spec §4.2): instrument sigma, same OLS-with-intercept estimator
             # as the residual sigma above, but driven by the file's own repeat-noise
             # columns rather than fit scatter. None (never a shaky number) when the
             # per-row sigma is unavailable (see row_sigma_R).
             if S_asym is not None:
-                ssig_i = slope_sigma_ols(Hp / _OE_PER_T, S_asym)
+                ssig_i = slope_sigma_ols(Hp / _OE_PER_T, S_asym,
+                                         through_origin=hc.fit_through_origin)
                 pt.slope_sigma_instrument_ohm_per_T = ssig_i
                 if ssig_i is not None and thickness_m:
                     pt.r_h_sigma_instrument = float(ssig_i * thickness_m)
@@ -879,11 +1270,16 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
             # flag must mean only "the data itself was too thin".
             if thickness_m is not None:
                 rungs, spread, lflags = _r_h_ladder(Hp, R_asym, S_asym, thickness_m,
-                                                    hc.geometry_sign)
+                                                    hc.geometry_sign,
+                                                    through_origin=hc.fit_through_origin)
                 pt.r_h_ladder = rungs or None    # [] -> None (fix round 1, Minor)
                 pt.r_h_spread = spread
                 if lflags:
                     pt.derived_flags = [*pt.derived_flags, *lflags]
+        # 2026-10: branch-resolved AHE, BESIDE Stage B (which it never modifies).
+        if hc.ahe_branch:
+            pt.ahe = _ahe_branch_analysis(segs, H, Rxy, tstamp, hc, thickness_m,
+                                            float(Tset))
         # #20 (2026-09-02): Stage C derives ONLY from the trusted Stage B R_H. The old
         # fallback to R_H_raw published a carrier density and mobility beside an empty
         # R_H cell (Stage A still carries the even-in-B admixture that antisymmetrization
@@ -942,13 +1338,74 @@ def field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason) -> li
     return points
 
 
+#: Loops whose fitted B_max differ by more than this (relative) fit different windows. 5 %:
+#: the segmenter can trim one endpoint row of a loop (8.0 -> 7.9 T on a 0.1 T grid), which
+#: is not a different measurement range; +-5 T against +-8 T is.
+_BMAX_REL_TOL = 0.05
+#: A grid point within this (relative) of the window edge is inside the window.
+_WINDOW_EDGE_TOL = 1e-3
+FIT_BMAX_VARIES = "fit_bmax_varies"
+FIT_BMAX_SHORT = "fit_bmax_short"
+
+
+def _bmax_varies(points, hc) -> bool:
+    if hc.fit_bmax_T is not None:
+        return False
+    b = [p.fit_bmax_T for p in points if p.fit_bmax_T is not None]
+    return len(b) >= 2 and max(b) > min(b) * (1 + _BMAX_REL_TOL)
+
+
+def fit_window_warnings(points, hc) -> list[str]:
+    """The headline-window checks (2026-11-19). No common window and loops that reach
+    different fields -> one warning naming the B_max of each group and the remedy (the
+    result also carries `fit_bmax_varies`). A common window that a loop cannot reach ->
+    that point carries `fit_bmax_short` (its R_H is kept: a measurement over a narrower
+    window, not comparable with the others) and one warning lists them."""
+    out = []
+    if _bmax_varies(points, hc):
+        # group B_max values within the same 5 % tolerance (8.0 and 7.9 T are one range)
+        pts = sorted((p for p in points if p.fit_bmax_T is not None), key=lambda p: p.fit_bmax_T)
+        groups: list[list] = []
+        for p in pts:
+            if groups and p.fit_bmax_T <= groups[-1][0].fit_bmax_T * (1 + _BMAX_REL_TOL):
+                groups[-1].append(p)
+            else:
+                groups.append([p])
+        desc = "; ".join(f"|B| <= {g[-1].fit_bmax_T:g} T at {_t_list([q.temperature for q in g])}"
+                         for g in groups)
+        lo = groups[0][0].fit_bmax_T
+        out.append(f"R_H is fitted over each loop's own field range and the loops differ "
+                   f"({desc}) (flag {FIT_BMAX_VARIES}): with any curvature in R_xy(B), R_H(T) "
+                   f"steps where the range changes. Set a common window with --hall-fit-bmax "
+                   f"{lo:g} (HallCfg.fit_bmax_T) to compare temperatures.")
+    if hc.fit_bmax_T is not None:
+        none = [p for p in points if not p.antisymmetrized and p.R_H_raw is not None]
+        if none:
+            out.append(f"{len(none)} loop(s) have too few antisymmetrised points with |B| <= "
+                       f"{hc.fit_bmax_T:g} T for a Stage-B fit (HallCfg.fit_bmax_T / "
+                       "--hall-fit-bmax): no R_H there. Raise the window.")
+        short = [p for p in points if FIT_BMAX_SHORT in p.derived_flags]
+        if short:
+            out.append(f"{len(short)} loop(s) do not reach the common R_H window |B| <= "
+                       f"{hc.fit_bmax_T:g} T (flag {FIT_BMAX_SHORT}): "
+                       + ", ".join(f"{p.temperature:g} K to {p.fit_bmax_T:g} T" for p in short)
+                       + ". Their R_H is fitted over a narrower window; lower --hall-fit-bmax "
+                         "to compare all temperatures.")
+    return out
+
+
+def _t_list(ts):
+    ts = sorted(ts)
+    return (f"{ts[0]:g} K" if len(ts) == 1 else f"{ts[0]:g}-{ts[-1]:g} K ({len(ts)} loops)")
+
+
 _REL_SIGMA_WARN = 0.5   # closed O4: flag (never drop) antisym points with rel sigma > 50 %
 
 
 def sigma_noise_warnings(points) -> list[str]:
     """Always-on warnings for points whose R_H carries > 50 % relative sigma
     (closed O4 threshold — flag, never drop). Measured trigger: QD example ch2 300 K
-    (slope -1.43 +- 2.21 Ohm/T, rel 154 %, r2 0.0021, previously reported clean).
+    (a slope smaller than its own sigma, r2 near zero, previously reported clean).
 
     F6 (final-review): this gated on `r_h_sigma` alone, so a temperature point that has no
     antisymmetrised stage — R_H and its sigma both come from raw Stage A — was EXEMPT from a
@@ -1030,7 +1487,7 @@ class HallAnalyzer:
             return Result(status="gated", confidence=0.5, data={"probe": "hall"},
                           gate=[Gate(need="hall_channel",
                                      reason="which bridge carries the transverse (Hall) signal is not stated in the file",
-                                     remedy={"flag": "--hall-channel", "example": "--hall-channel 1"})],
+                                     remedy=remedy_for("hall_channel"))],
                           provenance=prov)
         rkey = f"resistance_ch{hc.hall_channel}"
         if rkey not in cmap.logical or "temperature" not in cmap.logical or "field" not in cmap.logical:
@@ -1051,6 +1508,9 @@ class HallAnalyzer:
         skip_warn = (auto_skip_warning(df, cmap, n_skip) if from_auto
                      else (skip_row_warning(df, cmap, hc.hall_channel, n_skip) if n_skip
                            else None))
+        # Loop times are reported from the FILE's first timed row, so they do not move when
+        # leading rows are skipped.
+        t_origin = time_origin(df, cmap)
         if n_skip:
             df = df.iloc[n_skip:].reset_index(drop=True)
         T = pd.to_numeric(df[cmap.logical["temperature"]], errors="coerce").to_numpy(float)
@@ -1075,16 +1535,35 @@ class HallAnalyzer:
         # Both leading warnings ride on every branch below: neither depends on the result.
         lead_warns = [w for w in (skip_warn, same_bridge_warning(hc)) if w]
 
-        points = field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason)
+        points = field_sweep_points(df, cmap, cfg, hc, thickness_m, rho_fn, rho_reason,
+                                    t_origin_s=t_origin)
+        rep_warn = repeat_loops_warning(points)
+        if rep_warn:
+            lead_warns = [*lead_warns, rep_warn]
+        gaps = describe_gaps(df, cmap, cfg, row_offset=n_skip, origin_s=t_origin)
+        ahe_warn = ahe_stage_b_warning(points)
+        if ahe_warn:
+            lead_warns.append(ahe_warn)
+        lead_warns += ahe_config_warnings(hc, [p.temperature for p in points])
+        ahe_degen = ahe_degenerate_sigma_warning(points)
+        if ahe_degen:
+            lead_warns.append(ahe_degen)
 
+        lead_warns += fit_window_warnings(points, hc)
         if not points:
             return Result(status="low_confidence", confidence=0.2,
                           warnings=lead_warns + ["no field loops found to fit"],
                           data={"probe": "hall", "reason": "no field loops"}, provenance=prov)
-        caps = _capabilities(points, thickness_m is not None, long_source, rho_reason)
+        caps = _capabilities(points, thickness_m is not None, long_source, rho_reason,
+                             ahe_requested=hc.ahe_branch)
+        rx_src, rx_geom, rx_flags = rho_xx_provenance(rho_fn, cfg)
         hd = HallData(probe="hall", hall_channel=hc.hall_channel, thickness_m=thickness_m,
                       geometry_sign=hc.geometry_sign, longitudinal_source=long_source,
-                      points=points, capabilities=caps, skipped_rows=n_skip)
+                      points=points, capabilities=caps, skipped_rows=n_skip,
+                      flags=([FIT_BMAX_VARIES] if _bmax_varies(points, hc) else [])
+                      + list(rx_flags),
+                      rho_xx_source=rx_src, rho_xx_geometry=rx_geom,
+                      max_gap_s=max_gap_s(cfg), time_gaps=gaps)
         # Gated branch (below): every FINITE r2 -- nothing can publish without a thickness,
         # and this `fit` is a diagnostic there, not a confidence input. Main branch: the
         # published basis (published_r2s), which is what the `fit` ceiling is a claim about.
@@ -1101,8 +1580,7 @@ class HallAnalyzer:
                           gate=[Gate(need="thickness_mm",
                                      reason="R_H = slope x thickness; without a thickness "
                                             "only the slope is measured",
-                                     remedy={"flag": "--thickness",
-                                             "example": "--thickness 0.07 --thickness-unit mm"})],
+                                     remedy=remedy_for("hall_thickness"))],
                           warnings=lead_warns,
                           data=hd.model_dump(mode="json"), provenance=prov)
         # Spec §4.5: two ceilings, and confidence is the lower. `fit` says how well the
@@ -1119,8 +1597,18 @@ class HallAnalyzer:
                              if points else 0.0)
         status, conf, rflags = hall_confidence(fit_quality, resolved_fraction,
                                                cfg.confidence_min)
-        warns = lead_warns + sigma_noise_warnings(points)
+        # D11a: a low_confidence the fit_quality_unavailable warning does not explain gets
+        # its own one-line reason (the confidence, the threshold, the binding ceiling).
+        lowc_warn = ([low_confidence_warning(conf, cfg.confidence_min,
+                                             {"fit": fit_quality,
+                                              "resolved": float(resolved_fraction)})]
+                     if status == "low_confidence" and FIT_QUALITY_UNAVAILABLE not in rflags
+                     else [])
+        warns = lead_warns + sigma_noise_warnings(points) + lowc_warn
         sign_warn = sign_confidence_warning(points)
+        degen_warn = degenerate_sigma_warning(points)        # Q6, 2026-11-14
+        if degen_warn:
+            warns.append(degen_warn)
         if sign_warn:
             warns.append(sign_warn)
         if FIT_QUALITY_UNAVAILABLE in rflags:

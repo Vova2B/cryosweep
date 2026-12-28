@@ -6,6 +6,24 @@ from cryosweep_core.analyzers.dispatch import analyze_file
 from cryosweep_core.registry import build_default_registry
 from cryosweep_core.io.export import export_result
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FIX = pathlib.Path(__file__).parent / "fixtures"
 def _res(**hc):
     cfg = RunConfig.model_validate({"heatcapacity": {**hc}})
@@ -19,8 +37,8 @@ def test_no_schottky_csv_when_off(tmp_path):
 def test_schottky_csv_written_when_on(tmp_path):
     out = export_result(_res(schottky_enabled=True), tmp_path / "on")
     p = pathlib.Path(out["schottky"]); assert p.exists()
-    rows = list(csv.reader(p.open()))
-    assert rows[0][:4] == ["field_oe", "chosen_model", "param", "value"]
+    rows = list(_R(p.open()))
+    assert rows[0][:4] == ["field (Oe)", "chosen_model", "param", "value"]
     assert any(r[2] == "Delta" for r in rows[1:])
 
 def test_field_dependence_csv_unchanged_by_schottky(tmp_path):

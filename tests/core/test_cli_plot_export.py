@@ -8,7 +8,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 def _run(args):
     return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args],
-                          capture_output=True, text=True, cwd=ROOT)
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 def _plot(extra, out):
     return _run(["plot", str(FIX / "act_synth.dat"), "--probe", "resistivity",

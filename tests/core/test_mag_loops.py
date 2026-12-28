@@ -236,7 +236,8 @@ def test_mpms_zfc_fc_two_ramps_in_field_group(mpms_real_path):
 # stored under fixtures/pq3_oracle/. The analyzer growth is additive, so:
 #   - result JSON MINUS the new keys (loops, ramps) must be byte-identical,
 #   - all export CSVs / sidecar must be byte-identical,
-#   - vsm_synth report + the UNCHANGED existing-kind PNGs must be byte-identical.
+#   - the vsm_synth report must be byte-identical, and the UNCHANGED existing-kind PNGs
+#     pixel-identical (decoded pixels, see the PNG block of the test below).
 # MPMS PNGs are excluded. NOTE (PQ-3 Task 4 reality): the analyzer exports the single
 # WIDEST temperature segment, which is monotone by construction, so MPMS's ZFC/FC file
 # yields exactly ONE ramp over the flat arrays -> its existing-kind renders stay single-
@@ -258,12 +259,43 @@ def test_mpms_zfc_fc_two_ramps_in_field_group(mpms_real_path):
 # Legend-fix amendment (multi-axis "best" placement): the twin `vsm_chi_t` merged legend now
 #   dodges BOTH axes' data (not just the host axis'), so its golden was regenerated once more.
 #   The three single-axis VSM kinds stay strictly byte-identical (the fix is gated on >1 axes).
+# Fit-window amendment (2026-10-01, sanctioned): the export gains `<stem>.model_curves.csv`
+#   (new goldens vsm_synth/mpms.model_curves.golden: each fit's 1/chi curve from theta to
+#   the top of the data), and derived.csv gains the modified Curie-Weiss rows APPENDED after
+#   the unchanged Curie-Weiss rows (vsm_synth/mpms.derived.golden regenerated; diff = +4
+#   rows each, existing rows byte-identical). inverse_chi.png regenerated: the fits are now
+#   one solid line from 1/chi = 0 at theta (no dotted continuation) and the y-axis is framed
+#   on the data and 0. The other three PNG kinds stay byte-identical.
+# Decline amendment (2026-10-01, owner call, sanctioned): a modified-CW parameter with
+#   sigma >= |value| is declined. The synthetic fixture's chi0 is 5.9e-8 +- 7.5e-8, so
+#   vsm_synth.derived.golden blanks the chi0 value/sigma cells and appends a quality_flags row
+#   (chi0_unresolved); every other row is byte-identical. vsm_synth.report.md gains the
+#   modified-fit section and the warnings list (the existing lines are unchanged), and
+#   inverse_chi.png regenerated: annotation "χ₀ unresolved", legend "modified CW (χ₀
+#   unresolved)". The mpms goldens are unchanged (its chi0 is resolved).
+# Plain-flags amendment (2026-10-01, sanctioned): derived.csv appends a `curie_weiss`
+#   quality_flags row whenever the plain fit carries flags -- mpms.derived.golden gains
+#   "quality_flags,window_sensitive,,,curie_weiss" after its three CW rows; every other row is
+#   byte-identical. vsm_synth's fit is unflagged, so its goldens are unchanged.
+# cw-fit-window merge into the 0.8.0 line (2026-11-19): the stricter D5 decline wins -- any
+#   declined modified-CW parameter (vsm_synth: chi0_unresolved) means NO modified curve, so
+#   vsm_synth.model_curves.golden holds the plain curve only and inverse_chi.png reads
+#   "modified CW declined (χ₀ unresolved)"; vsm_synth.derived.golden keeps the 0.8.0 CODATA
+#   plain rows byte-identical and appends the modified rows. mpms.derived.golden: plain rows
+#   from 0.8.0, modified rows from cw-fit-window with mu_eff rescaled by k_new/k_old
+#   (1.000307) -- GREEN-UNCONFIRMED (the real input is not in this machine's data map; the
+#   test skips here). mpms.model_curves.golden was dropped: no test reads it.
 _NEW_KEYS = ("loops", "ramps", "fit_modified", "t_blocks",
              # 2026-08-10 uncertainty-honesty additive fields (CW ladder, spec §1.2):
              "cw_ladder", "theta_spread_k", "mu_eff_spread",
              # 2026-09-06: which molar mass / sample mass produced this mu_eff, and whether
              # a person supplied it. Additive -- the oracle's own numbers are untouched.
-             "sample_inputs")
+             "sample_inputs",
+             # 0.8.0 D14: what this result provides. Additive; numbers untouched.
+             "capabilities",
+             # 2026-10-01: the drawn 1/chi curve of each fit (theta -> top of the data).
+             # Additive dicts; the fitted numbers themselves are untouched.
+             "fit_curve", "fit_modified_curve")
 _UNCHANGED_PNG_KINDS = ("vsm_moment_t", "vsm_chi_t_product")
 
 
@@ -275,9 +307,15 @@ def _export_csvs(res, tmp):
     # The `meta` sidecar embeds the invocation file path + sha (not analysis data), so it
     # is excluded from the byte oracle; the substantive CSVs (points/fit_params/derived)
     # carry no path and are compared byte-for-byte against the base-code goldens.
+    # 0.8.0 export contract: the '#' run-warning block (value-bearing tables of a warned run)
+    # and the new sibling tables (t_blocks, loops, capabilities, warnings.txt) are not part of
+    # the numeric oracle; the three golden tables' data lines are compared unchanged.
     from cryosweep_core.io.export import export_result
     outs = export_result(res, str(tmp / "e"))
-    return {kind: pathlib.Path(p).read_bytes() for kind, p in outs.items() if kind != "meta"}
+    keep = ("points", "fit_params", "derived")
+    return {kind: b"".join(ln for ln in pathlib.Path(p).read_bytes().splitlines(keepends=True)
+                           if not ln.startswith(b"#"))
+            for kind, p in outs.items() if kind in keep}
 
 
 # ---------------- oracle comparison: exact on structure, tolerant on floats ----------
@@ -294,14 +332,20 @@ def _export_csvs(res, tmp):
 # numbers get a tolerance, and a tight one. 1e-9 sits ~4 orders above the observed platform
 # spread and far below anything this project would want to miss: a real regression moves a
 # fitted parameter in its leading digits, not its fifteenth. The report markdown carries only
-# rounded values and stays an exact comparison; the PNG bytes remain pinned and version-skipped.
+# rounded values and stays an exact comparison; the PNG pixels remain pinned and version-skipped.
 _ORACLE_RTOL = 1e-9
+# CSV rows of the modified Curie-Weiss fit: an iterative solve whose sigma comes from a
+# finite-difference Jacobian drifts in the 9th digit between platforms (measured pair in
+# test_oracle_csv_tolerates_iterative_fit_drift_on_modified_rows_only). Still far below a
+# real regression, which moves a parameter in its leading digits.
+_ORACLE_RTOL_ITERATIVE = 1e-6
+_ITERATIVE_MODELS = ("curie_weiss_modified",)
 
 
-def _num_close(a, b) -> bool:
+def _num_close(a, b, rtol=_ORACLE_RTOL) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return a is b                       # bools are ints in Python; never tolerate
-    return bool(np.isclose(a, b, rtol=_ORACLE_RTOL, atol=0.0, equal_nan=True))
+    return bool(np.isclose(a, b, rtol=rtol, atol=0.0, equal_nan=True))
 
 
 def _assert_like_oracle(got, want, path="$"):
@@ -333,6 +377,7 @@ def _assert_csv_like_oracle(blob: bytes, golden: pathlib.Path, label: str):
     for r, (gl, wl) in enumerate(zip(got_rows, want_rows)):
         gc, wc = gl.split(","), wl.split(",")
         assert len(gc) == len(wc), f"{label} row {r}: {len(gc)} cells != {len(wc)}"
+        rtol = _ORACLE_RTOL_ITERATIVE if any(m in wc for m in _ITERATIVE_MODELS) else _ORACLE_RTOL
         for c, (g, w) in enumerate(zip(gc, wc)):
             if g == w:
                 continue
@@ -340,8 +385,8 @@ def _assert_csv_like_oracle(blob: bytes, golden: pathlib.Path, label: str):
                 gv, wv = float(g), float(w)
             except ValueError:
                 raise AssertionError(f"{label} row {r} col {c}: {g!r} != {w!r}") from None
-            assert _num_close(gv, wv), \
-                f"{label} row {r} col {c}: {g} != {w} (rtol {_ORACLE_RTOL})"
+            assert _num_close(gv, wv, rtol), \
+                f"{label} row {r} col {c}: {g} != {w} (rtol {rtol})"
 
 
 def test_oracle_comparison_tolerates_platform_ulps_but_not_regressions():
@@ -360,11 +405,34 @@ def test_oracle_comparison_tolerates_platform_ulps_but_not_regressions():
             _assert_like_oracle(bad, base)
 
 
+def test_oracle_csv_tolerates_iterative_fit_drift_on_modified_rows_only():
+    """The modified Curie-Weiss fit is an iterative least-squares solve, and its sigma comes
+    from a finite-difference Jacobian: platforms disagree in the 9th digit, not the 15th.
+    Measured on the first Linux CI run of the modified-fit CSV rows (2026-10-01):
+        8.998909818421354e-06  (macOS/Accelerate)  vs
+        8.99890977318397e-06   (Linux/OpenBLAS)    -> 5.0e-9 relative
+    Rows of that model get 1e-6; every other row keeps the 1e-9 above."""
+    import tempfile
+    head = "quantity,value,sigma,unit,model\n"
+    mac = head + "C,0.5,8.998909818421354e-06,K,curie_weiss_modified\n"
+    linux = head + "C,0.5,8.99890977318397e-06,K,curie_weiss_modified\n"
+    with tempfile.TemporaryDirectory() as d:
+        g = pathlib.Path(d) / "g.golden"
+        g.write_text(mac)
+        _assert_csv_like_oracle(linux.encode(), g, "derived")          # measured pair passes
+        with pytest.raises(AssertionError):                             # a 6th-digit move fails
+            _assert_csv_like_oracle(linux.replace("8.9989097", "8.9989597").encode(), g, "derived")
+        g.write_text(mac.replace("curie_weiss_modified", "curie_weiss"))
+        with pytest.raises(AssertionError):                             # plain rows stay at 1e-9
+            _assert_csv_like_oracle(linux.replace("curie_weiss_modified", "curie_weiss").encode(),
+                                    g, "derived")
+
+
 def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
     res = _analyze(FIX / "vsm_synth.dat")
     # JSON minus new keys
     got = _strip_new(res.data)
-    want = json.loads((ORACLE / "vsm_synth.result.json").read_text())
+    want = json.loads((ORACLE / "vsm_synth.result.json").read_text(encoding="utf-8"))
     _assert_like_oracle(json.loads(json.dumps(got, sort_keys=True)), want)
     # new keys ARE present (additive)
     assert set(res.data) >= set(_NEW_KEYS)
@@ -373,16 +441,16 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
         _assert_csv_like_oracle(blob, ORACLE / f"vsm_synth.{kind}.golden", kind)
     # report
     from cryosweep_core.reports import build_report
-    assert build_report(res)["markdown"] == (ORACLE / "vsm_synth.report.md").read_text()
+    assert build_report(res)["markdown"] == (ORACLE / "vsm_synth.report.md").read_text(encoding="utf-8")
     # PNGs (default style) for all 4 existing kinds.
-    # The PNG goldens are byte-pinned to the matplotlib THAT RENDERED THEM: 3.11.1 already
-    # changes the bytes of inverse_chi (measured 2026-09-01; numpy 2.4.6->2.5.2,
+    # The PNG goldens are pinned to the matplotlib THAT RENDERED THEM: one patch release
+    # already changes the PNG of inverse_chi (measured 2026-09-01; numpy 2.4.6->2.5.2,
     # pandas 3.0.3->3.0.5 and scipy 1.17.1->1.18.1 change nothing -- the numeric goldens
     # above hold). A fresh clone installs whatever matplotlib pip resolves, so on any other
     # version this block SKIPS rather than fails: the numeric oracle (JSON/CSV/report,
-    # asserted above) is the contract; the PNG bytes are a same-version regression pin.
+    # asserted above) is the contract; the PNG pixels are a same-version regression pin.
     import matplotlib
-    _GOLDEN_MPL = "3.11.0"
+    _GOLDEN_MPL = "3.11.2"   # regenerated 2026-12-07: inverse_chi fit-window band, 2 K-bin house style, axis-label subscripts, tick fonts
     if matplotlib.__version__ != _GOLDEN_MPL:
         pytest.skip(f"PNG goldens are pinned to matplotlib {_GOLDEN_MPL} "
                     f"(running {matplotlib.__version__}); numeric oracle already asserted")
@@ -390,17 +458,29 @@ def test_oracle_vsm_synth_json_csv_report_png(tmp_path):
     from cryosweep_core.plotting.render import render_kind
     from cryosweep_core.plotting.export import save_figure
     from cryosweep_core.plotting.spec import GlobalStyle, PlotSpec
+    # The comparison is of decoded pixels, not file bytes. The goldens were written on Windows;
+    # on Linux all four kinds render to identical pixels but different PNG bytes, because Pillow
+    # links a different zlib there and the IDAT stream compresses differently (measured: same
+    # chunks, same decompressed IDAT, 0 differing pixels; re-saving a golden's pixels reproduces
+    # each platform's bytes). So every kind is held, on every OS, to the same canvas size and the
+    # same RGBA value at every pixel; a change in the figure still fails, a change in the encoder
+    # alone does not.
+    from PIL import Image
     for k in VSM_KINDS:
         fig = render_kind(res, k, PlotSpec(), GlobalStyle())
         p = save_figure(fig, tmp_path / f"{k}.png", GlobalStyle())
         plt.close(fig)
-        assert p.read_bytes() == (ORACLE / f"vsm_synth.{k}.png").read_bytes(), k
+        with Image.open(p) as gi, Image.open(ORACLE / f"vsm_synth.{k}.png") as wi:
+            assert gi.size == wi.size, k
+            got, want = np.asarray(gi.convert("RGBA")), np.asarray(wi.convert("RGBA"))
+        assert got.shape == want.shape, k
+        assert np.array_equal(got, want), (k, int((got != want).any(axis=-1).sum()))
 
 
 def test_oracle_mpms_json_csv(tmp_path, mpms_real_path):
     res = _analyze(mpms_real_path, 500.0, 10.0)
     got = json.loads(json.dumps(_strip_new(res.data), sort_keys=True))
-    _assert_like_oracle(got, json.loads((ORACLE / "mpms.result.json").read_text()))
+    _assert_like_oracle(got, json.loads((ORACLE / "mpms.result.json").read_text(encoding="utf-8")))
     for kind, blob in _export_csvs(res, tmp_path).items():
         _assert_csv_like_oracle(blob, ORACLE / f"mpms.{kind}.golden", kind)
 

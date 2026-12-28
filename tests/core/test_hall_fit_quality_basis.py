@@ -86,8 +86,12 @@ def _write_tdep_three_pairs(tmp_path, name="fitbasis.dat", sd_split=30.0):
 
 
 def test_tempdep_fit_averages_r2_over_published_points_only(tmp_path):
+    # The odd-in-B scatter that makes r2 vary is, by construction, an odd part that is not
+    # linear in B -- which the KNOWN-ISSUES 57 gate would (rightly) withhold everywhere. This
+    # test is about the r2 basis, not linearity, so the linearity tolerance is opened wide.
     res = HallTempDepAnalyzer().analyze(load_dat(_write_tdep_three_pairs(tmp_path)),
-                                        RunConfig(hall={"hall_channel": 1, "thickness_mm": 0.1}))
+                                        RunConfig(hall={"hall_channel": 1, "thickness_mm": 0.1,
+                                                        "tdep_linearity_rel_tol": 1e6}))
     pts = res.data["points"]
     published = [p for p in pts if p["carrier_n"] is not None]
     declined = [p for p in pts if p["carrier_n"] is None]
@@ -179,11 +183,14 @@ def test_shipped_subset_is_capped_by_the_absent_fit_evidence():
     # (exit 0 -> 11). r2 is absent on all 130 of its points by construction (one +-pair per
     # temperature), so the old 1.0 default was certifying a fit that was never measured.
     # Confidence itself is unchanged: 73/130 resolved.
+    # 0.8.0-dev (time-gap guard): 76/146 -- ramp rows beside the file's two > 1800 s pauses
+    # are no longer lost to the far side of the pause, adding 16 grid temperatures (see
+    # test_example_hall_real).
     cfg = RunConfig.load(probe_override="hall_tdep")
     cfg.hall.hall_channel = 1
     cfg.hall.thickness_mm = 0.07
     res = analyze_file(load_dat(str(EXAMPLES / "hall_mixed_sweeps.dat")), cfg, _REG)
-    assert res.confidence == pytest.approx(73 / 130)
+    assert res.confidence == pytest.approx(76 / 146)
     assert res.confidence_parts["fit"] is None
     assert res.status == "low_confidence"
     assert "fit_quality_unavailable" in res.data["flags"]

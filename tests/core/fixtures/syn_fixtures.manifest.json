@@ -1,0 +1,48 @@
+{
+ "fixtures": {
+  "syn_film_hall": {
+   "bytes": 59253,
+   "rows": 529,
+   "sha256": "def16a56fbdc0b0471eea595923e0eff2fb73000a490f41b6d34f825ec5aa07a",
+   "truth_sha256": "5d5faa488f3d73b4cff441f32a41e038d02e0788bdaa3bdc719446d3a06181b0"
+  },
+  "syn_hall_comp2": {
+   "bytes": 65070,
+   "rows": 524,
+   "sha256": "9a3df8db1f4f67dd2d2cfd498849c059687a4d3d4d2383dea6711ade7658563e",
+   "truth_sha256": "c6df6ccb3b198c48f48d74f2d7e28b722151049365940166035720ebcdf39ab6"
+  },
+  "syn_hall_fm": {
+   "bytes": 162843,
+   "rows": 1315,
+   "sha256": "7e873a67d4c568c1a7d8e05b5530fc620f895b361f2ca8ce22ce392257d235c9",
+   "truth_sha256": "9cfc46ab3b26f4c523a7b915de2482da478f3e7bd5f9b3e561debd7af6da2fcd"
+  },
+  "syn_hall_repeat": {
+   "bytes": 81468,
+   "rows": 652,
+   "sha256": "f6d13751a0649a1bc2d2508efb357058f65479fa0f66537983ef1998d99f7536",
+   "truth_sha256": "97140701c6491ab8482307a30edd2dd7e658591a2e04c30aa1e0d97ffb46e52f"
+  },
+  "syn_mr_fm": {
+   "bytes": 169788,
+   "rows": 1373,
+   "sha256": "8fb75bf26f2c47e0f386b213da6f46930ca4bbfa1434ec70d7a8482f24d1b0ac",
+   "truth_sha256": "1db046bb0e7573ecac5a9412f774d47e45691caf4ec4143de30e0cd0eebebd7c"
+  },
+  "syn_vsm_detach": {
+   "bytes": 84282,
+   "rows": 1215,
+   "sha256": "c1620ea845776812e8d83ff3a1234297d2a36b6cd64d5311d626ec6b63a79da4",
+   "truth_sha256": "b9faa31da48b39d0cd0966c8cd260f9964ead50219d81f7df79c06cefa945eb0"
+  },
+  "syn_vsm_orient": {
+   "bytes": 109546,
+   "rows": 1606,
+   "sha256": "26341b459ac4a273e7b58371daa48ebc90cd30aba75cb70981345ed83aa72c04",
+   "truth_sha256": "7c561283216059324f05e07f208957414d4cd189a38797610073bd4d62e2d27f"
+  }
+ },
+ "generator_version": 2,
+ "total_bytes": 732250
+}

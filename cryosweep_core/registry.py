@@ -12,6 +12,16 @@ class Need:
     match_axes: tuple = ()
     required: bool = True
 
+@dataclass(frozen=True)
+class Observable:
+    """A measured column an analyzer reads (0.8.0, D14). `key` is the logical name from
+    io/columns.py; `units` is the unit that reader assigns -- None where the unit is read
+    from the column name per file (e.g. resistivity in Ohm-m, Ohm-cm or uOhm-cm)."""
+    key: str
+    units: str | None
+    probes: tuple = ()
+    description: str = ""
+
 @runtime_checkable
 class Detector(Protocol):
     key: str
@@ -38,13 +48,18 @@ class Registry:
     def get_fitmodel(self, key): return self._fitmodels.get(key)
     def fitmodels(self): return list(self._fitmodels.values())
     def observable_keys(self): return sorted(self._observables)
+    def get_observable(self, key): return self._observables.get(key)
+    def observables_for(self, probe):
+        return sorted(k for k, o in self._observables.items()
+                      if probe in (getattr(o, "probes", ()) or ()))
     def plotkind_keys(self): return sorted(self._plotkinds)
     def plot_kinds_for(self, probe):
         return [p for p in self._plotkinds.values() if p.probe == probe]
 
 def build_default_registry() -> Registry:
     from cryosweep_core.analyzers.builtins import (BUILTIN_DETECTORS, BUILTIN_ANALYZERS,
-                                              BUILTIN_FITMODELS, BUILTIN_PLOTKINDS)
+                                              BUILTIN_FITMODELS, BUILTIN_PLOTKINDS,
+                                              BUILTIN_OBSERVABLES)
     reg = Registry()
     for d in BUILTIN_DETECTORS:
         reg.register_detector(d)
@@ -54,4 +69,6 @@ def build_default_registry() -> Registry:
         reg.register_fitmodel(m)
     for p in BUILTIN_PLOTKINDS:
         reg.register_plotkind(p)
+    for o in BUILTIN_OBSERVABLES:
+        reg.register_observable(o)
     return reg

@@ -25,6 +25,24 @@ from cryosweep_core.analyzers.resistivity import ResistivityAnalyzer
 from cryosweep_core.fitting.transport import POWER_LAW_DECLINE_FLAGS, NO_FIT_LINE_FLAGS
 from cryosweep_core.io.export import export_result
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SC_EXAMPLE = str(ROOT / "examples/resistivity_superconductor.dat")
 
@@ -38,7 +56,10 @@ def test_unresolved_exponent_declines_on_the_shipped_example():
     """(1) sigma_n >= |n| -> not a measurement: flagged, and rho0 withheld."""
     _, b = _bridge1(SC_EXAMPLE)
     pl = b["power_law"]
-    assert pl["sigma"]["n"] >= abs(pl["params"]["n"])          # the condition itself
+    # 2026-11-14 (review D1): the declined numbers live under withheld; params are null
+    w = pl["withheld"]
+    assert w["sigma"]["n"] >= abs(w["params"]["n"])            # the condition itself
+    assert pl["params"]["n"] is None and pl["sigma"]["n"] is None
     assert "n_unresolved" in pl["quality_flags"]
     assert b["residual_rho"] is None, "a declined fit must not publish rho0"
 
@@ -47,7 +68,7 @@ def test_declined_fit_writes_blank_csv_cells_but_keeps_the_reason(tmp_path):
     """The CSV is the surface the owner publishes from: no bare number, reason retained."""
     r, _ = _bridge1(SC_EXAMPLE)
     out = export_result(r, str(tmp_path / "sc"), fmt="csv")
-    rows = {row["channel"]: row for row in csv.DictReader(open(out["derived"]))}
+    rows = {row["channel"]: row for row in _DR(open(out["derived"]))}
     r1 = rows["1"]
     assert r1["power_law_n"] == "" and r1["power_law_A"] == "" and r1["power_law_r2"] == ""
     assert r1["residual_rho_ohm_cm"] == ""

@@ -20,6 +20,7 @@ class ExportPlotsDialog(QDialog):
     def __init__(self, entries, style, default_dir, default_prefix, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Export plots")
+        self.setMinimumWidth(480)              # GUI review U1g: was ~252 px, paths unreadable
         root = QVBoxLayout(self)
 
         plots_box = QGroupBox("Plots")

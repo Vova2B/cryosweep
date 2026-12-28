@@ -29,6 +29,11 @@ def _run(width_mm=None, thickness_mm=0.07):
     cfg.hall.hall_channel = 1
     cfg.hall.thickness_mm = thickness_mm
     cfg.hall.longitudinal_channel = 2
+    # The example's +-9 T pair was measured cooling at +9 T and warming at -9 T, so by
+    # default every carrier density is withheld (pair_mixes_runs, KNOWN-ISSUES 57) and the
+    # summary has no published series to draw beside I and J. These tests are about I and
+    # J, so they accept the mixed pair explicitly.
+    cfg.hall.tdep_allow_mixed_pairs = True
     if width_mm is not None:
         cfg.geometry.width_mm = width_mm
     return analyze_file(load_dat(str(EXAMPLE)), cfg, _REG)
@@ -144,7 +149,9 @@ def test_j_t_kind_renders_the_flat_line_honestly():
     ys = np.concatenate([l.get_ydata() for ax in fig.axes for l in ax.lines
                          if l.get_gid() not in ("refline", "fit")])
     ys = ys[np.isfinite(ys)]
-    assert len(ys) >= 100
+    # >= 100 raw rows; the default tdep style role draws them averaged in 2 K bins
+    # (2026-11-14), which leaves a flat line flat
+    assert len(ys) >= 30
     assert (ys.max() - ys.min()) / ys.mean() < 1e-4       # flat, as measured — no variation
     plt.close(fig)
 

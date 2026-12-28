@@ -25,7 +25,8 @@ def test_render_for_hc_cp_over_t():
 def test_hc_overlays_all_fitted_models():
     res = _hc()
     n_ok = sum(1 for f in res.data["lowt_fits"] if f["ok"])
-    on = render_kind(res, "cp_over_t", PlotSpec(fit_line=True)).axes[0].lines
+    # D4: the default draws only the best fit; cp_fits="all" is the every-model figure
+    on = render_kind(res, "cp_over_t", PlotSpec(fit_line=True, cp_fits="all")).axes[0].lines
     off = render_kind(res, "cp_over_t", PlotSpec(fit_line=False)).axes[0].lines
     assert n_ok >= 1
     # count by gid, not by total-line arithmetic: each fit also draws a gid="fit-extrap"

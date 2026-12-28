@@ -4,7 +4,7 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 SYNTH = "tests/core/fixtures/hall_synth.dat"
 
 def _run(args):
-    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], cwd=REPO, capture_output=True, text=True)
+    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], cwd=REPO, capture_output=True, text=True, encoding="utf-8")
 
 def test_cli_hall_subcommand():
     p = _run(["hall", SYNTH, "--hall-channel", "1", "--thickness", "0.1",

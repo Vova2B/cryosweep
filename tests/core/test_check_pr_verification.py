@@ -47,9 +47,11 @@ def _xml(tmp_path, total=2368):
 
 def _run(tmp_path, body, *extra, head=HEAD):
     b = tmp_path / "body.md"
-    b.write_text(body, encoding="utf-8")
+    # newline="": write the body byte-for-byte. Text mode on Windows would turn every "\n"
+    # into "\r\n", so the CRLF body below became "\r\r\n" -- a blank line after every line.
+    b.write_text(body, encoding="utf-8", newline="")
     return subprocess.run([sys.executable, str(TOOL), str(b), "--head-sha", head, *extra],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
 
 
 def test_a_block_for_the_head_commit_passes(tmp_path):
@@ -169,17 +171,131 @@ def test_it_reads_what_suite_report_actually_emits(tmp_path):
     assert check.commit_state(b["commit"])[1] in ("clean", "dirty")
 
 
+def test_git_off_path_is_still_found_through_GIT(tmp_path, monkeypatch):
+    """Git for Windows can be installed without putting git on PATH; the commit line then
+    read "(not a git checkout)" in a perfectly good clone and the gate rejected the block."""
+    report = _load("suite_report")
+    fake = tmp_path / ("git.exe" if sys.platform == "win32" else "git")
+    fake.write_text("")
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+    monkeypatch.setenv("GIT", str(fake))
+    assert report._git_exe() == str(fake)
+
+
+def test_a_missing_git_is_named_as_such_not_as_a_missing_checkout(monkeypatch):
+    report = _load("suite_report")
+    monkeypatch.setattr(report, "_git_exe", lambda: None)
+    assert "git not found" in report._git_line()
+
+
 def test_every_copy_of_the_command_uses_the_ceiling_ci_enforces():
     """CONTRIBUTING told contributors `--max-skipped 215` while CI enforced 231 and a public
     checkout really skips 225: the documented command failed for anyone who ran it."""
     root = TOOLS.parent
-    ci = (root / ".github/workflows/ci.yml").read_text()
+    ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     enforced = set(__import__("re").findall(r"--max-skipped (\d+)", ci))
     assert len(enforced) == 1, enforced
     check = _load("check_pr_verification")
-    for name, text in (("CONTRIBUTING.md", (root / "CONTRIBUTING.md").read_text()),
+    for name, text in (("CONTRIBUTING.md",
+                        (root / "CONTRIBUTING.md").read_text(encoding="utf-8")),
                        ("PULL_REQUEST_TEMPLATE.md",
-                        (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text()),
+                        (root / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")),
                        ("check_pr_verification.HOW", check.HOW)):
         found = set(__import__("re").findall(r"--max-skipped (\d+)", text))
         assert found == enforced, f"{name} says {found}, CI enforces {enforced}"
+
+
+# ---- the release rule with keyed real-data runs (--require-real-data-keys) ---------------
+
+KEYED_RAN = "RAN (keyed fm_*) — 12 keyed ran, 0 keyed skipped; 230 other local-only skips"
+
+
+def test_a_release_accepts_the_full_real_data_run(tmp_path):
+    r = _run(tmp_path, _block(real="RAN — 0 local-only skips"), "--head-ref", "release-0.8.0")
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_release_accepts_a_keyed_run_covering_the_required_keys(tmp_path):
+    """Q1: a release proves THIS phase's keyed tests ran; the legacy corpus may skip."""
+    r = _run(tmp_path, _block(real=KEYED_RAN), "--head-ref", "release-0.8.0")
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_keyed_run_narrower_than_the_required_keys_fails_a_release(tmp_path):
+    narrow = KEYED_RAN.replace("(keyed fm_*)", "(keyed fm_alpha_*)")
+    r = _run(tmp_path, _block(real=narrow), "--head-ref", "release-0.8.0")
+    assert r.returncode == 1
+    assert "fm_*" in r.stderr
+
+
+def test_a_keyed_run_with_zero_keyed_tests_fails_a_release(tmp_path):
+    zero = "RAN (keyed fm_*) — 0 keyed ran, 0 keyed skipped; 230 other local-only skips"
+    r = _run(tmp_path, _block(real=zero), "--head-ref", "release-0.8.0")
+    assert r.returncode == 1
+
+
+def test_a_keyed_NOT_RUN_fails_a_release(tmp_path):
+    r = _run(tmp_path, _block(real="NOT RUN (keyed fm_*) — no keyed tests collected"),
+             "--head-ref", "release-0.8.0")
+    assert r.returncode == 1
+
+
+def test_a_line_merely_starting_with_RAN_is_not_a_real_data_run(tmp_path):
+    """The bare startswith("RAN") accepted anything; the rule now reads the emitted format."""
+    for real in ("RANDOM text", "RAN", "RAN (keyed fm_*)"):
+        r = _run(tmp_path, _block(real=real), "--head-ref", "release-0.8.0")
+        assert r.returncode == 1, real
+
+
+def test_the_pre_F0_keyed_note_passes_a_PR_but_never_a_release(tmp_path, monkeypatch):
+    """What suite_report emits in the data tree while no keyed module exists: a note, gates
+    PASS. An ordinary PR accepts it; a release still needs a RAN."""
+    report, check = _load("suite_report"), _load("check_pr_verification")
+    monkeypatch.setattr(report, "keyed_modules_present", lambda: False)
+    xml = tmp_path / "r.xml"
+    xml.write_text("<testsuites><testsuite>" + '<testcase name="t"/>' * 5
+                   + "</testsuite></testsuites>", encoding="utf-8")
+    stats = report.parse_junit(xml)
+    keyed = report.keyed_summary(stats, ["fm_*"])
+    assert report.keyed_gate_problems(keyed) == []
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report.emit_verify_block(stats, xml, gates_ok=True, keyed=keyed)
+    import re
+    body = re.sub(r"(?m)^- commit: .*$", f"- commit: {HEAD[:7]} (clean working tree)",
+                  out.getvalue())
+    assert "NOT RUN (keyed fm_*) — no keyed tests collected" in body
+    assert _run(tmp_path, body, "--head-ref", "feat/x", "--junit", str(xml)).returncode == 0
+    rel = _run(tmp_path, body, "--head-ref", "release-0.8.0", "--junit", str(xml))
+    assert rel.returncode == 1 and "real-data" in rel.stderr
+
+
+def test_keyed_lines_do_not_affect_an_ordinary_branch(tmp_path):
+    for real in (KEYED_RAN, "NOT RUN (keyed fm_*) — no keyed tests collected"):
+        r = _run(tmp_path, _block(real=real), "--head-ref", "feat/some-feature")
+        assert r.returncode == 0, r.stderr
+
+
+def test_the_release_rule_reads_the_required_keys_of_this_checkout():
+    check = _load("check_pr_verification")
+    assert check.required_keys() == ("fm_*",)
+    assert check.REQUIRED == ("commit", "suite", "real-data tests", "junit sha256", "gates")
+    assert check.HEADING == "### Verification — cryosweep test suite"
+
+
+def test_it_reads_the_keyed_line_suite_report_emits(tmp_path):
+    """Two tools, one format, for the keyed line too."""
+    report, check = _load("suite_report"), _load("check_pr_verification")
+    p = tmp_path / "k.xml"
+    case = ('<testcase classname="tests.core.test_realdata_fm_x" name="k{}"><properties>'
+            '<property name="real_data_key" value="fm_alpha_a"/></properties></testcase>')
+    p.write_text("<testsuites><testsuite>" + "".join(case.format(i) for i in range(3))
+                 + "</testsuite></testsuites>", encoding="utf-8")
+    stats = report.parse_junit(p)
+    keyed = report.keyed_summary(stats, ["fm_*"])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report.emit_verify_block(stats, p, gates_ok=True, keyed=keyed)
+    (b,) = check.parse_blocks(out.getvalue())
+    assert b["real-data tests"].startswith("RAN (keyed fm_*) — 3 keyed ran, 0 keyed skipped")
+    assert check.real_data_problem(b["real-data tests"], ("fm_*",)) is None

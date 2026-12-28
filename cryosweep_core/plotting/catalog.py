@@ -1,4 +1,5 @@
 from __future__ import annotations
+import dataclasses
 from dataclasses import dataclass
 from typing import Callable, Literal, TYPE_CHECKING
 
@@ -26,6 +27,21 @@ class Series:
     linestyle: str | None = None    # per-series line style override (VSM ramp split: ↑ solid, ↓ dashed)
     marker: str | None = None       # per-series marker override (channel -> marker, PQ-4)
     label_suffix: str = ""          # cosmetic legend suffix (direction arrows), spec-gated
+    # MR parts (0.8.0, PlotSpec.mr_parts): "raw" | "even" | "odd" | "headline" (MR(T): the
+    # common-field MR, even where separated) or None (not a part series). part_of groups the
+    # parts of one loop / one channel; part_tag: prefix the label "raw "/"even " when needed.
+    part: str | None = None
+    part_of: str | None = None
+    part_tag: bool = True
+    # R13 (even/odd parts): per point, True where the reading's time-reversal mirror is the
+    # return branch (a genuine remanent pair), False where it is the virgin curve; None =
+    # not known. paired_mask() derives it from the raw loop.
+    paired: list | None = None
+    # the analyzer's per-point pair source ("return" | "virgin" | "return_gap"), or None
+    pair_src: list | None = None
+    # per point: True where the analyzer flagged the pair's mirror as interpolated across the
+    # opposite branch's switching (both_pairs_interp_across_switch); None = nothing flagged
+    switch_interp: list | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +53,12 @@ class PlotKind:
     default_xscale: Literal["linear", "log"] = "linear"
     default_yscale: Literal["linear", "log"] = "linear"
     group_colored: bool = False
+    # declared style role (O6i G2): "tdep" | "field" | "auto" (infer from x label) | None
+    # (never restyle). Filled from STYLE_ROLES below; read it via style_role_for(key).
+    style_role: str | None = "auto"
+    # (rows, cols) of data panels in the default (row) layout; sizing.py stacks a row where
+    # the column is too narrow (figure request 5). Code-only, never persisted.
+    panels: tuple[int, int] = (1, 1)
 
 
 def series_label(result, series: Series) -> str:
@@ -46,11 +68,94 @@ def series_label(result, series: Series) -> str:
 
 
 def select_series(series_list, spec: "PlotSpec | None") -> list[Series]:
-    """curves=None -> default_on set; curves=[] -> none; curves=[keys] -> exactly those."""
+    """curves=None -> default_on set; curves=[] -> none; curves=[keys] -> exactly those.
+    Series carrying an MR `part` are chosen by PlotSpec.mr_parts instead (curves=None only;
+    explicit keys are honoured as given)."""
     if spec is None or spec.curves is None:
+        if any(s.part for s in series_list):
+            return select_mr_parts(series_list, _parts_of(spec),
+                                   getattr(spec, "mr_raw_fallback", False))
         return [s for s in series_list if s.default_on]
     keyset = set(spec.curves)
+    if any(s.part for s in series_list):
+        return _select_mr_curves(series_list, keyset, spec)
     return [s for s in series_list if s.key in keyset]
+
+
+def _select_mr_curves(series_list, keyset, spec):
+    """PlotSpec.curves on an MR figure (R9 round 6): a listed BASE key (the loop / channel key,
+    = a part series' part_of) selects that loop, and PlotSpec.mr_parts then picks its part; a
+    listed part key (`...:even`, `...:odd`, ...) is drawn as listed. Non-part series: by key."""
+    bases = {s.part_of for s in series_list if s.part and s.part_of in keyset}
+    explicit = {s.key for s in series_list
+                if s.part and s.key in keyset and s.key != s.part_of}
+    chosen = [s for s in series_list if s.part is None and s.key in keyset]
+    chosen += select_mr_parts([s for s in series_list if s.part and s.part_of in bases],
+                              _parts_of(spec),
+                              getattr(spec, "mr_raw_fallback", False))
+    have = {s.key for s in chosen}
+    chosen += [s for s in series_list if s.key in explicit and s.key not in have]
+    order = {s.key: i for i, s in enumerate(series_list)}
+    return sorted(chosen, key=lambda s: order.get(s.key, 0))
+
+
+def _parts_of(spec):
+    """The RESOLVED part token (mrmodel.catalog_parts: the deprecated "both" -> even+raw)."""
+    if spec is None:
+        return None
+    from cryosweep_core.plotting.mrmodel import catalog_parts
+    return catalog_parts(spec)
+
+
+def select_mr_parts(series_list, mode=None, raw_fallback=False) -> list[Series]:
+    """PlotSpec.mr_parts on the MR figures. "even" (None): the headline / even part. A loop
+    without an even part is NOT drawn when any loop has one (R9 round 6; the figure's note
+    names it) unless `raw_fallback`, which draws its raw loop hollow + dashed with a
+    "raw, no even part" label; a file with no separated loop draws its raw loops as before.
+    "raw": raw. "even+raw": even + raw, raw hollow (role two_point), each tagged. "odd": odd.
+    `mode` is a resolved token (mrmodel); the deprecated "both" is read as even+raw."""
+    from dataclasses import replace
+    mode = "even+raw" if mode == "both" else (mode or "even")
+    even_of = {s.part_of for s in series_list if s.part in ("even", "headline")}
+    head_of = {s.part_of for s in series_list if s.part == "headline"}
+    has_even = any(s.part == "even" for s in series_list)
+    keep = []
+    for s in series_list:
+        if s.part is None:
+            if s.default_on:
+                keep.append(s)
+            continue
+        if s.part == "raw_noeven":                    # MR(T): raw-basis points of a file
+            ok = mode == "even" and raw_fallback      # whose other loops have an even part
+        elif mode == "raw":
+            ok = s.part == "raw"
+        elif mode == "odd":
+            ok = s.part == "odd"
+        elif mode == "even+raw":
+            ok = s.part in ("raw", "even")
+        else:
+            ok = (s.part == "headline"
+                  or (s.part == "even" and s.part_of not in head_of)
+                  or (s.part == "raw" and s.part_of not in even_of
+                      and (not has_even or raw_fallback)))
+        if ok:
+            keep.append(s)
+    any_even = any(s.part in ("even", "headline") for s in keep)
+    out = []
+    for s in keep:
+        if mode == "even+raw" and s.part == "raw":
+            s = replace(s, role="two_point",
+                        label=("raw " + s.label) if s.part_tag else s.label)
+        elif mode == "even+raw" and s.part == "even" and s.part_tag:
+            s = replace(s, label="even " + s.label)
+        elif mode == "even" and (s.part == "raw_noeven"
+                                 or (s.part == "raw" and has_even)):
+            s = replace(s, role="two_point", linestyle="--",
+                        label="raw, no even part: " + s.label)
+        elif mode == "even" and s.part == "raw" and any_even and s.part_tag:
+            s = replace(s, label="raw " + s.label)
+        out.append(s)
+    return out
 
 
 def _arr(d, key):
@@ -261,16 +366,30 @@ def _mask_reciprocal_noise(inv_values, chi_values, floor):
             for c, v in zip(chi_values, inv_values)]
 
 
+_INVCHI_FIT_SERIES = (("cw_fit", "Curie-Weiss fit", "fit_curve"),
+                      ("cw_modified_fit", "modified CW", "fit_modified_curve"))
+
+
 def series_inverse_chi(result, field_unit="Oe"):
     floor = _chi_noise_floor(result)
     d = result.data or {}
     is_si = d.get("inv_chi_unit") == "mol/m^3"
     flat_chi = d.get("chi_molar_si" if is_si else "chi_molar_cgs") or []
-    return _vsm_series(
+    out = _vsm_series(
         result, "inv_chi", "1/χ",
         lambda b: _mask_reciprocal_noise(b.get("inv_chi") or [], b.get("chi") or [], floor),
         field_unit=field_unit,
         flat_y=lambda y: _mask_reciprocal_noise(y, flat_chi, floor))
+    # The stored fit curves (theta -> top of the data), role="fit" as heat capacity's de_fit,
+    # so a consumer of the series sees the same curves the figure and model_curves.csv carry.
+    # render_inverse_chi draws its fit lines from the result and never plots these as data.
+    if out:
+        for key, label, ckey in _INVCHI_FIT_SERIES:
+            c = d.get(ckey) or {}
+            x, y = c.get("t_grid") or [], c.get("inv_chi_fit") or []
+            if x and len(y) == len(x):
+                out.append(Series(key=key, label=label, x=list(x), y=list(y), role="fit"))
+    return out
 def series_vsm_moment_t(result, field_unit="Oe"):
     return _vsm_series(result, "moment_per_fu", "Moment", lambda b: b.get("moment") or [], field_unit=field_unit)
 
@@ -502,6 +621,9 @@ def series_resistivity_mr(result, field_unit="Oe"):
 
 def series_resistivity_mr_pct(result, field_unit="Oe"):
     # PQ-4 Task 8: same craft as series_resistivity_mr, around the rho0-normalisation.
+    # 0.8.0 (PlotSpec.mr_parts): beside the raw loop (unchanged key), a separated loop adds its
+    # branch-paired even part `<key>:even` (symmetrization.mr_percent on the main-branch
+    # fields) and odd part `<key>:odd` = O(B)/rho(0) x 100; select_mr_parts chooses.
     pairs = []
     bridges = (result.data or {}).get("bridges", [])
     multi = _multi_channel(bridges, "rho_h_curves")
@@ -509,23 +631,95 @@ def series_resistivity_mr_pct(result, field_unit="Oe"):
     for b in bridges:
         ch = b.get("channel")
         for c in b.get("rho_h_curves", []):
-            rho0 = c.get("rho_zero_field")
-            if rho0 is None or rho0 <= 0:                 # cannot normalize -> skip loop
-                continue
-            H = _arr(c, "field"); rho = _arr(c, "rho")
-            if H.size == 0 or rho.size != H.size:
-                continue
             key = f"b{ch}:H:{_held(c.get('held_temp_k'), '%.1f')}:{c.get('direction', 0)}"
             marker, sfx = _mr_craft(ch, c, multi)
             t = c.get("held_temp_k")
-            pairs.append((t if t is not None else float("inf"),
-                          Series(key=key,
-                                 label=f"{_chan_prefix(ch, multi)}{_held(t, '%.1f')} K",
-                                 x=(H * sc).tolist(), y=((rho - rho0) / rho0 * 100.0).tolist(),
-                                 group=f"Bridge {ch}", default_on=True,
-                                 marker=marker, label_suffix=sfx)))
+            tk = t if t is not None else float("inf")
+            label = f"{_chan_prefix(ch, multi)}{_held(t, '%.1f')} K"
+            rho0 = c.get("rho_zero_field")
+            H = _arr(c, "field"); rho = _arr(c, "rho")
+            if rho0 is not None and rho0 > 0 and H.size and rho.size == H.size:
+                pairs.append((tk, Series(key=key, label=label,
+                                         x=(H * sc).tolist(),
+                                         y=((rho - rho0) / rho0 * 100.0).tolist(),
+                                         group=f"Bridge {ch}", default_on=True,
+                                         marker=marker, label_suffix=sfx,
+                                         part="raw", part_of=key)))
+            s = c.get("symmetrization") or {}
+            F = _arr(s, "field")
+            if not s.get("applicable") or F.size == 0:
+                continue
+            src = s.get("pair_source") or []
+            pm = ([v == "return" for v in src] if len(src) == F.size   # the analyzer's pairing
+                  else paired_mask(H, F))                             # (pre-round-5 JSON)
+            mr = _arr(s, "mr_percent")
+            swf = _arr(s, "interp_across_switch_oe")
+            sw = (np.isin(F, swf).tolist() if swf.size else None)
+            if mr.size == F.size:
+                pairs.append((tk, Series(key=f"{key}:even", label=label, x=(F * sc).tolist(),
+                                         y=mr.tolist(), group=f"Bridge {ch}",
+                                         default_on=False, marker=marker,
+                                         part="even", part_of=key, paired=pm,
+                                         pair_src=(list(src) if len(src) == F.size
+                                                   else None), switch_interp=sw)))
+            odd, r0 = _arr(s, "rho_odd"), s.get("rho_zero_field")
+            if odd.size == F.size and r0:
+                pairs.append((tk, Series(key=f"{key}:odd", label=label, x=(F * sc).tolist(),
+                                         y=(odd / r0 * 100.0).tolist(), group=f"Bridge {ch}",
+                                         default_on=False, marker=marker,
+                                         part="odd", part_of=key, paired=pm,
+                                         pair_src=(list(src) if len(src) == F.size
+                                                   else None))))
     pairs.sort(key=lambda p: p[0])
     return [s for _, s in pairs]
+
+def paired_mask(H_raw, F):
+    """R13: per main-branch field F (Oe), True where the time-reversal mirror reading at -F
+    lies on the RETURN branch (a genuine remanent pair: down(+B) with return(-B) in the usual
+    protocol), False where only the virgin curve reaches -F. H_raw = the loop's fields in
+    acquisition order. Same run rule as the separation (5 % reversal threshold; the main run
+    spans >= 90 % of the field span). None when no main + return run is found."""
+    from cryosweep_core.plotting.fieldgrid import split_branches
+    H = np.asarray(H_raw, float)
+    H = H[np.isfinite(H)]
+    F = np.asarray(F, float)
+    if H.size < 3 or F.size == 0:
+        return None
+    span = float(H.max() - H.min())
+    runs = split_branches(H)
+    full = [i for i, r in enumerate(runs) if abs(H[r[-1]] - H[r[0]]) >= 0.9 * span]
+    if not full or full[0] + 1 >= len(runs):
+        return None
+    im = full[0]
+    post = np.concatenate([[runs[im][-1]], runs[im + 1]])
+    lo, hi = float(H[post].min()), float(H[post].max())
+    tol = 1e-3 * float(np.max(np.abs(H)))
+    return ((-F >= lo - tol) & (-F <= hi + tol)).tolist()
+
+
+def genuine_half(x, y, paired):
+    """(|B|, y) of the points whose pair is genuine (paired True; all B >= 0 when the mask is
+    unknown), ascending in |B|, and the sign of B they were measured at (+1 / -1)."""
+    x = np.asarray(x, float); y = np.asarray(y, float)
+    ok = (np.asarray(paired, bool) if paired is not None and len(paired) == x.size
+          else x >= 0)
+    ok &= np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    sign = -1.0 if x.size and np.sum(x < 0) > np.sum(x > 0) else 1.0
+    a = np.abs(x)
+    o = np.argsort(a, kind="stable")
+    return a[o], y[o], sign
+
+
+def mirror_half(b, y):
+    """R13 "mirrored": points measured at |B| = b >= 0 drawn at +b and mirrored to -b
+    (b = 0 once). Ascending in x."""
+    b = np.asarray(b, float); y = np.asarray(y, float)
+    o = np.argsort(b, kind="stable")
+    b, y = b[o], y[o]
+    nz = b > 0
+    return (np.concatenate([-b[nz][::-1], b]), np.concatenate([y[nz][::-1], y]))
+
 
 def series_resistivity_arrhenius(result, field_unit="Oe"):
     """log rho vs 1000/T (industry convention) for bridges the Arrhenius fit ran on —
@@ -551,27 +745,214 @@ def series_resistivity_arrhenius(result, field_unit="Oe"):
     return out
 
 
+def _no_even_reason(sym) -> str:
+    """Why a field loop has no even part, in a few words for the figure note."""
+    flags = set(sym.get("flags") or [])
+    if not sym.get("applicable"):
+        for f, txt in (("disabled_by_user", "separation switched off"),
+                       ("unipolar", "one field polarity only"),
+                       ("no_return_branch", "no return branch"),
+                       ("multiple_loops_in_group", "repeated loops in one group"),
+                       ("no_mirror_overlap", "no mirror readings")):
+            if f in flags:
+                return txt
+        return "not separated"
+    if "mr_nonpositive_declined" in flags:
+        return "drift-corrected reading not positive"
+    if "rho0_down_gap_at_zero" in flags:
+        return "gap around 0 T on the down branch"
+    if "rho0_down_no_bracket" in flags:
+        return "down branch does not cross 0 T"
+    if "rho0_unavailable" in flags and not any(
+            r.get("branch") == "return" for r in sym.get("rho0_readings") or []):
+        return "return branch does not reach 0 T"
+    return "no zero-field baseline"
+
+
+def mr_no_even_loops(result, kind_key):
+    """Loops a figure in "even" mode leaves out (R9 round 6): [(base key, channel, T, reason)]
+    for every loop without an even value in a result where another loop has one; [] when no
+    loop of the result has one (the raw figure is then drawn as before)."""
+    bridges = (result.data or {}).get("bridges", [])
+    rows, any_even = [], False
+    for b in bridges:
+        ch = b.get("channel")
+        for c in b.get("rho_h_curves", []):
+            s = c.get("symmetrization") or {}
+            if kind_key == "resistivity_mr_pct_t":
+                if c.get("mr_percent_at_common_field") is None or c.get("held_temp_k") is None:
+                    continue
+                has = c.get("mr_common_field_basis") == "even"
+                key = f"b{ch}:mrT"
+            else:
+                has = bool(s.get("applicable") and s.get("mr_percent"))
+                key = (f"b{ch}:H:{_held(c.get('held_temp_k'), '%.1f')}:"
+                       f"{c.get('direction', 0)}")
+            any_even = any_even or has
+            if not has:
+                rows.append((key, ch, c.get("held_temp_k"), _no_even_reason(s)))
+    return rows if any_even else []
+
+
+def mr_common_field_label(result):
+    """'|B| = 5 T' for the result's common MR field, or None (pre-0.8 JSON: MR at H_max)."""
+    bc = (result.data or {}).get("mr_common_field_T")
+    return None if bc is None else f"|B| = {bc:.3g} T"
+
+
 def series_resistivity_mr_pct_t(result, field_unit="Oe"):
-    """MR% at H_max vs temperature (spec D6): one point per grouped field loop (the widest-ramp
-    value per DQ-B, as surfaced by the analyzer), one series per channel, marker-by-channel when
-    multi-channel. Backed iff >=1 loop carries mr_percent_at_max_field."""
+    """MR% vs temperature (spec D6): one point per grouped field loop, one series per channel,
+    marker-by-channel when multi-channel. 0.8.0: the MR at the common field B_c
+    (mr_percent_at_common_field, even part where separated) -- `b{ch}:mrT`, part "headline" --
+    plus its parts at the same field: `:even` (separated loops only), `:raw`, `:odd`. A result
+    without a common field (pre-0.8 JSON) keeps MR at each loop's H_max."""
+    out = []
+    bridges = (result.data or {}).get("bridges", [])
+    multi = _multi_channel(bridges, "rho_h_curves")
+    field = mr_common_field_label(result)
+    for b in bridges:
+        ch = b.get("channel")
+        curves = [c for c in b.get("rho_h_curves", []) if c.get("held_temp_k") is not None]
+        mk = _CH_MARKERS.get(ch) if multi else None
+        pre = _chan_prefix(ch, multi)
+        if field is None:
+            pts = sorted((float(c["held_temp_k"]), float(c["mr_percent_at_max_field"]))
+                         for c in curves if c.get("mr_percent_at_max_field") is not None)
+            if pts:
+                out.append(Series(key=f"b{ch}:mrT", label=f"{pre}MR% @ H_max",
+                                  x=[p[0] for p in pts], y=[p[1] for p in pts],
+                                  group=f"Bridge {ch}", default_on=True, marker=mk))
+            continue
+
+        def _pts(key, only=None):
+            return sorted((float(c["held_temp_k"]), float(c[key])) for c in curves
+                          if c.get(key) is not None
+                          and (only is None or c.get("mr_common_field_basis") == only))
+        bases = {c.get("mr_common_field_basis") for c in curves
+                 if c.get("mr_percent_at_common_field") is not None}
+        # R9 round 6: where any loop has an even value the headline is even-only; the
+        # raw-basis temperatures are named by the figure note (or drawn by mr_raw_fallback)
+        head = _pts("mr_percent_at_common_field", "even" if "even" in bases else None)
+        tag = "even" if "even" in bases else "raw" if bases == {"raw"} else "?"
+        pid = f"b{ch}:mrT"
+        noeven = (_pts("mr_percent_at_common_field", "raw")
+                  if bases == {"even", "raw"} else [])
+        for key, part, pts, lab in (
+                (pid, "headline", head, f"{pre}MR ({tag})"),
+                (f"{pid}:raw_noeven", "raw_noeven", noeven, f"{pre}MR"),
+                (f"{pid}:even", "even", _pts("mr_percent_at_common_field", "even"),
+                 f"{pre}MR even"),
+                (f"{pid}:raw", "raw", _pts("mr_raw_percent_at_common_field"), f"{pre}MR raw"),
+                (f"{pid}:odd", "odd", _pts("mr_odd_percent_at_common_field"), f"{pre}odd part")):
+            if pts:
+                out.append(Series(key=key, label=lab, x=[p[0] for p in pts],
+                                  y=[p[1] for p in pts], group=f"Bridge {ch}",
+                                  default_on=(part == "headline"), marker=mk,
+                                  part=part, part_of=pid, part_tag=False))
+    return out
+
+def _even_mr_at(sym, b_oe):
+    """Even MR (%) at |B| = b_oe by the analyzer's common-field rule
+    (analyzers.resistivity._mr_even_at): the time-reversal pair(s) only -- main(s*b) with the
+    RETURN at -s*b, both pairs averaged on a closed loop -- never a virgin-paired value and
+    never a pair interpolated across a return gap. None when no genuine pair reaches b."""
+    from types import SimpleNamespace
+    from cryosweep_core.analyzers.field_symmetrization import FieldSymmetrization
+    from cryosweep_core.analyzers.resistivity import _mr_even_at as _scalar
+    if not sym.get("applicable") or not sym.get("mr_percent"):
+        return None
+    val, _pairing = _scalar(SimpleNamespace(symmetrization=FieldSymmetrization(**sym)),
+                            float(b_oe))
+    return val
+
+
+def series_mr_at_fields(result, fields_T, field_unit="Oe"):
+    """R14: MR(T) at each fixed field of `fields_T` (tesla) from the branch-paired even part,
+    one series per field (and channel). A loop that is not separated, has no rho(0), or does
+    not reach the field on both signs gives no point (declined, never extrapolated)."""
     out = []
     bridges = (result.data or {}).get("bridges", [])
     multi = _multi_channel(bridges, "rho_h_curves")
     for b in bridges:
         ch = b.get("channel")
-        pts = sorted((float(c["held_temp_k"]), float(c["mr_percent_at_max_field"]))
-                     for c in b.get("rho_h_curves", [])
-                     if c.get("mr_percent_at_max_field") is not None
-                     and c.get("held_temp_k") is not None)
-        if not pts:
-            continue
-        out.append(Series(key=f"b{ch}:mrT",
-                          label=f"{_chan_prefix(ch, multi)}MR% @ H_max",
-                          x=[p[0] for p in pts], y=[p[1] for p in pts],
-                          group=f"Bridge {ch}", default_on=True,
-                          marker=_CH_MARKERS.get(ch) if multi else None))
+        curves = [c for c in b.get("rho_h_curves", []) if c.get("held_temp_k") is not None]
+        mk = _CH_MARKERS.get(ch) if multi else None
+        pre = _chan_prefix(ch, multi)
+        for f in fields_T:
+            pts = []
+            for c in curves:
+                v = _even_mr_at(c.get("symmetrization") or {}, float(f) * OE_PER_T)
+                if v is not None:
+                    pts.append((float(c["held_temp_k"]), float(v)))
+            pts.sort()
+            if pts:
+                out.append(Series(key=f"b{ch}:mrT@{float(f):g}T",
+                                  label=f"{pre}|B| = {float(f):g} T",
+                                  x=[p[0] for p in pts], y=[p[1] for p in pts],
+                                  group=f"Bridge {ch}", default_on=True, marker=mk))
     return out
+
+
+#: Kohler x axis: B in tesla over rho(0) in micro-ohm cm (rho is stored in Ohm*cm)
+KOHLER_RHO_SCALE = 1e6
+
+
+def series_resistivity_kohler(result, field_unit="Oe", field_grid=None):
+    """R14 Kohler plot: even MR (%) against |B| / rho(0) at the fields whose time-reversal
+    pair is genuine (paired_mask: down(+B) with return(-B); never a virgin-paired point),
+    rho(0) the loop's even zero-field baseline (remanent pair by default), in
+    T / (micro-ohm cm). One series per loop (temperature); unseparated loops are left out.
+    R17: with `field_grid` ([[bmax_T, step_T], ...], the R11 grid) each loop's points are
+    averaged into the |B| bins of one grid built over all loops (native-step rule included),
+    each at its bin's mean measured |B|, before the division by rho(0)."""
+    pairs = []
+    rows = []
+    bridges = (result.data or {}).get("bridges", [])
+    multi = _multi_channel(bridges, "rho_h_curves")
+    for b in bridges:
+        ch = b.get("channel")
+        for c in b.get("rho_h_curves", []):
+            s = c.get("symmetrization") or {}
+            r0 = s.get("rho_zero_field")
+            F, mr = _arr(s, "field"), _arr(s, "mr_percent")
+            if not s.get("applicable") or not r0 or r0 <= 0 or not F.size or mr.size != F.size:
+                continue
+            src = s.get("pair_source") or []
+            ok = (np.array([v == "return" for v in src]) if len(src) == F.size
+                  else np.asarray(paired_mask(_arr(c, "field"), F) or (F >= 0), bool))
+            bs = np.unique(np.round(np.abs(F[ok]), 6))
+            bs = bs[bs > 0]
+            vals = [(b, _even_mr_at(s, b)) for b in bs]
+            vals = [(b, v) for b, v in vals if v is not None]
+            if len(vals) < 2:
+                continue
+            x = np.array([b for b, _ in vals]) / OE_PER_T
+            y = np.array([v for _, v in vals])
+            keep = x > 0
+            rows.append((ch, c, r0, x[keep], y[keep]))
+    centres = None
+    if field_grid and rows:
+        from cryosweep_core.plotting import fieldgrid as fg
+        bmax = max(float(np.max(x)) for *_r, x, _y in rows)
+        centres, notes = fg.build_grid(field_grid, bmax, [x for *_r, x, _y in rows])
+        fg.warn(notes)
+    for ch, c, r0, x, y in rows:
+        if centres is not None:
+            from cryosweep_core.plotting import fieldgrid as fg
+            x, y, _spread = fg.bin_on_grid(x, y, centres)
+            o = np.argsort(x, kind="stable")
+            x, y = x[o], y[o]
+        t = c.get("held_temp_k")
+        marker, _sfx = _mr_craft(ch, c, multi)
+        key = f"b{ch}:K:{_held(t, '%.1f')}:{c.get('direction', 0)}"
+        pairs.append((t if t is not None else float("inf"),
+                      Series(key=key, label=f"{_chan_prefix(ch, multi)}{_held(t, '%.1f')} K",
+                             x=(x / (r0 * KOHLER_RHO_SCALE)).tolist(),
+                             y=y.tolist(), group=f"Bridge {ch}", default_on=True,
+                             marker=marker)))
+    pairs.sort(key=lambda p: p[0])
+    return [s for _, s in pairs]
+
 
 # ---- Hall ----
 def _hall_points(result, ykey):
@@ -643,52 +1024,171 @@ def series_hall_r2_t(result, field_unit="Oe"):
                    x=[p["temperature"] for p in pts], y=[p["r2"] for p in pts], default_on=True)]
 
 # ---- Hall field-sweep curves (SP-2) ----
+def hall_point_tag(p, points) -> str:
+    """Series key/group suffix for one Hall field-sweep point: "<T>K", or "<T>K#<n>" when
+    `points` holds more than one point at that temperature (repeated loop instances, n =
+    loop_index + 1). Single-instance results keep the historical "<T>K" strings exactly.
+    The render layer looks points up by the same tag, so the two must stay in step."""
+    T = p["temperature"]
+    if sum(1 for q in points if q.get("temperature") == T) <= 1:
+        return f"{T}K"
+    return f"{T}K#{int(p.get('loop_index') or 0) + 1}"
+
+
+def hall_point_label(p, points) -> str:
+    """Legend text: "<T> K", plus "#n (t = x h)" on a repeated-loop instance."""
+    T = p["temperature"]
+    if sum(1 for q in points if q.get("temperature") == T) <= 1:
+        return f"{T} K"
+    t = p.get("t_start_h")
+    when = f" (t = {t:.1f} h)" if t is not None else ""
+    return f"{T} K #{int(p.get('loop_index') or 0) + 1}{when}"
+
+
+def _hall_sorted(points, pred):
+    return sorted((p for p in points if pred(p)),
+                  key=lambda p: (p["temperature"], p.get("loop_index") or 0))
+
+
 def series_hall_rxy_vs_B(result, field_unit="Oe"):
-    """Raw measured R_xy across the full signed field sweep — one Series per held T."""
-    pts = [p for p in (result.data or {}).get("points", []) if p.get("field_raw_T")]
+    """Raw measured R_xy across the full signed field sweep — one Series per loop instance
+    (one per held T unless a temperature was measured more than once)."""
+    allp = (result.data or {}).get("points", [])
     out = []
-    for p in sorted(pts, key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"raw:{T}K", label=f"{T} K",
+    for p in _hall_sorted(allp, lambda p: p.get("field_raw_T")):
+        tag = hall_point_tag(p, allp)
+        out.append(Series(key=f"raw:{tag}", label=hall_point_label(p, allp),
                           x=list(p["field_raw_T"]), y=list(p["R_xy_raw"]),
-                          group=f"{T}K", default_on=True))
+                          group=tag, default_on=True))
     return out
 
 def series_hall_asym_vs_B(result, field_unit="Oe"):
-    """Antisymmetrized R_asym vs |B| — one Series per held T (fit line added in render)."""
-    pts = [p for p in (result.data or {}).get("points", []) if p.get("field_asym_T")]
+    """Antisymmetrized R_asym vs |B| — one Series per loop instance (fit line added in render)."""
+    allp = (result.data or {}).get("points", [])
     out = []
-    for p in sorted(pts, key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"asym:{T}K", label=f"{T} K",
+    for p in _hall_sorted(allp, lambda p: p.get("field_asym_T")):
+        tag = hall_point_tag(p, allp)
+        out.append(Series(key=f"asym:{tag}", label=hall_point_label(p, allp),
                           x=list(p["field_asym_T"]), y=list(p["R_asym"]),
-                          group=f"{T}K", default_on=True))
+                          group=tag, default_on=True))
     return out
 
 def series_hall_raw_vs_asym(result, field_unit="Oe"):
     """Per T vs |B|: raw +B branch, raw -B branch (reflected), and R_asym. Branch
     separation = the even-in-H R_xx admixture that antisymmetrization removes."""
-    pts = [p for p in (result.data or {}).get("points", [])
-           if p.get("field_asym_T") and p.get("field_raw_T")]
+    allp = (result.data or {}).get("points", [])
     out = []
-    for p in sorted(pts, key=lambda p: p["temperature"]):
-        T = p["temperature"]
+    for p in _hall_sorted(allp, lambda p: p.get("field_asym_T") and p.get("field_raw_T")):
+        tag = hall_point_tag(p, allp)
+        lab = hall_point_label(p, allp)
         pos_x = [b for b in p["field_raw_T"] if b > 0]
         pos_y = [r for b, r in zip(p["field_raw_T"], p["R_xy_raw"]) if b > 0]
         neg_x = [-b for b in p["field_raw_T"] if b < 0]
         neg_y = [r for b, r in zip(p["field_raw_T"], p["R_xy_raw"]) if b < 0]
         if pos_x:
-            out.append(Series(key=f"rawpos:{T}K", label=f"R_xy(+B) {T} K",
-                              x=pos_x, y=pos_y, group=f"{T}K", default_on=True,
+            out.append(Series(key=f"rawpos:{tag}", label=f"R_xy(+B) {lab}",
+                              x=pos_x, y=pos_y, group=tag, default_on=True,
                               role="R_xy(+B)"))
         if neg_x:
-            out.append(Series(key=f"rawneg:{T}K", label=f"R_xy(−B) {T} K",
-                              x=neg_x, y=neg_y, group=f"{T}K", default_on=True,
+            out.append(Series(key=f"rawneg:{tag}", label=f"R_xy(−B) {lab}",
+                              x=neg_x, y=neg_y, group=tag, default_on=True,
                               role="R_xy(−B)"))
-        out.append(Series(key=f"asym:{T}K", label=f"R_asym {T} K",
+        out.append(Series(key=f"asym:{tag}", label=f"R_asym {lab}",
                           x=list(p["field_asym_T"]), y=list(p["R_asym"]),
-                          group=f"{T}K", default_on=True,
+                          group=tag, default_on=True,
                           role="R_asym"))
+    return out
+
+# ---- Hall: branch-resolved anomalous Hall (HallCfg.ahe_branch) ----
+# Every value read here was already decline-gated by the analyzer: a withheld value is None
+# and is skipped, never drawn. Fit and step are separate estimators and stay separate
+# series. The window spread is a report column, never a yerr: yerr is sigma only.
+_OHM_M_TO_UOHM_CM = 1e8
+
+def _ahe_points(result):
+    return sorted((p for p in (result.data or {}).get("points", []) if p.get("ahe")),
+                  key=lambda p: p["temperature"])
+
+def ahe_scale(result):
+    """(prefix, field suffix, factor, unit) for AHE magnitudes: rho in uOhm*cm when any
+    temperature published a thickness-scaled value, else R in Ohm (no thickness)."""
+    if any(p["ahe"].get(k) is not None for p in _ahe_points(result)
+           for k in ("rho_ahe_ohm_m", "rho_ahe_step_ohm_m")):
+        return "ρ_AHE", "rho", _OHM_M_TO_UOHM_CM, "µΩ·cm"
+    return "R_AHE", "R", 1.0, "Ω"
+
+def _ahe_value_series(pts, key, label, vkey, skey, factor, default_on=True, role=None):
+    rows = [(p["temperature"], p["ahe"][vkey], p["ahe"].get(skey)) for p in pts
+            if p["ahe"].get(vkey) is not None]
+    if not rows:
+        return []
+    yerr = [s * factor if s is not None else 0.0 for _, _, s in rows]
+    return [Series(key=key, label=label, x=[r[0] for r in rows], y=[r[1] * factor for r in rows],
+                   yerr=yerr, default_on=default_on, role=role)]
+
+def series_hall_ahe_loop(result, field_unit="Oe"):
+    """Per T: the branch-paired down curve rho_down(B) = [R_down(B) - R_up(-B)]/2 vs signed
+    B (Ohm), virgin-derived readings hollow. The up curve -rho_down(-B) is its mirror image,
+    not independent data, so it is offered but off by default."""
+    out = []
+    for p in _ahe_points(result):
+        d = p["ahe"].get("down") or {}
+        B, R = d.get("field_T") or [], d.get("R_xy_asym_ohm") or []
+        if len(B) < 2:
+            continue
+        T = p["temperature"]
+        out.append(Series(key=f"down:{T}K", label=f"{T} K", x=list(B), y=list(R),
+                          group=f"{T}K", default_on=True,
+                          open_mask=list(d.get("virgin_derived") or [False] * len(B))))
+        out.append(Series(key=f"up_mirror:{T}K", label=f"{T} K up (mirror)",
+                          x=[-b for b in reversed(B)], y=[-r for r in reversed(R)],
+                          group=f"{T}K", default_on=False, linestyle="--"))
+    return out
+
+def series_hall_ahe_t(result, field_unit="Oe"):
+    """The anomalous term vs T from both estimators, each with its own sigma: the high-field
+    fit and the step across -H_c. The scan (largest significant step over trial reversal
+    fields) is a diagnostic, off by default."""
+    pts = _ahe_points(result)
+    if not pts:
+        return []
+    name, base, f, _unit = ahe_scale(result)
+    if base == "rho":
+        keys = [("rho_ahe_ohm_m", "rho_ahe_sigma_ohm_m"),
+                ("rho_ahe_step_ohm_m", "rho_ahe_step_sigma_ohm_m"),
+                ("rho_ahe_step_scan_ohm_m", "rho_ahe_step_scan_sigma_ohm_m")]
+    else:
+        keys = [("R_ahe_ohm", "R_ahe_sigma_ohm"), ("R_ahe_step_ohm", "R_ahe_step_sigma_ohm"),
+                ("R_ahe_step_scan_ohm", "R_ahe_step_scan_sigma_ohm")]
+    return (_ahe_value_series(pts, "fit", f"{name} (high-field fit)", *keys[0], f)
+            + _ahe_value_series(pts, "step", f"{name} (step at −H_c)", *keys[1], f)
+            + _ahe_value_series(pts, "scan", f"{name} (step scan, diagnostic)", *keys[2], f,
+                                default_on=False, role="two_point"))
+
+def series_hall_ahe_hc_t(result, field_unit="Oe"):
+    """Coercive field vs T as a positive magnitude: the down branch's zero crossing (with
+    sigma), the switch detected on the raw down sweep, and the H_c the analysis used."""
+    pts = _ahe_points(result)
+    if not pts:
+        return []
+    out = []
+    cf = [(p["temperature"], -p["ahe"]["down"]["coercive_field_T"],
+           p["ahe"]["down"].get("coercive_field_sigma_T"))
+          for p in pts if (p["ahe"].get("down") or {}).get("coercive_field_T") is not None]
+    if cf:
+        out.append(Series(key="coercive_field", label="H_c (zero crossing of ρ_down)",
+                          x=[c[0] for c in cf], y=[c[1] for c in cf],
+                          yerr=[c[2] if c[2] is not None else 0.0 for c in cf]))
+    det = [(p["temperature"], p["ahe"]["hc_detected_T"]) for p in pts
+           if p["ahe"].get("hc_detected_T") is not None]
+    if det:
+        out.append(Series(key="hc_detected", label="H_c (switch in the raw down sweep)",
+                          x=[d[0] for d in det], y=[d[1] for d in det], role="two_point"))
+    used = [(p["temperature"], p["ahe"]["hc_T"]) for p in pts
+            if p["ahe"].get("hc_T") is not None]
+    if used:
+        out.append(Series(key="hc_used", label="H_c used by the analysis",
+                          x=[u[0] for u in used], y=[u[1] for u in used], default_on=False))
     return out
 
 # ---- Heat capacity ----
@@ -974,22 +1474,22 @@ def series_hall_two_panel(result, field_unit="Oe"):
     if not has_rho and not has_rxxb:
         return []
     out = []
-    for p in sorted([p for p in pts if p.get("field_raw_T")], key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"rxy:{T}K", label=f"{T} K",
+    for p in _hall_sorted(pts, lambda p: p.get("field_raw_T")):
+        tag = hall_point_tag(p, pts)
+        out.append(Series(key=f"rxy:{tag}", label=hall_point_label(p, pts),
                           x=list(p["field_raw_T"]), y=list(p["R_xy_raw"]),
-                          group=f"{T}K", default_on=True))
+                          group=tag, default_on=True))
     rho_pts = sorted([p for p in pts if p.get("rho_xx") is not None],
                      key=lambda p: p["temperature"])
     if rho_pts:
         out.append(Series(key="rhoxx", label="ρ_xx",
                           x=[p["temperature"] for p in rho_pts],
                           y=[p["rho_xx"] for p in rho_pts], default_on=True))
-    for p in sorted([p for p in pts if p.get("R_xx_raw")], key=lambda p: p["temperature"]):
-        T = p["temperature"]
-        out.append(Series(key=f"rxxb:{T}K", label=f"{T} K",
+    for p in _hall_sorted(pts, lambda p: p.get("R_xx_raw")):
+        tag = hall_point_tag(p, pts)
+        out.append(Series(key=f"rxxb:{tag}", label=hall_point_label(p, pts),
                           x=list(p["field_rxx_T"]), y=list(p["R_xx_raw"]),
-                          group=f"{T}K", default_on=True, role="rxx_b"))
+                          group=tag, default_on=True, role="rxx_b"))
     return out
 
 
@@ -1421,11 +1921,13 @@ BUILTIN_PLOTKINDS = [
     PlotKind("vsm_moment_t", "Moment vs T", "vsm", series_vsm_moment_t),
     PlotKind("vsm_chi_t", "χ vs T", "vsm", series_vsm_chi_t),
     PlotKind("vsm_chi_t_product", "χT vs T", "vsm", series_vsm_chi_t_product),
-    PlotKind("vsm_mh", "M vs H", "vsm", series_vsm_mh),
+    PlotKind("vsm_mh", "M vs H", "vsm", series_vsm_mh, panels=(1, 2)),
     PlotKind("resistivity_rho_t", "ρ vs T", "resistivity", series_resistivity_rho_t),
     PlotKind("resistivity_mr", "ρ vs H (MR)", "resistivity", series_resistivity_mr),
     PlotKind("resistivity_mr_pct", "MR % vs H", "resistivity", series_resistivity_mr_pct),
     PlotKind("resistivity_mr_pct_t", "MR % vs T", "resistivity", series_resistivity_mr_pct_t),
+    PlotKind("resistivity_kohler", "Kohler plot (MR vs B/ρ₀)", "resistivity",
+             series_resistivity_kohler),
     PlotKind("resistivity_arrhenius", "Arrhenius ρ vs 1000/T", "resistivity",
              series_resistivity_arrhenius, default_yscale="log"),
     PlotKind("resistivity_rho_t2", "ρ vs T²", "resistivity", series_resistivity_rho_t2),
@@ -1437,8 +1939,12 @@ BUILTIN_PLOTKINDS = [
     PlotKind("hall_asym_vs_B", "R_asym vs |B|", "hall", series_hall_asym_vs_B),
     PlotKind("hall_raw_vs_asym", "Antisymmetrization", "hall", series_hall_raw_vs_asym,
              group_colored=True),
-    PlotKind("hall_two_panel", "Hall | Longitudinal", "hall", series_hall_two_panel),
+    PlotKind("hall_two_panel", "Hall | Longitudinal", "hall", series_hall_two_panel,
+             panels=(1, 2)),
     PlotKind("hall_rh_n_twin", "R_H + carrier n vs T", "hall", series_hall_rh_n_twin),
+    PlotKind("hall_ahe_loop", "AHE: ρ_down vs B (branch-paired)", "hall", series_hall_ahe_loop),
+    PlotKind("hall_ahe_t", "AHE vs T (fit | step)", "hall", series_hall_ahe_t),
+    PlotKind("hall_ahe_hc_t", "AHE: coercive field vs T", "hall", series_hall_ahe_hc_t),
     PlotKind("cp_over_t", "Cp/T (low-T) vs T²", "heatcapacity", series_cp_over_t),
     PlotKind("hc_c_over_t_linear", "Cp/T vs T (low-T)", "heatcapacity", series_hc_c_over_t_linear),
     PlotKind("cp_vs_t", "Cp vs T (full range)", "heatcapacity", series_cp_vs_t),
@@ -1490,6 +1996,44 @@ BUILTIN_PLOTKINDS = [
              default_yscale="log"),
 ]
 
+# ---- declared style roles (O6i G2, 2026-11-15) ----
+# Which style role a kind's data series get (roles.py): "tdep" (x is temperature), "field"
+# (x is field; density picks loop vs sparse), None (never restyle), "auto" (absent here:
+# infer from the x label). Precedence, owner B4a: declared > label inference > renderer
+# hint. The declared role applies to every axes with an x label (or sharing x with one);
+# unlabelled orphan axes (insets drawn as figure axes) keep inference/hint.
+# The table equals today's inference on every kind a shipped example backs (listed by
+# tools/style_roles_table.py). Kinds where inference finds no role (T^2, 1000/T, |B| axes) and
+# kinds no example backs stay "auto" until the owner decides from the preview sheet.
+_TDEP_KINDS = (
+    "inverse_chi", "vsm_moment_t", "vsm_chi_t", "vsm_chi_t_product",
+    "resistivity_rho_t", "resistivity_mr_pct_t",
+    "hc_c_over_t_linear", "cp_vs_t", "hc_entropy_vs_t", "hc_full_cp_t",
+    "hall_rh_t", "hall_n_t", "hall_r2_t", "hall_rh_n_twin",
+    "hall_tdep_RH_T", "hall_tdep_n_T", "hall_tdep_interp_RT", "hall_tdep_rh_n_twin",
+    "acms_chi_t", "acms_chi_prime_t", "acms_chi_dprime_t", "acms_mdc_t",
+    "tto_summary_t", "tto_kappa_t", "tto_seebeck_t", "tto_zt_t", "tto_wf_t", "tto_lorenz_t",
+)
+_FIELD_KINDS = (
+    "vsm_mh", "resistivity_mr", "resistivity_mr_pct", "hall_rxy_vs_B",
+    "hall_asym_vs_B",      # owner pick (R9 round 7): sparse |B| sweeps get open markers
+    "hall_tdep_asym_vs_B", "hc_gamma_vs_field", "hc_thetaD_vs_field",
+)
+# Never restyled (owner, 2026-11-15): marker SHAPE means +B / -B / antisym here, and as a
+# dense field sweep the loop role would strip the markers.
+_NO_ROLE_KINDS = ("hall_raw_vs_asym",)
+STYLE_ROLES: dict[str, str | None] = {**{k: "tdep" for k in _TDEP_KINDS},
+                                      **{k: "field" for k in _FIELD_KINDS},
+                                      **{k: None for k in _NO_ROLE_KINDS}}
+BUILTIN_PLOTKINDS = [dataclasses.replace(k, style_role=STYLE_ROLES[k.key])
+                     if k.key in STYLE_ROLES else k for k in BUILTIN_PLOTKINDS]
+
+
+def style_role_for(key) -> str | None:
+    """The declared style role of a kind key ("auto" when it declares none)."""
+    return STYLE_ROLES.get(key, "auto")
+
+
 # ---- get_kind lookup (Task 7 C1) ----
 _BY_KEY = {k.key: k for k in BUILTIN_PLOTKINDS}
 def get_kind(key):
@@ -1509,6 +2053,43 @@ class OverlayFile:
     colour: str | None = None
 
 
+_COMPARE_FILE_MAX = 20       # characters kept of a file's name in a compare-mode label
+_COMPARE_SEPS = "_- ."
+
+
+def _strip_ext(name: str) -> str:
+    stem, dot, ext = str(name).rpartition(".")
+    return stem if dot and stem and 0 < len(ext) <= 4 and ext.isalnum() else str(name)
+
+
+def compare_label(file_label: str, series_label: str, all_files=None) -> str:
+    """Compare-mode label "file · series", with the file part short: no extension, the
+    prefix / suffix every overlaid file shares removed (at a separator), and at most
+    `_COMPARE_FILE_MAX` characters (a middle ellipsis). The full names stay in the table."""
+    names = [_strip_ext(f) for f in (all_files or [file_label])]
+    me = _strip_ext(file_label)
+    if len(set(names)) > 1:
+        pre = 0
+        while all(len(n) > pre for n in names) and len({n[pre] for n in names}) == 1:
+            pre += 1
+        while pre > 0 and names[0][pre - 1] not in _COMPARE_SEPS:
+            pre -= 1                             # cut at a separator, not mid-token
+        rest = [n[pre:] for n in names]
+        suf = 0
+        while all(len(n) > suf for n in rest) and len({n[len(n) - 1 - suf] for n in rest}) == 1:
+            suf += 1
+        while suf > 0 and rest[0][len(rest[0]) - suf] not in _COMPARE_SEPS:
+            suf -= 1
+        short = me[pre:len(me) - suf] if suf else me[pre:]
+        short = short.strip(_COMPARE_SEPS)
+        if short:
+            me = short
+    if len(me) > _COMPARE_FILE_MAX:
+        keep = _COMPARE_FILE_MAX - 1
+        me = me[:(keep + 1) // 2] + "…" + me[len(me) - keep // 2:]
+    return f"{me} · {series_label}"
+
+
 def overlay_series(kind, results, overlay, field_unit="Oe") -> list[Series]:
     """File-qualified union of a kind's series across overlaid results (feeds the file-grouped checklist).
     Effective key = f'{file_id}::{raw_key}'; group = file label.
@@ -1518,6 +2099,7 @@ def overlay_series(kind, results, overlay, field_unit="Oe") -> list[Series]:
     out = []
     for r, of in zip(results, overlay):
         for s in kind.series(r, field_unit=field_unit):
-            out.append(Series(key=f"{of.file_id}::{s.key}", label=f"{of.label} · {s.label}",
-                              x=s.x, y=s.y, group=of.label, default_on=s.default_on))
+            out.append(Series(key=f"{of.file_id}::{s.key}", label=compare_label(of.label, s.label, [o.label for o in overlay]),
+                              x=s.x, y=s.y, group=of.label, default_on=s.default_on,
+                              role=s.role))
     return out

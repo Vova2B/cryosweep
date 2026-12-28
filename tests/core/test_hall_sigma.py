@@ -226,9 +226,8 @@ def test_synth_std_fixture_antisym_and_2point_closed_forms():
     p30 = pts[30.0]                       # 3 antisym pairs at B = 2/4/6 T
     assert p30["antisym_points"] == 3
     # residual sigma: exact-line fit -> float noise (measured < 1e-10 Ohm/T against a
-    # 6e-4 slope), which since the residual-sigma floor is None with sigma_degenerate as
-    # its reason rather than a tiny number that would read as maximal resolution
-    assert p30["slope_sigma_ohm_per_T"] is None
+    # 6e-4 slope), published with the sigma_degenerate flag (owner decision Q6, 2026-11-14)
+    assert p30["slope_sigma_ohm_per_T"] is not None and p30["slope_sigma_ohm_per_T"] < 1e-9
     assert p30["sigma_degenerate"] is True and p30["sigma_zero_dof"] is False
     # instrument sigma closed form: 2.5e-4 Ohm/T (see make_hall_tdep_std.py)
     assert p30["slope_sigma_instrument_ohm_per_T"] == pytest.approx(2.5e-4, rel=1e-6)

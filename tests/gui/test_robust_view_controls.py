@@ -8,10 +8,14 @@ from cryosweep_core.plotting.catalog import BUILTIN_PLOTKINDS
 
 _KIND = {k.key: k for k in BUILTIN_PLOTKINDS}["resistivity_rho_t"]
 
-def test_axisstrip_has_robust_view_checkbox_default_checked(qapp):
+def test_axisstrip_has_robust_view_checkbox_default_unchecked(qapp):
+    # robust view is off by default since 2026-11-14 (owner); the box shows the shipped
+    # default when the spec leaves it unset
     spec = PlotSpec()
     strip = AxisStrip(series=[], spec=spec, kind=_KIND)
-    assert strip._robust_cb.isChecked()
+    assert not strip._robust_cb.isChecked()
+    strip._robust_cb.setChecked(True)
+    assert spec.robust_view is True
     strip._robust_cb.setChecked(False)
     assert spec.robust_view is False
 

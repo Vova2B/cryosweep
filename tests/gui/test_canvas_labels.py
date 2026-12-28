@@ -31,9 +31,10 @@ def test_save_plot_exports_at_export_dpi(qapp, tmp_path):
     assert w > 1000          # exported at GlobalStyle.dpi (300), not the 100 screen dpi
 
 
-def test_save_plot_keeps_dense_legend_canvas_growth(qapp, tmp_path):
-    # A >11-entry legend relocates outside-right and grows the canvas at render time;
-    # the export resize back to width_mm must keep that extra width or the axes squish again.
+def test_save_plot_keeps_the_requested_size_with_a_dense_legend(qapp, tmp_path):
+    # 18 MR curves = an ordered (temperature) family: one colourbar instead of an 18-entry
+    # legend, and the export is exactly width_mm -- the canvas never grows for a key
+    # (owner decision 2026-11-16; it used to grow by the legend's width).
     from cryosweep_core.result import Result, Provenance
     from cryosweep_gui.main_window import MainWindow
     win = MainWindow(preset_path=tmp_path / "p.json"); win.resize(1180, 720)
@@ -55,11 +56,20 @@ def test_save_plot_keeps_dense_legend_canvas_growth(qapp, tmp_path):
     # last_figure is a derived property since KNOWN-ISSUES #22 (focused card in Focus
     # mode): focus the dense-legend card instead of assigning the snapshot directly.
     idx, dense = next((i, c.figure) for i, c in enumerate(tab.output._cards)
-                      if getattr(c.figure, "_cryosweep_legend_grown", False))
+                      if getattr(c.figure, "_cryosweep_cbar", None) is not None)
     tab.output._on_focus_mode(); tab.output._focus_index = idx; tab.output._apply_mode()
     assert tab.output.last_figure is dense
     out = tmp_path / "dense.png"
     tab._save_plot_to(str(out))
     style = tab.controls.style
     w = mpimg.imread(str(out)).shape[1]
-    assert w > 1.2 * style.width_mm / 25.4 * style.dpi   # canvas kept the legend's extra width
+    assert w == round(style.width_mm / 25.4 * style.dpi)   # exactly the requested width
+
+
+def test_grid_cards_keep_a_legible_canvas_width(qapp, tmp_path):
+    # GUI batch 2 gave the result table a splitter share and the plots pane got narrower: a
+    # two-column grid squeezed each card to ~150 px, constrained layout collapsed and the
+    # axis labels were pushed off the canvas. A card keeps a floor width; the grid scrolls.
+    win, tab = _win(qapp, tmp_path)
+    for card in tab.output._cards:
+        assert card.canvas.width() >= 240, card.canvas.width()

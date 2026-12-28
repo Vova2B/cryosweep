@@ -32,3 +32,46 @@ def test_toggle_preserves_other_plots_edits(qapp):
     kept = {e.kind: e.spec for e in tab._layout_state.plots}
     assert "vsm_chi_t" not in kept
     assert kept["inverse_chi"].ymin == 1.0 and kept["inverse_chi"].ymax == 9.0   # edit survived the toggle
+
+
+# ---- R9 round 7 follow-up: automatic "last used" restore onto another file ----------------
+
+def _valid_keys(tab, result, kind):
+    k = next(k for k in build_default_registry().plot_kinds_for("vsm") if k.key == kind)
+    return [s.key for s in k.series(result)]
+
+
+def test_auto_restore_with_no_matching_key_shows_defaults_and_a_note(qapp):
+    win, tab = _vsm_tab(qapp)
+    res = tab.analyze()
+    restore = PlotLayout(plots=[PlotEntry(kind="inverse_chi",
+                                          spec=PlotSpec(curves=["other:file:key"]))])
+    tab.show_result(res, restore_layout=restore)              # automatic (last used)
+    spec = next(e.spec for e in tab._layout_state.plots if e.kind == "inverse_chi")
+    assert spec.curves is None                                 # the kind's defaults, never empty
+    assert any("showing defaults" in n for n in tab._restore_notes)
+    assert not any("other:file:key" in w for w in (tab._last_result.warnings or []))
+
+
+def test_auto_restore_with_a_partial_match_keeps_the_matching_keys(qapp):
+    win, tab = _vsm_tab(qapp)
+    res = tab.analyze()
+    good = _valid_keys(tab, res, "inverse_chi")[0]
+    restore = PlotLayout(plots=[PlotEntry(kind="inverse_chi",
+                                          spec=PlotSpec(curves=[good, "other:file:key"]))])
+    tab.show_result(res, restore_layout=restore)
+    spec = next(e.spec for e in tab._layout_state.plots if e.kind == "inverse_chi")
+    assert spec.curves == [good]
+    assert tab._restore_notes                                   # a quiet note, not a warning
+    assert not any("other:file:key" in w for w in (tab._last_result.warnings or []))
+
+
+def test_loaded_preset_stays_strict(qapp):
+    win, tab = _vsm_tab(qapp)
+    res = tab.analyze()
+    restore = PlotLayout(plots=[PlotEntry(kind="inverse_chi",
+                                          spec=PlotSpec(curves=["other:file:key"]))])
+    tab.show_result(res, restore_layout=restore, restore_exact=True)   # a layout the user loads
+    spec = next(e.spec for e in tab._layout_state.plots if e.kind == "inverse_chi")
+    assert spec.curves == []
+    assert any("other:file:key" in w for w in (tab._last_result.warnings or []))

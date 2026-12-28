@@ -11,7 +11,7 @@ def test_new_fields_default_to_none_or_false():
 def test_existing_defaults_unchanged():
     s = GlobalStyle()
     assert (s.width_mm, s.height_mm, s.dpi, s.font_pt) == (90.0, 70.0, 300, 9.0)
-    assert s.marker == "o" and s.marker_size == 3.0 and s.line_width == 1.0
+    assert s.marker == "o" and s.marker_size is None and s.line_width == 1.0
 
 def test_positivity_constraints_reject_nonpositive():
     for bad in ({"dpi": 0}, {"width_mm": -1}, {"font_pt": 0}, {"label_size": 0}, {"edge_width": -2}):
@@ -27,7 +27,7 @@ def test_roundtrip_preserves_new_fields():
 def test_robust_view_fields_default_on():
     from cryosweep_core.plotting.spec import GlobalStyle, PlotSpec
     s = GlobalStyle()
-    assert s.robust_view is True and s.robust_k == 8.0
+    assert s.robust_view is False and s.robust_k == 8.0   # off since 2026-11-14 (owner)
     assert PlotSpec().robust_view is None
 
 def test_field_unit_defaults_to_oe():

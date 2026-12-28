@@ -14,7 +14,9 @@ def _hc_tab(qapp):
 
 def test_left_pane_is_scroll_area(qapp):
     win, tab = _hc_tab(qapp)
-    pane0 = tab._splitter.widget(0)
+    # pane 0 = the scrolling inputs + a fixed action-button footer (GUI review U1e)
+    pane0 = tab._left_scroll
+    assert tab._splitter.widget(0).isAncestorOf(pane0)
     assert isinstance(pane0, QScrollArea)
     assert pane0.widgetResizable() is True
     # AsNeeded since KNOWN-ISSUES #17: AlwaysOff turned any content overflow into

@@ -30,7 +30,9 @@ def test_reference_lines_drawn_with_label():
 def test_no_reference_lines_by_default():
     # annotation=False isolates reference-line behaviour from the Task 6 rho0/n/RRR box.
     ax = render_kind(_res(), "resistivity_rho_t", PlotSpec(annotation=False), GlobalStyle()).axes[0]
-    assert ax.texts == [] or all("=" not in t.get_text() for t in ax.texts)
+    # N6: the hidden block stays laid out (invisible) so the legend keeps its place
+    shown = [t for t in ax.texts if t.get_visible()]
+    assert shown == [] or all("=" not in t.get_text() for t in shown)
 
 def test_robust_view_noop_on_refline_only_axes():
     """Regression: all-refline axes should not crash _apply_robust_view;

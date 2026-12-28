@@ -1,0 +1,4 @@
+# Key patterns (fnmatch) of this phase's keyed real-data tests, one per line.
+# tools/suite_report.py: their local-only skips never count toward --max-skipped.
+# tools/check_pr_verification.py: a release's `RAN (keyed ...)` line must cover all of them.
+fm_*

@@ -16,7 +16,10 @@ What is checked, against the newest commit on the pull request:
 * with `--junit`, its collected count equals this run's. The same commit collects the same
   tests with or without measurement data (they skip, they do not vanish), so this is the one
   line CI can re-derive for itself;
-* on a `release*` branch, its real-data line says RAN.
+* on a `release*` branch, its real-data line says `RAN — …` (every local-only test ran) or
+  `RAN (keyed <patterns>) — N keyed ran, 0 keyed skipped` with N > 0 and patterns covering
+  every line of `tools/real_data_required_keys.txt` (this phase's keyed tests ran; the
+  legacy corpus may skip).
 
 What it cannot see: whether the block is true. It is pasted text. The commit and collected
 lines are cross-checked; the pass count and the real-data line are not re-derivable without
@@ -25,6 +28,7 @@ forgotten or going stale. It does not stop it being forged.
 """
 import argparse
 import os
+import pathlib
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -38,7 +42,7 @@ RELEASE_PREFIX = "release"
 HOW = ("Run the suite on the commit you pushed and paste the block it prints into the "
        "pull request description:\n"
        "    pytest --junitxml=pytest-results.xml\n"
-       "    python tools/suite_report.py pytest-results.xml --max-skipped 231 "
+       "    python tools/suite_report.py pytest-results.xml --max-skipped 243 "
        "--min-total 2000 --verify-block")
 
 
@@ -93,12 +97,48 @@ def block_problems(block, require_real_data, junit_total):
                 f"date, and paste the block unedited")
     if block["gates"] != "PASS":
         problems.append(f"the pasted run failed its own gates: {block['gates']}")
-    if require_real_data and not block["real-data tests"].startswith("RAN"):
-        problems.append(
-            f"a release needs the real-data tests, which CI cannot run: the block says "
-            f"`{block['real-data tests'][:40]}…`. Run the suite in the tree that has the "
-            f"measurement files, with --require-real-data")
+    if require_real_data:
+        why = real_data_problem(block["real-data tests"], required_keys())
+        if why:
+            problems.append(
+                f"a release needs the real-data tests, which CI cannot run: the block says "
+                f"`{block['real-data tests'][:60]}…` ({why}). Run the suite in the tree that "
+                f"has the measurement files, with --require-real-data or "
+                f"--require-real-data-keys")
     return problems
+
+
+#: The full run (every local-only test ran) and the keyed run suite_report emits under
+#: --require-real-data-keys. Nothing else counts: a bare startswith("RAN") accepted any text.
+_FULL_RAN = re.compile(r"^RAN — ")
+_KEYED_RAN = re.compile(r"^RAN \(keyed (?P<p>[^)]+)\) — (?P<n>\d+) keyed ran, 0 keyed skipped")
+
+
+def required_keys(path=None):
+    """The key patterns this checkout requires (tools/real_data_required_keys.txt).
+    Same reader as suite_report's; tools/ are standalone scripts, so it is kept local."""
+    path = path or pathlib.Path(__file__).resolve().parent / "real_data_required_keys.txt"
+    try:
+        lines = pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ()
+    return tuple(s for s in (ln.split("#", 1)[0].strip() for ln in lines) if s)
+
+
+def real_data_problem(line, required):
+    """None when the real-data line proves a release-grade run, else why not: a full RAN, or
+    a keyed RAN whose patterns cover every required pattern with at least one keyed test."""
+    if _FULL_RAN.match(line):
+        return None
+    m = _KEYED_RAN.match(line)
+    if not m:
+        return "neither a full RAN nor a keyed RAN"
+    if int(m.group("n")) <= 0:
+        return "no keyed test ran"
+    missing = set(required) - {p.strip() for p in m.group("p").split(",")}
+    if missing:
+        return f"the keyed run does not cover {', '.join(sorted(missing))}"
+    return None
 
 
 def check(body, head_sha, require_real_data=False, junit_total=None):
@@ -117,7 +157,20 @@ def check(body, head_sha, require_real_data=False, junit_total=None):
     return [] if any(not r for r in results) else results[-1]
 
 
+def _utf8_stdio():
+    # Same as suite_report.utf8_stdio (tools/ are standalone scripts; kept local): the
+    # messages quote block text, which is UTF-8, and a cp1252 stderr cannot carry all of it.
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if enc != "utf8" and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
+
 def main():
+    _utf8_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("body", nargs="?",
                     help="file holding the pull request description ('-' for stdin)")

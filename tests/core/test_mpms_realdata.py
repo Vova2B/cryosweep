@@ -32,7 +32,7 @@ def test_real_mpms_vsm(mpms_real_path):
     rt2 = dataclasses.replace(rt, header=dataclasses.replace(rt.header, molar_mass=_MOLAR, mass_mg=_MASS_MG))
     res = analyze_file(rt2, RunConfig.load(unit_system="CGS"), build_default_registry())
     # Closed O1 (2026-08-10 uncertainty spec §1.3): the CW fit on this file is window-
-    # sensitive (theta spread 12.7 K vs sigma 0.99 K), so the confidence penalty flips the
+    # sensitive (theta spread more than ten times its sigma), so the confidence penalty flips the
     # certificate ok -> low_confidence. theta itself is unchanged. Allow-listed edit.
     assert res.status == "low_confidence"
     fit = res.data["fit"]

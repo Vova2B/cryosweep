@@ -138,9 +138,10 @@ def _col_index(cols, predicate):
 def scrub_body(header_cols, body, benign=_BENIGN_COMMENT):
     """Rebase an absolute Time Stamp column and neutralise identifying Comment cells.
 
-    Returns (body, report). Neither column is canonicalized or read by any analyzer (verified
-    by grep over cryosweep_core), so this changes no computed result — it only removes the two
-    body-level identity channels that header anonymisation cannot reach.
+    Returns (body, report). No analyzer reads the Comment column, and the time column is read
+    only for DIFFERENCES between rows (time-gap guard, loop start times relative to the first
+    row -- detect/gaps.py), which rebasing preserves, so this changes no computed result — it
+    only removes the two body-level identity channels that header anonymisation cannot reach.
     """
     cols = [c.strip() for c in header_cols]
     ti = _col_index(cols, lambda c: "time stamp" in c.lower())

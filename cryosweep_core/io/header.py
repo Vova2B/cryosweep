@@ -44,6 +44,37 @@ def apply_sample_inputs(rt, patch: dict):
         h, user_supplied=marked, **real))
 
 
+def invalid_input_gates(cfg, molar_mass=None, mass_mg=None) -> list:
+    """Gate[] for every non-positive sample input (2026-11-14 review D4, owner decision Q15).
+
+    A zero or negative thickness, molar mass, sample mass or sample dimension is not a
+    measurement of the sample (a negative thickness flipped the carrier type with status ok).
+    It gates on its flag exactly as a missing input does. Lives in core so the GUI and the CLI
+    are protected alike; `--geometry-sign -1` is the way to reverse a wiring sign.
+    *molar_mass* / *mass_mg* are the values the person supplied (None = not supplied).
+    """
+    from cryosweep_core.result import Gate
+    from cryosweep_core.remedy import cli_hint, remedy_for
+    # (need, remedy key, value, example value). Q18a: the reason names the input in words and
+    # the CLI flag in a [CLI: ...] hint; the structured remedy carries both spellings.
+    checks = (("sample_thickness", "hall_thickness", cfg.hall.thickness_mm, "0.5"),
+              ("molar_mass", "molar_mass", molar_mass, "200.0"),
+              ("sample_mass", "sample_mass", mass_mg, "5.0"),
+              ("sample_width_mm", "width_mm", cfg.geometry.width_mm, "1.0"),
+              ("sample_thickness_mm", "thickness_mm", cfg.geometry.thickness_mm, "0.1"),
+              ("sample_length_mm", "length_mm", cfg.geometry.length_mm, "2.0"))
+    out = []
+    for need, key, v, ex in checks:
+        if v is None or v > 0:
+            continue
+        rem = remedy_for(key, ex)
+        out.append(Gate(need=need,
+                        reason=f"{rem['label'].lower()} must be > 0, got {v:g}"
+                               + cli_hint(rem["cli_flag"]),
+                        remedy=rem))
+    return out
+
+
 def sample_input_provenance(header) -> dict:
     """`{field: {"value": v, "source": "header"|"user"}}` for the sample inputs in play.
 

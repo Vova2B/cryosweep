@@ -15,6 +15,24 @@ from cryosweep_core.io.export import export_result
 from cryosweep_core.reports import build_report
 from cryosweep_core.plotting.catalog import BUILTIN_PLOTKINDS
 
+import csv as _csvmod
+
+# 0.8.0 export contract: value-bearing CSVs of a run with warnings open with a '#' block
+# (python's csv module has no comment support), and that block is UTF-8.
+def _nc(f):
+    if hasattr(f, "name") and isinstance(getattr(f, "name"), str):
+        f = open(f.name, newline="", encoding="utf-8")
+    return (ln for ln in f if not ln.startswith("#"))
+
+
+def _DR(f, *a, **k):
+    return _csvmod.DictReader(_nc(f), *a, **k)
+
+
+def _R(f, *a, **k):
+    return _csvmod.reader(_nc(f), *a, **k)
+
+
 FIX = pathlib.Path(__file__).parent / "fixtures"
 KINDS = {k.key: k for k in BUILTIN_PLOTKINDS}
 
@@ -51,9 +69,9 @@ def test_mixed_synth_report_line_and_csv(tmp_path, hall_synth_path):
     assert "Hall-channel routing" in md and "Ch1" in md
     out = export_result(res, str(tmp_path / "out"), fmt="csv")
     with open(out["derived"]) as f:
-        assert {r["channel"] for r in csv.DictReader(f)} == {"2"}
+        assert {r["channel"] for r in _DR(f)} == {"2"}
     with open(out["curves"]) as f:
-        assert {r["bridge"] for r in csv.DictReader(f)} == {"2"}
+        assert {r["channel"] for r in _DR(f)} == {"2"}
 
 
 # ---- ambiguous detection: act_synth has two even channels -> byte-identical behavior

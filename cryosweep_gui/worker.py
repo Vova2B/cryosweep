@@ -25,7 +25,14 @@ class AnalyzeWorker(QThread):
         self._rt, self._cfg, self._registry = rt, cfg, registry
 
     def run(self):                               # executes on the worker thread
-        self.done.emit(run_analysis(self._rt, self._cfg, self._registry))
+        # Never die without emitting: a thread that raises strands the GUI in its busy state
+        # (cover up, Analyze disabled, "analyzing…" forever). Same contract as the batch worker.
+        try:
+            res = run_analysis(self._rt, self._cfg, self._registry)
+        except Exception as e:
+            res = _error_result(f"analyze failed: {type(e).__name__}: {e}",
+                                probe=getattr(self._cfg, "probe_override", None) or "?")
+        self.done.emit(res)
 
 class BatchAnalyzeWorker(QThread):
     """ROADMAP item 4: the analyze_and_render path (refits, file-list changes) analyzes

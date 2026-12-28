@@ -74,8 +74,12 @@ the expected result.
 - **Conventional commits** (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`). Plain messages.
 - **Tests first.** For a behaviour change, write the test and watch it fail before fixing it. A
   test written afterwards proves the code does what it does, not what it should.
-- **Never commit a `.dat`** beyond `tests/core/fixtures/` and `examples/`, both of which are
-  synthetic and generated. `.gitignore` enforces this; do not weaken it.
+- **Never commit a `.dat`** beyond `tests/core/fixtures/` and `examples/`: synthetic and
+  generated, apart from the anonymised measurement files already published (marked in `examples/`,
+  and the two `*_real_subset.dat`). `.gitignore` enforces this; do not weaken it. Real data
+  stay local: new fixtures are synthetic (`make_syn_fixtures.py`), and tests that need real
+  measurements are keyed local tests (CONTRIBUTING, "Synthetic fixtures and local real-data
+  tests").
 - **Helper duplication between the two test suites is deliberate.** `tests/core` and `tests/gui`
   are independent packages and keep their helpers module-local. Do not "DRY" them together.
 - **Physics belongs in `docs/physics-reference.md`**, with the formula, not only in code.

@@ -114,6 +114,43 @@ def test_short_grid_yields_none_spread_not_zero():
     assert ladder == []
     assert th_spread is None and mu_spread is None        # U2: None, NEVER 0.0
     assert "window_sensitive" not in primary.quality_flags
+    assert "ladder_incomplete" in primary.quality_flags   # None is explained, not silent
+
+
+def test_data_above_every_rung_is_not_reported_as_stable():
+    """A 250-320 K file: every fixed T_min rung (25..200 K) selects the SAME points as the
+    full fit, so five identical rungs gave spread 0.0 — "window-stable" — although the window
+    never changed, while an independent T_min scan can move theta substantially."""
+    T = np.linspace(250.0, 320.0, 80)
+    ic = (T + 40.0) / 1.5
+    ic += 0.4 * (300.0 - T) / 60.0                        # curvature: a real window effect
+    primary, ladder, th_spread, mu_spread = fit_cw_ladder(T, ic)
+    assert ladder == []                                   # no rung is a distinct window
+    assert th_spread is None and mu_spread is None        # never 0.0
+    assert "ladder_incomplete" in primary.quality_flags
+    assert "window_sensitive" not in primary.quality_flags
+
+
+def test_rung_identical_to_full_window_is_dropped_not_counted():
+    """Data starting at 30 K: the 25 K rung IS the full fit (same points) and must not count
+    as a second window. The remaining 50..200 K rungs are distinct and resolve a spread."""
+    T = np.linspace(30.0, 300.0, 150)
+    ic = (T + 40.0) / 1.5
+    primary, ladder, th_spread, _ = fit_cw_ladder(T, ic)
+    assert [e["tmin_k"] for e in ladder] == [50.0, 100.0, 150.0, 200.0]
+    assert th_spread is not None
+    assert "ladder_incomplete" not in primary.quality_flags
+
+
+def test_rungs_selecting_the_same_points_collapse_to_one():
+    """A gap in T (no data 60-190 K): the 100 and 150 K rungs select exactly the same points
+    (190-300 K), so they are one window, not two. The lowest cutoff of the group is kept."""
+    T = np.concatenate([np.linspace(5.0, 60.0, 60), np.linspace(190.0, 300.0, 60)])
+    ic = (T + 40.0) / 1.5
+    _, ladder, _, _ = fit_cw_ladder(T, ic)
+    ns = [e["n_points"] for e in ladder]
+    assert len(ns) == len(set(ns))                        # no two rungs share a point set
+    assert [e["tmin_k"] for e in ladder] == [25.0, 50.0, 100.0, 200.0]
 
 
 def test_confidence_clamps_and_penalizes():

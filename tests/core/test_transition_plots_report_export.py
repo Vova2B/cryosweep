@@ -89,7 +89,7 @@ def test_export_writes_transitions_csv(tmp_path):
     assert "transitions" in files
     assert pathlib.Path(files["transitions"]).exists()
     text = pathlib.Path(files["transitions"]).read_text()
-    assert "field_oe" in text and "Tc" in text
+    assert "field (Oe)" in text and "Tc" in text
 
 
 def test_export_no_transitions_csv_when_disabled(tmp_path):

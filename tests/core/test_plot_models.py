@@ -3,7 +3,7 @@ from cryosweep_core.plotting.spec import GlobalStyle, PlotSpec, PlotEntry, PlotL
 def test_globalstyle_defaults_preserve_today():
     s = GlobalStyle()
     assert (s.width_mm, s.height_mm, s.dpi) == (90.0, 70.0, 300)
-    assert s.font_pt == 9.0 and s.marker == "o" and s.marker_size == 3.0
+    assert s.font_pt == 9.0 and s.marker == "o" and s.marker_size is None
     assert s.line_width == 1.0 and s.font_family is None and s.palette is None and s.color is None
 
 def test_plotspec_is_per_plot_only():

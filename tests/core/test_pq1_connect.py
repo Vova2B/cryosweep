@@ -17,8 +17,14 @@ def _hall_res():   # hall_synth.dat carries field loops -> backs resistivity_mr 
     return analyze_file(load_dat(str(FIX / "hall_synth.dat")),
                         RunConfig.load(probe_override="resistivity"), build_default_registry())
 
+# These pin the connect_lines allowlist MECHANISM, which applies with style_roles off; the
+# shipped default look (roles on, 2026-11-14 owner decision) is pinned in
+# test_plot_defaults_review.py.
+_NO_ROLES = GlobalStyle(style_roles=False)
+
+
 def test_connect_on_for_rho_t_default():
-    ax = render_kind(_res(), "resistivity_rho_t", PlotSpec(), GlobalStyle()).axes[0]
+    ax = render_kind(_res(), "resistivity_rho_t", PlotSpec(), _NO_ROLES).axes[0]
     data_lines = [l for l in ax.lines if l.get_gid() not in NON_DATA_GIDS]
     assert data_lines and all(l.get_linestyle() == "-" for l in data_lines)
     # x is sorted ascending on each connected series
@@ -34,7 +40,7 @@ def test_connect_off_toggle():
 def test_field_loop_kind_stays_markers_only():
     # resistivity_mr is NOT in the allowlist -> markers-only even with connect default on.
     # Use hall_synth.dat: it carries the field loops resistivity_mr needs (act_synth is T-ramp only).
-    ax = render_kind(_hall_res(), "resistivity_mr", PlotSpec(), GlobalStyle()).axes[0]
+    ax = render_kind(_hall_res(), "resistivity_mr", PlotSpec(), _NO_ROLES).axes[0]
     data_lines = [l for l in ax.lines if l.get_gid() not in NON_DATA_GIDS]
     assert data_lines and all(l.get_linestyle() == "None" for l in data_lines)
 

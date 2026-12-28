@@ -1,0 +1,180 @@
+{
+ "events": [
+  {
+   "expected": "classify_dip",
+   "kind": "transient_dip",
+   "rows": [
+    541,
+    545
+   ]
+  },
+  {
+   "expected": "detect",
+   "kind": "orientation_change",
+   "row": 575
+  },
+  {
+   "expected": "flag_asymmetry",
+   "kind": "asymmetric_loop",
+   "loop": 2
+  }
+ ],
+ "fixture": "syn_vsm_orient",
+ "generator_version": 2,
+ "geometry_mm": null,
+ "loops": [
+  {
+   "B_max_T": 4.48,
+   "H_c_T": 1.4043347179358636,
+   "branch_points": {
+    "down": 256,
+    "up": 128,
+    "virgin": 129
+   },
+   "high_field_slope": {
+    "axis": "easy",
+    "chi_dia_emu_per_oe": -1.5e-09,
+    "hard_axis_emu_per_oe": 0.0,
+    "slope_emu_per_oe": -1.3988567890194769e-09,
+    "window_T": [
+     3.5840000000000005,
+     4.48
+    ]
+   },
+   "index": 0,
+   "initial_state": "virgin_zero_field",
+   "label": "easy axis",
+   "lag": false,
+   "offset_T": 0.0,
+   "pattern": "V",
+   "rows": [
+    0,
+    513
+   ],
+   "sample": "V",
+   "setpoint_K": 21.0,
+   "start_field_T": 0.0,
+   "step_T": 0.035
+  },
+  {
+   "B_max_T": 4.48,
+   "H_c_T": 1.4043347179358636,
+   "branch_points": {
+    "down": 256,
+    "up": 128,
+    "virgin": 129
+   },
+   "high_field_slope": {
+    "axis": "hard",
+    "chi_dia_emu_per_oe": -1.5e-09,
+    "hard_axis_emu_per_oe": 1.6400407906249997e-06,
+    "slope_emu_per_oe": 1.6385753816031555e-06,
+    "window_T": [
+     3.5840000000000005,
+     4.48
+    ]
+   },
+   "index": 1,
+   "initial_state": "virgin_zero_field",
+   "label": "after the orientation change (hard-axis part)",
+   "lag": false,
+   "offset_T": 0.0,
+   "pattern": "V",
+   "rows": [
+    575,
+    1088
+   ],
+   "sample": "V",
+   "setpoint_K": 21.0,
+   "start_field_T": 0.0,
+   "step_T": 0.035
+  },
+  {
+   "B_max_T": 4.48,
+   "H_c_T": 0.22060825007238513,
+   "branch_points": {
+    "down": 256,
+    "up": 128,
+    "virgin": 129
+   },
+   "high_field_slope": {
+    "axis": "hard",
+    "chi_dia_emu_per_oe": -1.5e-09,
+    "hard_axis_emu_per_oe": 1.6400407906249997e-06,
+    "slope_emu_per_oe": 1.6711624916839924e-06,
+    "window_T": [
+     3.5840000000000005,
+     4.48
+    ]
+   },
+   "index": 2,
+   "initial_state": "virgin_zero_field",
+   "label": "asymmetric: constant background offset",
+   "lag": false,
+   "offset_T": 0.0,
+   "pattern": "V",
+   "rows": [
+    1093,
+    1606
+   ],
+   "sample": "V",
+   "setpoint_K": 77.0,
+   "start_field_T": 0.0,
+   "step_T": 0.035
+  }
+ ],
+ "margin_sigma": 10.0,
+ "ramps": [
+  {
+   "expected": "dip_classified",
+   "expected_jumps": [],
+   "field_T": 0.3,
+   "role": "dip",
+   "rows": [
+    513,
+    570
+   ]
+  }
+ ],
+ "roles": {
+  "H_K": [
+   "H_K",
+   8.0
+  ],
+  "H_c_low": [
+   "H_c_low_T",
+   1.8343744263372186
+  ],
+  "M_s": [
+   "M_s",
+   1.0
+  ],
+  "T_C": [
+   "T_C",
+   100.0
+  ],
+  "beta": [
+   "critical_exponent_beta",
+   0.5
+  ],
+  "curie_C": [
+   "curie_C",
+   0.37514544016199997
+  ],
+  "mu_eff": [
+   "mu_eff",
+   1.7320508075688772
+  ],
+  "theta": [
+   "theta",
+   100.0
+  ]
+ },
+ "rows": 1606,
+ "sample": "V",
+ "tolerances": {
+  "R_H_k_sigma": 4.0,
+  "curie_weiss_k_sigma": 4.0,
+  "mr_even_abs_percent": 0.01
+ }
+}

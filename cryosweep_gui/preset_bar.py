@@ -1,7 +1,9 @@
 from __future__ import annotations
 import pathlib
-from PySide6.QtWidgets import (QWidget, QHBoxLayout, QComboBox, QPushButton, QInputDialog, QFileDialog)
-from cryosweep_core.plotting.spec import PlotLayout, GlobalStyle
+from PySide6.QtWidgets import (QWidget, QHBoxLayout, QComboBox, QPushButton, QInputDialog, QFileDialog, QMessageBox)
+import json
+from cryosweep_core.plotting.spec import (PlotLayout, GlobalStyle, STYLE_SCHEMA, migrate_layout_dict,
+                                          migrate_style_dict)
 from cryosweep_core.plotting.presets import NamedPreset, builtin_presets
 
 class PresetBar(QWidget):
@@ -16,6 +18,10 @@ class PresetBar(QWidget):
         self._save = lambda: None
         lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         self.combo = QComboBox()
+        # GUI review U1f: the combo collapsed to ~58 px and preset names were cut off.
+        self.combo.setMinimumContentsLength(16)
+        self.combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo.setToolTip("Named plot-layout presets for this tab (which plots are shown).")
         self.combo.activated.connect(lambda *_: self.load(self.combo.currentText()))
         self.combo.currentIndexChanged.connect(lambda *_: self._on_combo_changed())
@@ -111,18 +117,27 @@ class PresetBar(QWidget):
         layout = preset.layout if preset is not None else self._tab._layout_state
         if layout is None:
             return
-        p.write_text(layout.model_dump_json(indent=2))
-        p.with_suffix(".style.json").write_text(self._store.global_style.model_dump_json(indent=2))
+        p.write_text(layout.model_dump_json(indent=2), encoding="utf-8")
+        # style_schema marks None = auto (O6i G1), so a later import does not migrate it again
+        dumped = {"style_schema": STYLE_SCHEMA, **json.loads(self._store.global_style.model_dump_json())}
+        p.with_suffix(".style.json").write_text(json.dumps(dumped, indent=2), encoding="utf-8")
 
     def import_from(self, path: str, name: str):
+        """Import a layout file (and its .style.json sidecar) as a named preset. The layout goes
+        through the same alias hook as the store (S1: spec.migrate_layout_dict). A failure is
+        SHOWN (banner, else a message box) with its reason, and returns False."""
         if self._store is None:
-            return
-        try:
-            layout = PlotLayout.model_validate_json(pathlib.Path(path).read_text())
-        except Exception:
             return False
         name = (name or "").strip()
         if not name:
+            self._report_import_failure(path, name, "the preset name is blank")
+            return False
+        try:
+            raw = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+            layout = PlotLayout.model_validate(migrate_layout_dict(raw))
+        except (OSError, UnicodeError, ValueError) as e:     # ValidationError is a ValueError
+            self._report_import_failure(path, name, "not a valid preset layout file ("
+                                        + _first_line(e) + ")")
             return False
         self._store.presets = [p for p in self._store.presets
                                if not (p.name == name and p.probe == self.probe)]
@@ -131,9 +146,13 @@ class PresetBar(QWidget):
         style_path = pathlib.Path(path).with_suffix(".style.json")
         if style_path.exists():
             try:
-                style = GlobalStyle.model_validate_json(style_path.read_text())
-            except Exception:
+                style = GlobalStyle.model_validate(migrate_style_dict(
+                    json.loads(style_path.read_text(encoding="utf-8"))))
+            except (OSError, UnicodeError, ValueError) as e:
                 style = None
+                self._report_import_failure(style_path, name, "the style file was not applied ("
+                                            + _first_line(e) + "); the layout was imported",
+                                            error=False)
             if style is not None:
                 self._store.global_style = style
                 if self._tab is not None and getattr(self._tab, "controls", None) is not None:
@@ -160,4 +179,31 @@ class PresetBar(QWidget):
             return
         name, ok = QInputDialog.getText(self, "Import preset", "Name:")
         if ok:
-            self.import_from(path, name)
+            self.import_from(path, name)          # reports its own failure (S1)
+
+    def _report_import_failure(self, path, name, why=None, error=True) -> None:
+        """Say why an import failed instead of silently doing nothing (GUI review D14, S1)."""
+        fname = pathlib.Path(path).name
+        if why is None:
+            why = ("the preset name is blank" if not (name or "").strip()
+                   else "not a valid preset layout file")
+        msg = (f"Could not import preset from {fname}: {why}." if error
+               else f"Preset import from {fname}: {why}.")
+        banner = getattr(self._tab, "banner", None)
+        if banner is not None:
+            (banner.show_error if error else banner.show_notice)(msg)
+        else:
+            QMessageBox.warning(self, "Import preset", msg)
+
+
+def _first_line(e) -> str:
+    """A short reason: for a pydantic error, the first field and its message."""
+    errs = getattr(e, "errors", None)
+    if callable(errs):
+        try:
+            er = errs()[0]
+            return (".".join(str(k) for k in er["loc"]) + ": " + er["msg"])[:200]
+        except Exception:          # noqa: BLE001 -- fall back to the text
+            pass
+    t = str(e).strip().splitlines()
+    return (t[0] if t else type(e).__name__)[:200]

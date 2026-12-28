@@ -75,7 +75,7 @@ def test_sc_synth_exercises_tc_marker():
 def test_cli_molar_flags_reach_acms(acms_real_path):
     r = subprocess.run([sys.executable, "-m", "cryosweep_cli", "analyze", str(acms_real_path),
                         "--molar-mass", "200.0", "--mass-mg", "5.0"],
-                       capture_output=True, text=True, cwd=ROOT)
+                       capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     assert r.returncode == 0, r.stderr
     payload = json.loads(r.stdout)
     assert payload["data"]["probe"] == "acms"

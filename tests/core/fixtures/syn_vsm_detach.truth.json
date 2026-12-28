@@ -1,0 +1,189 @@
+{
+ "curie_weiss": {
+  "method": "model: Weiss S = 1/2 constants; plain_refit: 1/chi least squares of the noiseless model (carries the chi_dia bias)",
+  "model": {
+   "C": 0.37514544016199997,
+   "chi0": -5.9999999999999995e-05,
+   "mu_eff": 1.7320508075688772,
+   "theta": 100.0
+  },
+  "plain_refit": {
+   "C": 0.35857074356439933,
+   "T_range": [
+    180.0,
+    299.0243902439024
+   ],
+   "theta": 102.9241075752284
+  }
+ },
+ "events": [
+  {
+   "expected": "not_classified_turning_point",
+   "field_T": 4.445,
+   "kind": "moment_collapse",
+   "row": 257
+  },
+  {
+   "expected": "flag",
+   "kind": "quadrature_detached",
+   "rows": [
+    257,
+    641
+   ]
+  },
+  {
+   "expected": "collapse",
+   "field_T": 2.6250000000000004,
+   "kind": "moment_collapse",
+   "row": 1105,
+   "switching_field_T": 1.8343744263372186,
+   "switching_width_T": 0.09715966241192894
+  },
+  {
+   "expected": "flag",
+   "kind": "quadrature_detached",
+   "rows": [
+    1105,
+    1159
+   ]
+  },
+  {
+   "expected": "unflagged",
+   "kind": "hard_magnet_loop",
+   "loop": 1
+  },
+  {
+   "expected": "flag_signal_loss",
+   "kind": "signal_loss_mt",
+   "rows": [
+    1159,
+    1215
+   ]
+  }
+ ],
+ "fixture": "syn_vsm_detach",
+ "generator_version": 2,
+ "geometry_mm": null,
+ "loops": [
+  {
+   "B_max_T": 4.48,
+   "H_c_T": 0.48710984387507505,
+   "branch_points": {
+    "down": 256,
+    "up": 128,
+    "virgin": 129
+   },
+   "high_field_slope": null,
+   "index": 0,
+   "initial_state": "virgin_zero_field",
+   "label": "loop with a collapse at its turning point",
+   "lag": false,
+   "offset_T": 0.0,
+   "pattern": "V",
+   "rows": [
+    128,
+    641
+   ],
+   "sample": "V",
+   "setpoint_K": 61.0,
+   "start_field_T": 0.0,
+   "step_T": 0.035
+  },
+  {
+   "B_max_T": 4.48,
+   "H_c_T": 1.8343744263372186,
+   "branch_points": {
+    "down": 257,
+    "up": 256
+   },
+   "high_field_slope": {
+    "axis": "easy",
+    "chi_dia_emu_per_oe": -1.5e-09,
+    "hard_axis_emu_per_oe": 0.0,
+    "slope_emu_per_oe": -1.5000000000016124e-09,
+    "window_T": [
+     3.5840000000000005,
+     4.48
+    ]
+   },
+   "index": 1,
+   "initial_state": "saturated_positive",
+   "label": "low-T full loop, collapse mid-sweep",
+   "lag": false,
+   "offset_T": 0.0,
+   "pattern": "F",
+   "rows": [
+    646,
+    1159
+   ],
+   "sample": "V",
+   "setpoint_K": 5.6,
+   "start_field_T": 4.48,
+   "step_T": 0.035
+  }
+ ],
+ "margin_sigma": 10.0,
+ "ramps": [
+  {
+   "expected": "curie_weiss",
+   "expected_jumps": [],
+   "field_T": 0.3,
+   "role": "curie_weiss_window",
+   "rows": [
+    0,
+    123
+   ]
+  },
+  {
+   "expected": "signal_lost",
+   "expected_jumps": [],
+   "field_T": 0.3,
+   "role": "signal_lost",
+   "rows": [
+    1159,
+    1215
+   ]
+  }
+ ],
+ "roles": {
+  "H_K": [
+   "H_K",
+   8.0
+  ],
+  "H_c_low": [
+   "H_c_low_T",
+   1.8343744263372186
+  ],
+  "M_s": [
+   "M_s",
+   1.0
+  ],
+  "T_C": [
+   "T_C",
+   100.0
+  ],
+  "beta": [
+   "critical_exponent_beta",
+   0.5
+  ],
+  "curie_C": [
+   "curie_C",
+   0.37514544016199997
+  ],
+  "mu_eff": [
+   "mu_eff",
+   1.7320508075688772
+  ],
+  "theta": [
+   "theta",
+   100.0
+  ]
+ },
+ "rows": 1215,
+ "sample": "V",
+ "tolerances": {
+  "R_H_k_sigma": 4.0,
+  "curie_weiss_k_sigma": 4.0,
+  "mr_even_abs_percent": 0.01
+ }
+}

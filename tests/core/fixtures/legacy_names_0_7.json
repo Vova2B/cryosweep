@@ -1,0 +1,344 @@
+{
+ "ac_susceptibility": {
+  "csv": {
+   "chi.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "frequency_hz,amplitude_oe,field_oe,direction,T,chi_prime,chi_dprime,chi_prime_molar,chi_dprime_molar,m_dc"
+   },
+   "features.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "feature_type,frequency_hz,amplitude_oe,field_oe,direction,tc_onset_k,tc_mid_k,drop_emu_per_oe,chi_dprime_peak_t_k,t_f_k,prominence,low_confidence,reasons"
+   }
+  },
+  "meta": {}
+ },
+ "hall_field_sweeps": {
+  "csv": {
+   "capabilities.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "name,applicable,reason"
+   },
+   "hall_ladder.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "temperature (K),f,R_H (m^3/C),sigma (m^3/C),sigma_kind,r2,n_points,unresolved"
+   },
+   "points.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "temperature (K),R_H (m^3/C),R_H_raw (m^3/C),slope (Ohm/T),r2,antisymmetrized,carrier_n (1/m^3),carrier_type,rho_xx (Ohm*m),mobility (m^2/Vs),derived_flags,n_points,r_h_sigma (m^3/C),r_h_sigma_instrument (m^3/C),carrier_n_sigma (1/m^3),carrier_n_sigma_instrument (1/m^3),mobility_sigma (m^2/Vs),mobility_sigma_instrument (m^2/Vs),sigma_zero_dof,rho_xx_field_oe (Oe),r_h_window_spread_not_an_error_bar (m^3/C),thickness_m,geometry_sign,carrier_n_withheld (1/m^3),carrier_type_withheld,mobility_withheld (m^2/Vs),sigma_degenerate,carrier_sign_confidence,carrier_n_ci_low (1/m^3),carrier_n_ci_high (1/m^3)"
+   }
+  },
+  "meta": {
+   "config": "9245eb4f6d3b20544a3388a9e606e7748af9a4d305ae607169a92f92dd80804f",
+   "hall_channel": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+   "longitudinal_source": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+   "sha256": "39a9aa24332fa56714a2e08fe6499af5d311ba0de3ddd78a79436bc8efbef6a2",
+   "thickness_m": "2a64947797caba97584332e75c85a6e7caa2f8637dbff5bca50eb3a83d475059"
+  }
+ },
+ "hall_mixed_sweeps": {
+  "csv": {
+   "capabilities.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "name,applicable,reason"
+   },
+   "hall_ahe.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "temperature (K),b_min (T),H_c (T),H_c_source,fit_window_min (T),R0 (m^3/C),R0_sigma (m^3/C),rho_ahe_fit (Ohm*m),rho_ahe_fit_sigma (Ohm*m),rho_ahe_fit_spread (Ohm*m),R0_spread (m^3/C),rho_ahe_step (Ohm*m),rho_ahe_step_sigma (Ohm*m),step_at_B (T),rho_ahe_step_scan (Ohm*m),rho_ahe_step_scan_sigma (Ohm*m),step_scan_at_B (T),R0_slope (Ohm/T),R0_slope_sigma (Ohm/T),R_ahe_fit (Ohm),R_ahe_fit_sigma (Ohm),R_ahe_fit_spread (Ohm),R0_slope_spread (Ohm/T),R_ahe_step (Ohm),R_ahe_step_sigma (Ohm),R_ahe_step_scan (Ohm),R_ahe_step_scan_sigma (Ohm),coercive_field (T),coercive_field_sigma (T),remanence (Ohm),remanence_sigma (Ohm),n_fit,drift (Ohm/s),drift_sigma (Ohm/s),dropped_first_reading,flags"
+   },
+   "hall_ahe_ladder.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "temperature (K),b_min (T),R_ahe (Ohm),R_ahe_sigma (Ohm),R0_slope (Ohm/T),R0_slope_sigma (Ohm/T),n_points,unresolved"
+   },
+   "hall_ladder.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "temperature (K),f,R_H (m^3/C),sigma (m^3/C),sigma_kind,r2,n_points,unresolved"
+   },
+   "points.csv": {
+    "comment_block": true,
+    "comment_first_line": "# cryosweep: this file has a comment header - re-read with comment='#'",
+    "header": "temperature (K),R_H (m^3/C),R_H_raw (m^3/C),slope (Ohm/T),r2,antisymmetrized,carrier_n (1/m^3),carrier_type,rho_xx (Ohm*m),mobility (m^2/Vs),derived_flags,n_points,r_h_sigma (m^3/C),r_h_sigma_instrument (m^3/C),carrier_n_sigma (1/m^3),carrier_n_sigma_instrument (1/m^3),mobility_sigma (m^2/Vs),mobility_sigma_instrument (m^2/Vs),sigma_zero_dof,rho_xx_field_oe (Oe),r_h_window_spread_not_an_error_bar (m^3/C),thickness_m,geometry_sign,carrier_n_withheld (1/m^3),carrier_type_withheld,mobility_withheld (m^2/Vs),sigma_degenerate,carrier_sign_confidence,carrier_n_ci_low (1/m^3),carrier_n_ci_high (1/m^3)"
+   }
+  },
+  "meta": {
+   "config": "3552f39eccc1a736a0f10ca0e90cf8281e9e10716ab3c8a7e4c5834d19d7fe2c",
+   "hall_channel": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+   "longitudinal_source": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+   "sha256": "7e2d98a8f1ddc249d70f52c134d677b2a27853fc38edf74d50d0b0c92a9ad97a",
+   "thickness_m": "2a64947797caba97584332e75c85a6e7caa2f8637dbff5bca50eb3a83d475059"
+  }
+ },
+ "hall_temperature_dependence": {
+  "csv": {
+   "capabilities.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "name,applicable,reason"
+   },
+   "points.csv": {
+    "comment_block": true,
+    "comment_first_line": "# cryosweep: this file has a comment header - re-read with comment='#'",
+    "header": "temperature (K),R_H (m^3/C),r_h_method,r2,antisym_points,carrier_n (1/m^3),carrier_type,rho_xx (Ohm*m),mobility (m^2/Vs),low_confidence,excitation (uA),current_density_J (A/m^2),derived_flags,r_h_sigma (m^3/C),r_h_sigma_instrument (m^3/C),carrier_n_sigma (1/m^3),carrier_n_sigma_instrument (1/m^3),mobility_sigma (m^2/Vs),mobility_sigma_instrument (m^2/Vs),sigma_zero_dof,rho_xx_field_oe (Oe),thickness_m,geometry_sign,carrier_n_withheld (1/m^3),carrier_type_withheld,mobility_withheld (m^2/Vs),sigma_degenerate,carrier_sign_confidence,carrier_n_ci_low (1/m^3),carrier_n_ci_high (1/m^3)"
+   }
+  },
+  "meta": {
+   "config": "7032cb86871f22002db5462e0119b2d7409a75f37f9471ea510421238542c5dd",
+   "hall_channel": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+   "longitudinal_source": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+   "sample_width_m": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+   "sha256": "c822e659ab9a25800c22013e0c31d7acd773ad8c62cf4fd73e24dfc1aa1ef67c",
+   "thickness_m": "2a64947797caba97584332e75c85a6e7caa2f8637dbff5bca50eb3a83d475059"
+  }
+ },
+ "heat_capacity": {
+  "csv": {
+   "comparison.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "param,lowt,full,unit"
+   },
+   "entropy.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "T,S_total,S_magnetic,rln_label,rln_matched,rln_rel_err"
+   },
+   "fit_params.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "fit,model,param,value,r2"
+   },
+   "model_curves.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "model,x,y,in_fit_window"
+   },
+   "points.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "temperature (K),cp (J/(mol*K))"
+   }
+  },
+  "meta": {
+   "comparison": "b2ffdfe56ec09130bd5551cec165aaff796b36f35ae8f6cc3f397fdfe1e790a3",
+   "confidence": "0699614f863252d7fe27f0335ceabf43971e700d0781a34bba0cc456f37fd181",
+   "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
+   "full_fit_available": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
+   "sha256": "a28bf69ded07d2e07642c543b0af6c0dfd8d9dde738c4fb0ffc850f17e5686f9",
+   "status": "c48b5b1a9776c84602de2306d7903a7241158a5077e7a8519af75c33441b8334",
+   "warnings": "5a5832670403a08f944b492fd838d1dadf0feb28322535781bd9e81c1994298c"
+  },
+  "meta_full_fit": {
+   "comparison": {
+    "gamma": 0.00980791,
+    "r2": 0.999977,
+    "theta_D": 226.715
+   }
+  }
+ },
+ "heat_capacity_multifield": {
+  "csv": {
+   "comparison.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "param,lowt,full,unit"
+   },
+   "entropy.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "T,S_total,S_magnetic,rln_label,rln_matched,rln_rel_err"
+   },
+   "field_dependence.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "field_oe,model,param,value,sigma,identifiable,railed,aicc,bic,r2,n_lowt,is_primary"
+   },
+   "fit_params.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "fit,model,param,value,r2"
+   },
+   "model_curves.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "model,x,y,in_fit_window"
+   },
+   "points.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "temperature (K),cp (J/(mol*K))"
+   }
+  },
+  "meta": {
+   "comparison": "da49cb2aaf894ebe281acb5016ed64cbe8f05eda1d7dad47ccb8556530cdd25d",
+   "confidence": "b36436947de03e7a52dad3d692d89358a25482b8337cbab0376549a16677523c",
+   "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
+   "full_fit_available": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
+   "sha256": "56b2df58993ef7d045f295fd1a9f49abada25af25975e8fefe23816609a07d3b",
+   "status": "c48b5b1a9776c84602de2306d7903a7241158a5077e7a8519af75c33441b8334",
+   "warnings": "642fafe79b287fa50019b49134659842608c94e6699560f4205b1144ce2e959f"
+  }
+ },
+ "magnetization_mpms": {
+  "csv": {
+   "derived.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "quantity,value,sigma,unit,model"
+   },
+   "fit_params.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "param,value,sigma,unit"
+   },
+   "points.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": ""
+   }
+  },
+  "meta": {
+   "app_version": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+   "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
+   "sha256": "ebd2ec4c79c4d3dd27f112efce46b0369b6074d53a4a12f3c4062e2e85897ef6",
+   "unit_system": "a03a39df60444b5e8ff6b32fcfe8af1314d867d272e414f14fafc6780cec315e",
+   "units": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  }
+ },
+ "magnetization_vsm": {
+  "csv": {
+   "derived.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "quantity,value,sigma,unit,model"
+   },
+   "fit_params.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "param,value,sigma,unit,rung_tmin_k,r2,n_points,sigma_kind,flags"
+   },
+   "points.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "chi_molar_cgs (emu/(mol*Oe)),chi_molar_si (m^3/mol),field (Oe),inv_chi (mol*Oe/emu),moment_emu_per_g (emu/g),moment_per_fu (mu_B/f.u.),temperature (K)"
+   }
+  },
+  "meta": {
+   "app_version": "a51162aeeb057ca4e3df627977231de20b581f0d0d418ca3a111bc0e408ac6cc",
+   "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
+   "sample_inputs": "1566916635eb7672b5f4dbc9351825c1782710ac91f9b08419c707587085d2a6",
+   "sha256": "185321f45001535e20d86e76af7c6bc395fea6b772d0ce7c6b433c93b052c1e3",
+   "unit_system": "a03a39df60444b5e8ff6b32fcfe8af1314d867d272e414f14fafc6780cec315e",
+   "units": "bbe7eda67710960e314406a338124918c89607ddbfc8b40137d42dea65c744d3"
+  }
+ },
+ "magnetization_vsm_multifield": {
+  "csv": {
+   "derived.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "quantity,value,sigma,unit,model"
+   },
+   "fit_params.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "param,value,sigma,unit,rung_tmin_k,r2,n_points,sigma_kind,flags"
+   },
+   "points.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "chi_molar_cgs (emu/(mol*Oe)),chi_molar_si (m^3/mol),field (Oe),inv_chi (mol*Oe/emu),moment_emu_per_g (emu/g),moment_per_fu (mu_B/f.u.),temperature (K)"
+   }
+  },
+  "meta": {
+   "app_version": "a51162aeeb057ca4e3df627977231de20b581f0d0d418ca3a111bc0e408ac6cc",
+   "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
+   "sample_inputs": "ec7a8c5b1d479c91e0d9911dd55d28b76cb44a99430a07c254a29a0f9baab44e",
+   "sha256": "30bc0420db387a66b4437991771ee64b4e768c0aaf6cf12f709f1145ead11bb8",
+   "unit_system": "a03a39df60444b5e8ff6b32fcfe8af1314d867d272e414f14fafc6780cec315e",
+   "units": "bbe7eda67710960e314406a338124918c89607ddbfc8b40137d42dea65c744d3"
+  }
+ },
+ "resistivity_semiconductor": {
+  "csv": {
+   "capabilities.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "name,applicable,reason"
+   },
+   "curves.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "bridge,curve_type,held_field_oe,held_temp_k,direction,x,x_unit,rho_ohm_cm"
+   },
+   "derived.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "channel,rho_source,classification,rrr,rrr_t_high,rrr_t_low,residual_rho_ohm_cm,power_law_n,power_law_A,power_law_r2,tc_onset_k,tc_mid_k,tc_zero_k,rrr_std,power_law_n_sigma,power_law_n_spread,power_law_flags,arrhenius_ea_mev,arrhenius_ea_sigma_mev,arrhenius_ea_spread_mev,arrhenius_r2,e_g_assuming_intrinsic_mev,arrhenius_flags,rrr_basis,rrr_declined,rho_ratio,rho_ratio_t_high,rho_ratio_t_low"
+   },
+   "mr_percent.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "channel,held_temp_k,max_abs_field_oe,direction,mr_percent_at_max_field,low_confidence"
+   }
+  },
+  "meta": {
+   "app_version": "86169bcf42397928e1828b0a8e09ab69037ac05474b33486513c2fea65908565",
+   "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
+   "rho_source": "eb0442c344fe2d766a8736d122e182b1999c52bf9125a9d7758fd84927254b2d",
+   "sha256": "4331613187f7783df2d9b19babf52f2fd9313787a689e69e81593a1f641e3c18"
+  }
+ },
+ "resistivity_superconductor": {
+  "csv": {
+   "capabilities.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "name,applicable,reason"
+   },
+   "curves.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "bridge,curve_type,held_field_oe,held_temp_k,direction,x,x_unit,rho_ohm_cm"
+   },
+   "derived.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "channel,rho_source,classification,rrr,rrr_t_high,rrr_t_low,residual_rho_ohm_cm,power_law_n,power_law_A,power_law_r2,tc_onset_k,tc_mid_k,tc_zero_k,rrr_std,power_law_n_sigma,power_law_n_spread,power_law_flags,arrhenius_ea_mev,arrhenius_ea_sigma_mev,arrhenius_ea_spread_mev,arrhenius_r2,e_g_assuming_intrinsic_mev,arrhenius_flags,rrr_basis,rrr_declined,rho_ratio,rho_ratio_t_high,rho_ratio_t_low"
+   },
+   "mr_percent.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "channel,held_temp_k,max_abs_field_oe,direction,mr_percent_at_max_field,low_confidence"
+   }
+  },
+  "meta": {
+   "app_version": "86169bcf42397928e1828b0a8e09ab69037ac05474b33486513c2fea65908565",
+   "config": "7189108734a216a161545c4e248c6b35e046082f46fb96909446d2b7998b4b69",
+   "rho_source": "eb0442c344fe2d766a8736d122e182b1999c52bf9125a9d7758fd84927254b2d",
+   "sha256": "7b7a843fd570dac494b57384eca9d667e9c9bc7fb596617416af2721b244e78b"
+  }
+ },
+ "thermal_transport": {
+  "csv": {
+   "tto.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "field_oe,direction,T,kappa,kappa_std,seebeck,seebeck_std,rho_ohm_m,rho_std,zt,zt_std,kappa_e,kappa_ph,lorenz_ratio,power_factor,kappa_e_std,kappa_ph_std,lorenz_ratio_std"
+   },
+   "tto_summary.csv": {
+    "comment_block": false,
+    "comment_first_line": null,
+    "header": "rrr,rrr_t_high_k,rrr_t_low_k,classification,pf_at_thigh_w_k2m,zt_peak,zt_peak_t_k,zt_peak_at_edge,n_error_rows,rrr_std,zt_peak_std,kappa_ph_n,kappa_ph_n_sigma,kappa_ph_n_spread,kappa_ph_n_loglog,kappa_ph_n_method_delta,kappa_ph_b,kappa_ph_r2,kappa_ph_window_k_max,kappa_ph_flags"
+   }
+  },
+  "meta": {}
+ }
+}

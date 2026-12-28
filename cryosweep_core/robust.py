@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 _MAD_TO_SIGMA = 1.4826
+OUTLIER_MIN_N = 8               # below this, MAD is too unstable -> never exclude
 _DECADE_LOG_THRESHOLD = 2.0     # robust span (decades) above which we work in log space
 
 

@@ -101,7 +101,7 @@ def test_mr_pct_series_normalized():
                 k = f"b{b['channel']}:H:" + ("na" if c["held_temp_k"] is None else f"{c['held_temp_k']:.1f}") \
                     + f":{c['direction']}"
                 by_key[k] = (np.asarray(c["rho"], float), rho0)
-    for sr in s:
+    for sr in (x for x in s if x.part == "raw"):   # 0.8.0: :even/:odd parts ride beside
         assert sr.key.startswith("b") and ":H:" in sr.key
         rho, rho0 = by_key[sr.key]
         assert np.allclose(sr.y, (rho - rho0) / rho0 * 100.0)

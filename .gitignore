@@ -24,6 +24,9 @@ cryosweep_out.*
 # Local-only measurement data: never commit real .dat files or the map that names them.
 # The suite resolves them through this map and skips cleanly when it is absent.
 real_data_map.json
+# The keyed tests' local inputs: anonymisation parameters and the project oracle (values).
+real_data_fixture_keys.json
+real_data_oracle.json
 *.dat
 !tests/core/fixtures/*.dat
 !examples/*.dat

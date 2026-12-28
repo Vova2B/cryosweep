@@ -28,6 +28,18 @@ _REG = build_default_registry()
 _RESULTS = {}
 
 
+# The robust view these geometry tests were written against put the top of the axis far above
+# the data (an envelope past the data max). Since the figure review it clamps to the data, so the
+# tests pin that view explicitly as spec limits: same geometry, same mechanism under test.
+_SC_EXAMPLE_VIEW = {"ymin": 45.09451164810538, "ymax": 160.11578582128706}
+
+
+# figure review (2026-11-20): the chooser now counts the data under the inset's tick labels
+# too, and at 90x70 mm the SC example has no spot that is clear by that measure -- its inset
+# is dropped with the note. These geometry tests use a canvas where a clear spot exists.
+_ROOMY = {"width_mm": 160.0, "height_mm": 120.0}
+
+
 def _result(fname):
     if fname not in _RESULTS:
         _RESULTS[fname] = analyze_file(load_dat(str(EXAMPLES / fname)), RunConfig.load(), _REG)
@@ -123,11 +135,21 @@ def test_corner_none_when_everything_covered():
 
 @pytest.mark.parametrize("font_pt", [9.0, 14.0])
 def test_item1_inset_no_longer_hides_the_curve(font_pt):
+    # robust_view is off by default since 2026-11-14 (owner): this test is about the
+    # robust-view geometry / mechanism, so it opts in explicitly.
     fig = render_kind([_result("resistivity_superconductor.dat")], "resistivity_rho_t",
-                      PlotSpec(), GlobalStyle(font_pt=font_pt))
+                      PlotSpec(**_SC_EXAMPLE_VIEW),
+                      GlobalStyle(font_pt=font_pt, robust_view=True, **_ROOMY))
     ax = fig.axes[0]
     iax = _inset_of(fig)
-    assert iax is not None, "the inset must still exist on this figure"
+    if iax is None:
+        # Since the 2026-11-14 default style (2 K display bins, fewer points to dilute the
+        # 2 % standard) the 14 pt figure has no clear corner: the chooser drops the inset
+        # and says so on the figure -- the rule working, never a hidden curve.
+        assert font_pt > 9.0, "the inset must still exist at the default font"
+        assert [t for a in fig.axes for t in a.texts if t.get_gid() == "inset_note"]
+        plt.close(fig)
+        return
     fig.canvas.draw()
     n, total = _points_under(fig, ax, iax.get_window_extent())
     # was 110 of 314 points (35%); clear-corner standard is <=2% or <3 points
@@ -136,8 +158,10 @@ def test_item1_inset_no_longer_hides_the_curve(font_pt):
 
 
 def test_item1_inset_avoids_the_annotation():
+    # robust_view is off by default since 2026-11-14 (owner): this test is about the
+    # robust-view geometry / mechanism, so it opts in explicitly.
     fig = render_kind([_result("resistivity_superconductor.dat")], "resistivity_rho_t",
-                      PlotSpec(), GlobalStyle())
+                      PlotSpec(**_SC_EXAMPLE_VIEW), GlobalStyle(robust_view=True, **_ROOMY))
     ax = fig.axes[0]
     iax = _inset_of(fig)
     fig.canvas.draw()
@@ -149,9 +173,12 @@ def test_item1_inset_avoids_the_annotation():
 
 
 def test_inset_first_legend_avoids_it_and_placement_is_deterministic():
+    # robust_view is off by default since 2026-11-14 (owner): this test is about the
+    # robust-view geometry / mechanism, so it opts in explicitly.
     def _render():
         fig = render_kind([_result("resistivity_superconductor.dat")], "resistivity_rho_t",
-                          PlotSpec(), GlobalStyle())
+                          PlotSpec(**_SC_EXAMPLE_VIEW),
+                          GlobalStyle(robust_view=True, **_ROOMY))
         fig.canvas.draw()
         return fig
     fig1, fig2 = _render(), _render()
@@ -242,12 +269,28 @@ def test_fallback_keeps_act_synth_grazing_midsection():
 
 
 def test_endpoint_veto_drops_rho_sc_synth_with_note():
+    # robust_view is off by default since 2026-11-14 (owner): this test is about the
+    # robust-view geometry / mechanism, so it opts in explicitly.
     # rho_sc_synth's best corner covers 9.7% — under the 10% cap — but the Ch2 curve ENDS
     # inside that box: hiding a terminal point recreates the "curve stops at the inset"
     # illusion of the original defect, so the endpoint veto drops the inset, with the note.
+    #
+    # Since the figure review the robust view clamps to the data, and on that tighter view a
+    # corner exists that hides no endpoint, so the inset is kept. The veto's invariant is
+    # what this test pins now: an inset, if drawn, never covers where a curve STOPS.
+    from cryosweep_core.plotting.render import _data_line_endpoints_in_host_frac
     fig = render_kind([_fixture_result("rho_sc_synth.dat")], "resistivity_rho_t",
-                      PlotSpec(), GlobalStyle())
-    assert _inset_of(fig) is None
+                      PlotSpec(), GlobalStyle(robust_view=True))
+    iax = _inset_of(fig)
     notes = [t for ax in fig.axes for t in ax.texts if t.get_gid() == "inset_note"]
-    assert len(notes) == 1
+    if iax is None:
+        assert len(notes) == 1
+    else:
+        fig.canvas.draw()
+        x0, y0, x1, y1 = _frac_box(fig.axes[0], iax.get_window_extent())
+        iax.set_visible(False)            # the inset's own magnified curves are not host data
+        ends = _data_line_endpoints_in_host_frac(fig.axes[0])
+        iax.set_visible(True)
+        for ex, ey in ends:
+            assert not (x0 <= ex <= x1 and y0 <= ey <= y1), (ex, ey)
     plt.close(fig)

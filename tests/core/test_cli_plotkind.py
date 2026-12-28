@@ -4,7 +4,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]      # repo root (matches tes
 
 def _run(args):
     return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args],
-                          capture_output=True, text=True, cwd=ROOT)
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 def test_plot_kind_renders_named_kind(tmp_path):
     out = tmp_path / "p"

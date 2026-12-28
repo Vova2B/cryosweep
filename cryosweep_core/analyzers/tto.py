@@ -21,7 +21,8 @@ from cryosweep_core.fitting.uncertainty import (
     rrr_sigma as _shared_rrr_sigma,
     straddles_threshold as _shared_straddles_threshold,
 )
-from cryosweep_core.io.columns import canonicalize_columns
+from cryosweep_core.io.columns import canonicalize_columns, rho_factor, UNIT_OHM_M
+from cryosweep_core.remedy import FIXED_PRIOR, status_from_confidence, remedy_for, cli_hint, low_confidence_warning
 from cryosweep_core.result import Gate, Provenance, Result
 
 _MIN_PTS = 5                 # field groups smaller than this are dropped + logged
@@ -77,6 +78,10 @@ class Capability(BaseModel):
     name: str
     applicable: bool
     reason: str = ""
+    # Review D12 (additive): set only where a user input can make this capability
+    # applicable -- the structured remedy (cryosweep_core.remedy) for that input. Empty
+    # means nothing the user can type changes it, so a front end must not suggest one.
+    remedy: dict[str, str] = {}
 
 
 class TTOCurve(BaseModel):
@@ -542,6 +547,13 @@ class TTOAnalyzer:
                (("kappa_std", "kappa_std"), ("seebeck", "seebeck"),
                 ("seebeck_std", "seebeck_std"), ("rho", "rho_tto"),
                 ("rho_std", "rho_tto_std"), ("zt", "zt"), ("zt_std", "zt_std"))}
+        # rho is carried in Ohm*m; the column (and its std) is in the unit its header names
+        # (KNOWN-ISSUES 52). columns.py maps rho_tto only for a recognised unit.
+        if raw["rho"] is not None:
+            f_rho = rho_factor(cmap.unit.get("rho_tto"), UNIT_OHM_M)
+            raw["rho"] = raw["rho"] * f_rho
+            if raw["rho_std"] is not None:
+                raw["rho_std"] = raw["rho_std"] * f_rho
 
         # ---- 1. row filter (D6): T finite AND kappa finite AND kappa > 0 ----
         # `field` is guarded too even though D6 names only T/kappa: it is the SOLE grouping
@@ -779,6 +791,10 @@ class TTOAnalyzer:
                        rrr=rrr_block, summary=summary, kappa_ph_fit=kappa_ph_fit,
                        n_error_rows=n_error_rows,
                        capabilities=caps).model_dump(mode="json")
-        return Result(status="ok", confidence=0.7,
-                      confidence_parts={"detector": 1.0, "grouping": 1.0},
-                      warnings=warnings, data=data, provenance=prov)
+        # Q17a: 0.7 is a fixed prior, not a measurement -- labelled in the parts, and
+        # named in a warning whenever it is what drives the status.
+        parts = {"detector": 1.0, "grouping": 1.0, FIXED_PRIOR: 0.7}
+        status, why = status_from_confidence(0.7, cfg.confidence_min, parts,
+                                             "thermal transport has no fit-quality measure")
+        return Result(status=status, confidence=0.7, confidence_parts=parts,
+                      warnings=[*warnings, *why], data=data, provenance=prov)

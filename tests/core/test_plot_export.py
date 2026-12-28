@@ -220,16 +220,17 @@ def test_unknown_format_raises_valueerror(tmp_path):
         save_figure(fig, tmp_path / "a", GlobalStyle(), fmt="eps")
 
 
-# ---------- 12. legend-extra width honored ----------
+# ---------- 12. no legend growth: the export is exactly the requested size ----------
 
-def test_legend_extra_width_added(tmp_path):
+def test_export_never_grows_for_a_legend(tmp_path):
+    # owner decision 2026-11-16: an outside legend is fitted into the canvas; a stale
+    # growth attribute from an older render path must not widen the file either
     style = GlobalStyle()
     fig = _fig(style)
     fig._cryosweep_legend_extra_in = 1.0
     p = save_figure(fig, tmp_path / "a.png", style)
     with Image.open(p) as im:
-        assert im.size[0] == round((90 / 25.4 + 1.0) * 300)
-        assert im.size[1] == _px(70, 300)
+        assert im.size == (_px(90, 300), _px(70, 300))
 
 
 # ---------- 13. PlotSpec new fields ----------

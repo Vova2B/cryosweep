@@ -7,7 +7,7 @@ FIX = str(ROOT / "tests/core/fixtures/vsm_synth.dat")
 
 
 def _run(*args):
-    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], capture_output=True, text=True, cwd=ROOT)
+    return subprocess.run([sys.executable, "-m", "cryosweep_cli", *args], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 
 def test_cli_analyze_hc(hc_path):
@@ -52,12 +52,18 @@ def test_cli_schema_analyze_vsm():
 SKILL = ROOT / "skill/cryosweep/SKILL.md"
 
 
+def _skill_corpus() -> str:
+    """SKILL.md plus the reference pages it links (stage D moved the probe detail there)."""
+    pages = sorted((SKILL.parent / "reference").glob("*.md"))
+    return "\n".join(p.read_text(encoding="utf-8") for p in [SKILL, *pages])
+
+
 def test_skill_documents_contract():
     """The original ten contract tokens, renamed where they name the command, PLUS every
     probe the registry actually ships -- derived, not hard-coded, so the guide cannot
     silently understate the product again (it claimed 'magnetization/VSM today' while
     seven probes shipped)."""
-    t = SKILL.read_text()
+    t = SKILL.read_text(encoding="utf-8")
     for token in ("cryosweep analyze", "cryosweep schema", "cryosweep probes", "gated",
                   "low_confidence", "exit", "10", "11", "--molar-mass", "pipeline",
                   # 2026-09-05 agent-surface additions: the placeholder-remedy warning,
@@ -74,7 +80,7 @@ def test_skill_documents_contract():
 def test_agent_recovery_from_gated(tmp_path):
     import tests.core.fixtures.make_vsm as mk
     p = tmp_path / "nomol.dat"; mk.write_vsm(p)
-    p.write_text("\n".join(l for l in p.read_text().splitlines() if "MOLWGHT" not in l))
+    p.write_text("\n".join(l for l in p.read_text(encoding="utf-8").splitlines() if "MOLWGHT" not in l))
     r1 = _run("analyze", str(p))
     assert r1.returncode == 10
     gate = json.loads(r1.stdout)["gate"]
@@ -94,6 +100,6 @@ def test_skill_names_every_hall_carrier_field():
     point = json.loads(r.stdout)["data"]["points"][0]
     fields = sorted(k for k in point if k.startswith("carrier_"))
     assert {"carrier_sign_confidence", "carrier_n_ci_low", "carrier_n_ci_high"} <= set(fields)
-    t = SKILL.read_text()
+    t = _skill_corpus()
     for f in fields:
-        assert "`%s`" % f in t, "SKILL.md does not name Hall output field %r" % f
+        assert "`%s`" % f in t, "the skill does not name Hall output field %r" % f

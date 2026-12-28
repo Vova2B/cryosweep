@@ -1,19 +1,28 @@
 from __future__ import annotations
+import contextvars
 import dataclasses
 import math
+import re
 import numpy as np
 import matplotlib
+import matplotlib.text
+import matplotlib.ticker
+import matplotlib.transforms
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.lines import Line2D
 from matplotlib.ticker import (FixedLocator, FuncFormatter, MaxNLocator, ScalarFormatter)
 from cryosweep_core.fitting.heat_capacity import (_LOWT_FUNCS, LOWT_MODEL_KEYS,
                                                    LOWT_MODEL_LABELS)
-from cryosweep_core.plotting.spec import PlotSpec, GlobalStyle
+from cryosweep_core.plotting.spec import (PlotSpec, GlobalStyle, connect_is_auto, eff_connect,
+                                          eff_marker_size)
 from cryosweep_core.plotting.catalog import (BUILTIN_PLOTKINDS, select_series, series_label,
                                         _field_scale, _held, _acms_label,
-                                        tto_field_ls_map, tto_field_ls_label)
+                                        tto_field_ls_map, tto_field_ls_label, ahe_scale,
+                                        compare_label, hall_point_tag)
 from cryosweep_core.robust import robust_range
+from cryosweep_core.plotting.fitcolor import mark_fit as _mark_fit
+from cryosweep_core.plotting import acted as _acted
 from cryosweep_core.fitting.heat_capacity import MU_B_OVER_KB
 from cryosweep_core.units import OE_PER_T
 from cryosweep_core.fitting.entropy import dulong_petit_limit
@@ -24,7 +33,7 @@ _KIND = {k.key: k for k in BUILTIN_PLOTKINDS}
 _CONNECT_KINDS = {
     "inverse_chi", "vsm_moment_t", "vsm_chi_t", "vsm_chi_t_product",
     "resistivity_rho_t", "resistivity_mr_pct_t", "cp_over_t", "hc_c_over_t_linear",
-    "hall_rh_t", "hall_mobility_t", "hall_n_t", "hall_r2_t",
+    "hall_rh_t", "hall_mobility_t", "hall_n_t", "hall_r2_t", "hall_ahe_t", "hall_ahe_hc_t",
     "hall_tdep_RH_T", "hall_tdep_n_T", "hall_tdep_mobility_T", "hall_tdep_J_T",
     "tto_summary_t", "tto_kappa_t", "tto_seebeck_t", "tto_zt_t", "tto_wf_t", "tto_lorenz_t",
 }
@@ -35,7 +44,9 @@ _CONNECT_KINDS = {
 # "fit-extrap" was added at 7 literal call sites instead, 7 tests silently reclassified the
 # extrapolation as DATA -- the same shape as every other "check that no longer sees what it
 # checks" bug in this file's history.)
-NON_DATA_GIDS = ("refline", "fit", "fit-extrap")
+NON_DATA_GIDS = ("refline", "fit", "fit-extrap", "legend-heading", "mr_switch_flag")
+#: An empty, text-only legend entry naming the channel of a Hall figure (figure request 2a).
+LEGEND_HEADING_GID = "legend-heading"
 
 #: The frameless stats box every renderer draws (theta/C, gamma/beta/theta_D, rho0/RRR/Tc,
 #: S_total, E_a). One source of truth: it used to be identified by its pinned literal
@@ -47,6 +58,22 @@ LEGEND_INSIDE_MAX = 11   # <= this many entries -> legend stays inside, byte-ide
 LEGEND_MAX_ROWS   = 14   # rows per column when relocated (caps legend height)
 LEGEND_MAX_COLS   = 4    # max columns when relocated (caps legend width -> axes can't collapse)
 LEGEND_DENSE_PT   = 7    # font CAP for a relocated (dense) legend -> widens the plot at narrow sizes
+# Long legends (owner decisions 2026-11-16). An ORDERED family -- every entry a temperature or
+# a field -- of more than ~12 entries is coloured along a sequential colormap by value and
+# keyed by one colourbar; any other long legend is fitted into at most this share of the
+# canvas width, never by growing the canvas (an export is exactly the requested size).
+LEGEND_ORDERED_MIN = 13          # ordered entries from which a colourbar replaces the legend
+LEGEND_MAX_WIDTH_FRAC = 0.35     # an outside legend may take at most this share of the width
+LEGEND_FIT_MAX_COLS = 6          # columns tried when fitting an outside legend
+AXES_MIN_FRAC_WIDE = 0.6         # export / Focus: the plot keeps this share of the width
+AXES_MIN_FRAC_CARD = 0.5         # a card (canvas smaller than the render size)
+LEGEND_BELOW_MAX_ROWS = 3        # a legend below the plot: rows ...
+LEGEND_BELOW_MAX_FRAC = 0.22     # ... and share of the canvas height
+LEGEND_BELOW_KEEP_H = 0.75       # every plot keeps this share of its height above it
+SHORT_FIT_KEY_MAX = 3            # a key this short that names a fit model is never left out
+_LEGEND_NOTE = "{n} series\n(no legend;\nsee CSV)"
+_LEGEND_EDGE_PT = 3.0            # gap between an outside legend and the canvas edge / plot
+_ORDERED_CMAP_SPAN = (0.0, 0.9)  # viridis without its palest yellow (white background)
 
 class NothingToPlot(ValueError):
     """This file simply has no data for the requested plot kind (e.g. an MR panel on a file
@@ -57,7 +84,8 @@ class NothingToPlot(ValueError):
 def _legend_ncol(n):
     return min(LEGEND_MAX_COLS, math.ceil(n / LEGEND_MAX_ROWS))
 
-def _draw_legend(ax, legend_prop, style, spec, handles=None, force_loc=None):
+def _draw_legend(ax, legend_prop, style, spec, handles=None, force_loc=None, ordered_min=None,
+                 channel_prefix=False):
     """legend_on toggle, frame toggle, and placement. Placement states:
       - an explicit matplotlib position ("upper left", ...) -> verbatim, the user's call;
       - "inside" -> the occupancy chooser's clearest inside position, never relocated;
@@ -67,39 +95,1165 @@ def _draw_legend(ax, legend_prop, style, spec, handles=None, force_loc=None):
     `force_loc` overrides the spec/style loc resolution (composite renderers)."""
     legend_on = spec.legend_on if spec.legend_on is not None else style.legend_on
     if not legend_on:
+        if handles is not None or ax.get_legend_handles_labels()[0]:
+            _acted.mark("spec.legend_on")       # D4: a legend that would have been drawn
         return
-    n = len(handles) if handles is not None else len(ax.get_legend_handles_labels()[1])
-    if n == 0:
+    if handles is None:
+        handles = ax.get_legend_handles_labels()[0]
+    handles = list(handles)
+    if not handles:
         return
+    _acted.mark("spec.legend_on")
+    if any(getattr(h, "get_gid", lambda: None)() == SIGMA_BAR_GID for h in handles):
+        _sigma_bar_label(ax.get_figure(root=True))   # P3: the entry's width counts in placement
+    if ordered_min is None:
+        from cryosweep_core.plotting.stylepreset import project_ordered_min
+        ordered_min = project_ordered_min(style)          # D1: 8 under "project", else 13
+    info = _ordered_info([getattr(h, "_cryosweep_label_src", None) or h.get_label()
+                          for h in handles], style.field_unit, ordered_min,
+                         channel_prefix=channel_prefix)
+    if info is None and getattr(style, "style_preset", "default") == "project":
+        handles = _project_temperature_legend(handles)    # D1: whole kelvin, sorted by T
+    if info is not None:
+        # an ordered family: one colourbar; the legend keeps only the non-ordered extras
+        handles = _draw_ordered_colourbar(ax, handles, info, legend_prop, style)
+        if not handles:
+            return
+    n = len(handles)
     if force_loc is not None:
         loc = force_loc
     else:
         loc = spec.legend_loc if spec.legend_loc is not None else style.legend_loc
-    base = {"prop": legend_prop, "frameon": style.legend_frame}
-    if handles is not None:
-        base["handles"] = handles
+    base = {"prop": legend_prop, "frameon": style.legend_frame, "handles": handles}
     if loc in _LEGEND_INSIDE_LOCS:               # explicit position: pass through verbatim
         ax.legend(**base, loc=loc)
         return
-    if loc == "inside" or (loc == "best" and n <= LEGEND_INSIDE_MAX):
+    many_t = (loc == "best" and force_loc is None and n <= LEGEND_INSIDE_MAX
+              and _many_t_family([getattr(h, "_cryosweep_label_src", None) or h.get_label()
+                                  for h in handles], style))
+    if loc == "inside" or (loc == "best" and n <= LEGEND_INSIDE_MAX and not many_t):
         pick, clear = _occupancy_legend_loc(ax, handles, legend_prop, style)
         if clear or loc == "inside":             # "inside" always stays in (least-bad spot)
             ax.legend(**base, loc=pick)
             return
         # "best" with no clear inside spot -> the outside-right relocation below
     dense_prop = dict(legend_prop)                       # cap font only for the relocated dense legend
-    dense_prop["size"] = min(legend_prop.get("size", LEGEND_DENSE_PT), LEGEND_DENSE_PT)
+    from cryosweep_core.plotting.sizing import is_panel_mode
+    if not is_panel_mode(style):         # panel mode: the canvas grows instead (figure request 5)
+        dense_prop["size"] = min(legend_prop.get("size", LEGEND_DENSE_PT), LEGEND_DENSE_PT)
     base["prop"] = dense_prop
-    anchor_x = 1.02
-    if len(ax.get_figure().axes) > 1:
-        # Twin/offset composites: the right margin at x>1.0 already holds the twin axis'
-        # tick numbers + rotated ylabel (and an offset axis' spine at e.g. 1.18). Anchoring
-        # at the host's 1.02 overprints them, so push the anchor past ALL axes' right-side
-        # y-decorations instead.
-        anchor_x = max(anchor_x, _right_decor_frac(ax) + 0.02)
-    base.update(loc="center left", bbox_to_anchor=(anchor_x, 0.5), ncol=_legend_ncol(n))
+    # Outside, at the canvas' right edge and OUT of the layout; the layout rect gives the
+    # plot (with every right-hand decoration of a twin/offset composite) the rest of the
+    # width. The canvas never grows: `_fit_outside_legend` picks columns and font so the
+    # legend fits its budget, else a compact "n series" note stands in.
+    base.update(loc="center right", bbox_to_anchor=(1.0, 0.5), ncol=_legend_ncol(n))
     leg = ax.legend(**base)
-    _grow_canvas_for_legend(ax, leg, gap_frac=anchor_x - 1.02)
+    leg._cryosweep_src = (handles, [h.get_label() for h in handles], dense_prop["size"])
+    leg._cryosweep_ctx = (legend_prop, style, spec)
+    shown = _fit_outside_legend(ax, leg, AXES_MIN_FRAC_WIDE)
+    # P3: a key left out with the hidden-bar wording is placed again from the start (inside
+    # corners included) with the next shorter rung, down to the plain '±1σ'
+    if (not shown and info is None and ax.get_legend() is leg and not leg.get_visible()
+            and getattr(leg, "_cryosweep_omitted", None)
+            and _sigma_label_step_down(handles, [h.get_label() for h in handles])[1]):
+        leg.remove()
+        _draw_legend(ax, legend_prop, style, spec, handles, force_loc=force_loc,
+                     ordered_min=ordered_min, channel_prefix=channel_prefix)
+
+# ---- ordered families: colour by value + one colourbar ----
+_ORDERED_RE = re.compile(
+    r"^\s*(?P<pre>(?:1/)?[^\d·=]{0,6}?)\s*(?:[TH]\s*=\s*)?"
+    r"([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(mK|K|kOe|Oe|mT|T)\s*([↑↓]+)?\s*$")
+# the same with a channel tag in front ("Ch1 20.0 K"): the T4 rule reads it as a family whose
+# prefix names the channel (one grey key per channel), see `_ordered_info(channel_prefix=)`
+_ORDERED_CH_RE = re.compile(
+    r"^\s*(?P<pre>Ch\d+)\s+(?:[TH]\s*=\s*)?"
+    r"([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(mK|K|kOe|Oe|mT|T)\s*([↑↓]+)?\s*$")
+# unit -> (quantity, factor to the base unit: K for T, Oe for H)
+_ORDERED_UNITS = {"K": ("T", 1.0), "mK": ("T", 1e-3), "Oe": ("H", 1.0), "kOe": ("H", 1e3),
+                  "T": ("H", OE_PER_T), "mT": ("H", OE_PER_T * 1e-3)}
+
+
+def _ordered_info(labels, field_unit="Oe", min_count=None, channel_prefix=False):
+    """The labels' ordered family, or None. Ordered = more than ~12 labels that each read
+    "<number> <unit>" (optionally with sweep arrows) for ONE quantity: temperature (K) or field
+    (Oe/kOe/T). Other labels (fits, role keys) are extras (value None) and stay in a legend.
+    Returns {"quantity", "unit", "values" (display unit, None for extras), "suffixes", "vmin",
+    "vmax"}; the colourbar is in K for T and in the plotted field unit for H.
+    `channel_prefix`: a "Ch<n> " tag in front of the value is a prefix too (the T4 rule, whose
+    curves are already coloured along the family: a resistivity / MR label names its bridge)."""
+    labels = list(labels)
+    vals, sufs, pres, qty = [], [], [], set()
+    for lab in labels:
+        m = _ORDERED_RE.match(str(lab))
+        if m is None and channel_prefix:
+            m = _ORDERED_CH_RE.match(str(lab))
+        if m is None:
+            vals.append(None); sufs.append(None); pres.append(None)
+            continue
+        q, f = _ORDERED_UNITS[m.group(3)]
+        qty.add(q)
+        vals.append(float(m.group(2)) * f)
+        sufs.append(m.group(4) or "")
+        pres.append(m.group("pre").strip())
+    good = [v for v in vals if v is not None]
+    need = LEGEND_ORDERED_MIN if min_count is None else min_count
+    if (len(qty) != 1 or len(good) < need or len(set(good)) < 3
+            or len({p for p in pres if p is not None}) > 2):
+        return None
+    q = qty.pop()
+    unit = "K" if q == "T" else ("T" if field_unit == "T" else "Oe")
+    if unit == "Oe" and max(abs(v) for v in vals if v is not None) >= 1e4:
+        unit = "kOe"                              # readable ticks: 15, 30, 45 rather than 15000
+    scale = {"T": OE_PER_T, "kOe": 1e3}.get(unit, 1.0) if q == "H" else 1.0
+    if scale != 1.0:
+        vals = [None if v is None else v / scale for v in vals]
+    good = [v for v in vals if v is not None]
+    return {"quantity": q, "unit": unit, "values": vals, "suffixes": sufs, "prefixes": pres,
+            "vmin": min(good), "vmax": max(good)}
+
+
+_T_LABEL_RE = re.compile(r"(?P<num>[-+]?\d+(?:\.\d*)?)(?P<unit>\s*K)(?![A-Za-z])")
+
+
+def _project_temperature_labels(labels):
+    """D1 (project preset): (order, new_labels) for a legend whose entries carry ONE
+    temperature each ("<number> K", any prefix/suffix such as a channel or sweep arrows).
+    order sorts the temperature entries by T (stable), the others keep their place after them;
+    the numbers read in whole kelvin when every pair of neighbouring distinct temperatures is
+    1 K or more apart, else with one decimal. Fewer than two temperature entries: unchanged."""
+    labels = [str(l) for l in labels]
+    temps = []
+    for lab in labels:
+        ms = list(_T_LABEL_RE.finditer(lab))
+        temps.append(float(ms[0].group("num")) if len(ms) == 1 else None)
+    idx = [i for i, t in enumerate(temps) if t is not None]
+    if len(idx) < 2:
+        return list(range(len(labels))), labels
+    uniq = sorted(set(temps[i] for i in idx))
+    whole = all(b - a >= 1.0 for a, b in zip(uniq, uniq[1:]))
+    fmt = "{:.0f}" if whole else "{:.1f}"
+    new = list(labels)
+    for i in idx:
+        new[i] = _T_LABEL_RE.sub(lambda m: fmt.format(float(m.group("num"))) + m.group("unit"),
+                                 labels[i], count=1)
+    order = sorted(idx, key=lambda i: temps[i]) + [i for i in range(len(labels))
+                                                   if temps[i] is None]
+    return order, new
+
+
+def _project_temperature_legend(handles):
+    """Apply _project_temperature_labels to legend handles: relabel and reorder."""
+    order, new = _project_temperature_labels([h.get_label() for h in handles])
+    for h, lab in zip(handles, new):
+        if h.get_label() != lab and hasattr(h, "set_label"):
+            h.set_label(lab)
+    return [handles[i] for i in order]
+
+
+def _cut_viridis(cmap):
+    """V1C (owner 2026-12-03): viridis (or viridis_r) clipped to _ORDERED_CMAP_SPAN, so no
+    series -- hollow markers above all -- is drawn in its palest yellow, invisible on white.
+    Any other colormap is returned as is. Colours are picked before a marker's fill is known
+    (the global marker_fill runs after the renderer), so filled markers and lines on these
+    paths take the same cut."""
+    name = getattr(cmap, "name", "")
+    if name not in ("viridis", "viridis_r"):
+        return cmap
+    lo, hi = _ORDERED_CMAP_SPAN
+    out = matplotlib.colors.ListedColormap(
+        matplotlib.colormaps["viridis"](np.linspace(lo, hi, 256)), name="cryosweep_ordered")
+    return out.reversed() if name == "viridis_r" else out
+
+
+def _ordered_cmap(style):
+    cmap = None
+    if style.colormap:
+        try:
+            cmap = _cut_viridis(matplotlib.colormaps[style.colormap])
+        except KeyError:
+            cmap = None
+    if cmap is None:
+        base = matplotlib.colormaps["viridis"]
+        lo, hi = _ORDERED_CMAP_SPAN
+        cmap = matplotlib.colors.ListedColormap(base(np.linspace(lo, hi, 256)),
+                                                name="cryosweep_ordered")
+    return cmap.reversed() if style.colormap_reverse else cmap
+
+
+def _ordered_norm(info):
+    vmin, vmax = info["vmin"], info["vmax"]
+    if vmax <= vmin:
+        vmin, vmax = vmin - 0.5, vmax + 0.5
+    return matplotlib.colors.Normalize(vmin=vmin, vmax=vmax)
+
+
+def _ordered_colour_map(labels, style):
+    """{label: colour by value} when `labels` are an ordered family, else None. The renderers
+    colour their series with it, so each curve already carries the colourbar's colour."""
+    from cryosweep_core.plotting.stylepreset import project_ordered_min
+    info = _ordered_info(labels, style.field_unit, project_ordered_min(style))
+    if info is None:
+        return None
+    cmap, norm = _ordered_cmap(style), _ordered_norm(info)
+    return {lab: matplotlib.colors.to_hex(cmap(norm(v)), keep_alpha=True)
+            for lab, v in zip(labels, info["values"]) if v is not None}
+
+
+def _handle_colour(h):
+    try:
+        art = h[0] if isinstance(h, tuple) or hasattr(h, "lines") else h
+        if hasattr(h, "lines"):                  # ErrorbarContainer
+            art = h.lines[0]
+        return matplotlib.colors.to_rgba(art.get_color())
+    except Exception:
+        return None
+
+
+def _recolour(fig, old, new):
+    """Every line / collection drawn in colour `old` takes colour `new` (a series and its
+    unlabelled companions -- hollow points, error bars, a fit in the series colour)."""
+    to = matplotlib.colors.to_rgba
+    for a in fig.axes:
+        for ln in a.lines:
+            try:
+                if to(ln.get_color()) == old:
+                    ln.set_color(new)
+                if ln.get_markerfacecolor() not in ("none", None) and to(ln.get_markerfacecolor()) == old:
+                    ln.set_markerfacecolor(new)
+                if to(ln.get_markeredgecolor()) == old:
+                    ln.set_markeredgecolor(new)
+            except (ValueError, TypeError):
+                continue
+        for c in a.collections:
+            try:
+                ec = c.get_edgecolor()
+                if len(ec) and all(tuple(e) == old for e in ec):
+                    c.set_edgecolor(new)
+                fc = c.get_facecolor()
+                if len(fc) and all(tuple(e) == old for e in fc):
+                    c.set_facecolor(new)
+            except (ValueError, TypeError):
+                continue
+
+
+#: attribute naming the family entry (its legend label, or a grouped kind's group) a drawn
+#: artist belongs to: a series' markers and the fit drawn for it. The ordered recolouring
+#: reads it when two entries share a colour (more series than the colour cycle), where
+#: recolouring by the old colour would merge them.
+FAMILY_KEY_ATTR = "_cryosweep_family_key"
+
+
+def _tag_family(artist, key):
+    if artist is not None and key is not None:
+        setattr(artist, FAMILY_KEY_ATTR, str(key))
+    return artist
+
+
+def _recolour_line(ln, new):
+    """One line takes colour `new`: its line, a filled marker's face and an edge that was
+    drawn in the line colour (a user edge colour stays)."""
+    to = matplotlib.colors.to_rgba
+    try:
+        old = to(ln.get_color())
+        ln.set_color(new)
+        face = ln.get_markerfacecolor()
+        if face not in ("none", None) and to(face) == old:
+            ln.set_markerfacecolor(new)
+        if to(ln.get_markeredgecolor()) == old:
+            ln.set_markeredgecolor(new)
+    except (ValueError, TypeError):
+        pass
+
+
+def _recolour_by_family_key(fig, handles, info, cmap, norm):
+    """Recolour every artist tagged with a family entry's key to that entry's value colour.
+    Returns True when at least one tagged artist was found (False: nothing is tagged, the
+    caller keeps its colour-matching path)."""
+    want = {}
+    for h, v in zip(handles, info["values"]):
+        if v is None:
+            continue
+        key = getattr(h, "_cryosweep_label_src", None) or h.get_label()
+        want[str(key)] = cmap(norm(v))
+    found = False
+    for a in fig.axes:
+        for ln in a.lines:
+            key = getattr(ln, FAMILY_KEY_ATTR, None)
+            if key in want:
+                _recolour_line(ln, want[key])
+                found = True
+    return found
+
+
+def _t4_fits_black(fig, style):
+    """T4 (projfix 2026-11-29): under a T colour bar that replaced a legend, the fit lines
+    drawn for the family's series (unlabelled) are black, as they were next to the
+    categorical colours before the bar -- one colour reads as "the fit", and a fit in a T
+    colour would be hidden under its own markers. A user `fit_color` wins."""
+    if getattr(style, "fit_color", None) is not None:
+        return
+    from cryosweep_core.plotting.fitcolor import _is_fit
+    for a in _host_axes(fig):
+        for ln in a.lines:
+            if ((_is_fit(ln) or ln.get_gid() == "fit-extrap")
+                    and str(ln.get_label()).startswith("_")):
+                ln.set_color("black")
+
+
+#: R1 (owner 2026-11-29: the T colour bar stays on the right whatever the font). A one-frame
+#: plot keys its ordered family with a bar on the RIGHT unless the canvas is narrower than
+#: this many ems (em = the largest text size in play). The test reads only the canvas width
+#: and the font SIZE, never a measured text width, so the family cannot flip it. 22 em is
+#: where the widest family we ship (DejaVu, the default) still leaves the plot half the width
+#: (AXES_MIN_FRAC_CARD) beside a right bar: 9 pt -> 70 mm, plot share 0.51 (Times 0.56);
+#: at 60 mm (19 em) the share is 0.42 and at 50 mm 0.30 -- a crushed plot, so "top".
+CBAR_RIGHT_MIN_EM = 22.0
+
+
+def _bar_right_crushes(fig, style, bar_pt):
+    """True when the canvas is narrower than CBAR_RIGHT_MIN_EM ems (font-independent)."""
+    pts = [bar_pt, getattr(style, "font_pt", None), getattr(style, "tick_size", None),
+           getattr(style, "label_size", None)]
+    em = max(float(p) for p in pts if p)
+    width_pt = fig.get_size_inches()[0] * 72.0
+    return width_pt < CBAR_RIGHT_MIN_EM * em
+
+
+def _draw_ordered_colourbar(ax, handles, info, legend_prop, style):
+    """Colour the ordered family by value, key it with ONE colourbar labelled with the
+    quantity and unit, and return the handles the (small) legend still needs: the
+    non-ordered extras plus, when the family's entries differ in line style / marker / fill
+    by sweep direction, one grey proxy per direction."""
+    fig = ax.get_figure()
+    cmap, norm = _ordered_cmap(style), _ordered_norm(info)
+    olds = [_handle_colour(h) for h, v in zip(handles, info["values"]) if v is not None]
+    unique = len(set(olds)) == len(olds)
+    # two entries share a colour: recolouring by colour would merge them, so the drawn
+    # artists are found by the family key they were tagged with (series + its fit)
+    if not unique:
+        _recolour_by_family_key(fig, handles, info, cmap, norm)
+    for h, v in zip(handles, info["values"]):
+        if v is None:
+            continue
+        new = cmap(norm(v))
+        old = _handle_colour(h)
+        if old is None or old == tuple(new):
+            continue
+        if unique:
+            _recolour(fig, old, new)
+        elif hasattr(h, "set_color"):
+            h.set_color(new)
+    if getattr(fig, "_cryosweep_cbar", None) is None:
+        hosts, seen = [], []
+        for a in fig.axes:
+            if (a.get_subplotspec() is None or a.get_label() in ("<colorbar>", "inset")
+                    or not a.get_visible()):
+                continue
+            b = tuple(np.round(a.get_position(original=True).bounds, 6))
+            if b not in seen:
+                seen.append(b); hosts.append(a)
+        sm = matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap)
+        sm.set_array([])
+        size = legend_prop.get("size", LEGEND_DENSE_PT)
+        fam = {"fontfamily": legend_prop["family"]} if legend_prop.get("family") else {}
+
+        def _make(location):
+            cb = fig.colorbar(sm, ax=hosts or [ax], location=location, fraction=0.05,
+                              pad=0.02, aspect=25 if location == "right" else 40)
+            cb.set_label(f"{info['quantity']} ({info['unit']})", fontsize=size, **fam)
+            cb.ax.tick_params(labelsize=size)
+            (cb.ax.yaxis if location == "right" else cb.ax.xaxis).set_major_locator(
+                MaxNLocator(5))
+            cb.outline.set_linewidth(0.5)
+            return cb
+        cb = _make("right")
+        eng = fig.get_layout_engine()
+        if eng is not None:
+            eng.execute(fig)
+            # the measured test (before R1); it now decides only for a twin composite, whose
+            # right-hand axis already takes the width
+            measured_top = (_axes_union_frac(fig, fig.canvas.get_renderer())
+                            < AXES_MIN_FRAC_WIDE)
+            twin = len(_host_axes(fig)) > len(hosts)
+            top = measured_top if twin else _bar_right_crushes(fig, style, size)
+            if top != measured_top:
+                _look(fig, "R1")                 # compare_tips: placement differs from before
+            if top:
+                cb.remove()
+                cb = _make("top")
+        fig._cryosweep_cbar = cb
+    extras = [h for h, v in zip(handles, info["values"]) if v is None]
+    # a labelled prefix ("1/χ 5 kOe" next to "5 kOe": a twin axis) -> one grey key per kind
+    kinds = list(dict.fromkeys(p for p, v in zip(info.get("prefixes", []), info["values"])
+                               if v is not None))
+    if len(kinds) > 1:
+        firsts = {k: next(h for h, p, v in zip(handles, info["prefixes"], info["values"])
+                          if v is not None and p == k) for k in kinds}
+        hollow = {k: isinstance(h, Line2D) and str(h.get_markerfacecolor()) == "none"
+                  for k, h in firsts.items()}
+        # kinds told apart by fill (MR "even" filled / "raw" hollow): the key keeps the fill
+        by_fill = len(set(hollow.values())) > 1
+        for k in kinds:
+            h = firsts[k]
+            name = k or ax.get_ylabel().split(" (")[0].strip() or "data"
+            _m = re.fullmatch(r"Ch(\d+)", name)
+            if _m and int(_m.group(1)) in (getattr(style, "channel_labels", None) or {}):
+                name = style.channel_labels[int(_m.group(1))]       # figure request 2a
+                _acted.mark("style.channel_labels")
+            if isinstance(h, Line2D):
+                face = "0.35" if by_fill and not hollow[k] else "none"
+                extras.append(Line2D([], [], color="0.35", marker=h.get_marker(),
+                                     ls=h.get_linestyle(), markerfacecolor=face, label=name))
+    # ↑ and ↓ of one value now share a colour: when they are drawn alike, ↓ takes an open
+    # triangle (markers) / a dashed line (line-only loops) -- applied after the style roles
+    # (`_apply_sweep_direction`) -- and a small "↑ / ↓" key says which is which
+    dirs = {sfx for v, sfx in zip(info["values"], info["suffixes"]) if v is not None}
+    if {"↑", "↓"} <= dirs:
+        downs = [h for h, v, sfx in zip(handles, info["values"], info["suffixes"])
+                 if v is not None and sfx == "↓" and isinstance(h, Line2D)]
+        ups = [h for h, v, sfx in zip(handles, info["values"], info["suffixes"])
+               if v is not None and sfx == "↑" and isinstance(h, Line2D)]
+        # always the explicit scheme: a fill or line-style difference drawn by the renderer
+        # is too faint to carry the direction once both sweeps share one colour
+        if downs and ups:
+            fig._cryosweep_sweep_down = downs
+            return extras + [
+                Line2D([], [], color="0.35", marker="o", ls="-", markerfacecolor="none", label="↑"),
+                Line2D([], [], color="0.35", marker="^", ls="--", markerfacecolor="none",
+                       label="↓")]
+    # a sweep-direction distinction drawn in line style / marker / fill stays in the legend
+    first = {}
+    for h, v, s in zip(handles, info["values"], info["suffixes"]):
+        if v is not None and s and s not in first and isinstance(h, Line2D):
+            first[s] = h
+    if len(first) >= 2:
+        looks = {s: (h.get_linestyle(), h.get_marker(),
+                     str(h.get_markerfacecolor()) == "none") for s, h in first.items()}
+        if len(set(looks.values())) > 1:
+            extras += [Line2D([], [], color="0.35", ls=ls if ls not in ("None", "none") else "none",
+                              marker=mk, markerfacecolor="none" if hollow else "0.35",
+                              label=s) for s, (ls, mk, hollow) in looks.items()]
+    return extras
+
+
+# ---- outside legends: fit into a width budget, never grow the canvas ----
+
+def _set_legend_layout(leg, ncol, size):
+    """Rebuild a legend's box in place at `ncol` columns and `size` pt."""
+    handles, labels, _size0 = leg._cryosweep_src
+    leg.prop.set_size(size)
+    leg._fontsize = leg.prop.get_size_in_points()
+    leg._ncols = ncol
+    title = leg.get_title().get_text()
+    texts_props = [(t.get_color(), t.get_fontfamily()) for t in leg.get_texts()]
+    leg._init_legend_box(handles, labels, True)
+    leg._set_loc(leg._loc)                        # re-attach the box's offset (as __init__)
+    leg.set_title(title)
+    for t, (c, fam) in zip(leg.get_texts(), texts_props):
+        t.set_color(c); t.set_fontfamily(fam)
+    leg.stale = True
+
+
+def _host_axes(fig):
+    return [a for a in fig.axes if a.get_label() not in ("<colorbar>", "inset")
+            and a.get_visible() and a.get_subplotspec() is not None]
+
+
+def _axes_union_frac(fig, rend=None):
+    boxes = [a.get_window_extent(rend) for a in _host_axes(fig)]
+    if not boxes:
+        return 1.0
+    return (max(b.x1 for b in boxes) - min(b.x0 for b in boxes)) / max(fig.bbox.width, 1.0)
+
+
+def _clear_legend_note(ax):
+    for t in [t for t in ax.texts if t.get_gid() == LEGEND_SUMMARY_GID]:
+        t.remove()
+
+
+def _legend_floor_pt(leg):
+    """Smallest font an outside legend may shrink to: _LEGEND_MIN_PT, or 7 pt in panel mode
+    (figure request 5: there the canvas grows for the legend, and no text goes below 7 pt)."""
+    ctx = getattr(leg, "_cryosweep_ctx", None)
+    st = ctx[1] if ctx else None
+    from cryosweep_core.plotting.sizing import is_panel_mode
+    return max(_LEGEND_MIN_PT, 7.0) if st is not None and is_panel_mode(st) else _LEGEND_MIN_PT
+
+
+def _fit_outside_legend(ax, leg, min_frac, relayout=None):
+    """Place an outside legend at the canvas' right edge within its budget: at most
+    `LEGEND_MAX_WIDTH_FRAC` of the width and no more than leaves the plot `min_frac` of it;
+    at most `LEGEND_MAX_ROWS` rows and the canvas height. Tried from the legend's own font
+    down to `_LEGEND_MIN_PT`, fewest columns first. Nothing fits -> the legend is hidden and
+    one line "n series" stands in the same margin. The layout rect reserves the margin, so
+    the legend lies on the canvas and off the plot by construction. Returns True if the
+    legend itself is shown."""
+    fig = ax.get_figure()
+    eng = fig.get_layout_engine()
+    if eng is None or not hasattr(leg, "_cryosweep_src"):
+        return True
+    if relayout is None:
+        relayout = lambda: eng.execute(fig)                       # noqa: E731
+    leg._cryosweep_fit = True
+    if not hasattr(fig, "_cryosweep_rect_pre_legend"):
+        fig._cryosweep_rect_pre_legend = tuple(eng.get().get("rect", (0, 0, 1, 1)))
+    _clear_legend_note(ax)
+    leg.set_visible(True)
+    leg.set_in_layout(False)
+    leg.set_loc("center right")
+    _legend_rect(fig, None)                       # the plot's full canvas while measuring
+    relayout()
+    rend = fig.canvas.get_renderer()
+    W, H = fig.bbox.width, fig.bbox.height
+    edge = _LEGEND_EDGE_PT * fig.dpi / 72.0
+    a0 = _axes_union_frac(fig, rend)
+    h0 = [a.get_window_extent(rend).height for a in _host_axes(fig)]
+    leg._cryosweep_k1 = False
+    if getattr(leg, "_cryosweep_src0", None) is not None:   # rule B wrapped the labels:
+        leg._cryosweep_src, leg._cryosweep_src0 = leg._cryosweep_src0, None   # measure afresh
+    handles, labels, size0 = leg._cryosweep_src
+    n = len(labels)
+    # rule A (fontfix): more temperatures than colours -> the T colour bar, decided by the
+    # series before any legend placement is measured (a font must not flip it)
+    ctx0 = getattr(leg, "_cryosweep_ctx", None)
+    if (ctx0 is not None and _many_t_family(
+            [getattr(h, "_cryosweep_label_src", None) or lab for h, lab in zip(handles, labels)],
+            ctx0[1])
+            and _t4_colour_bar(ax, leg, handles, labels, relayout)):
+        return True
+
+    def _place(width_px, height_px):
+        _legend_rect(fig, 1.0 - (width_px + 2 * edge) / W)
+        relayout()
+        pos = ax.get_position()
+        yc = pos.y0 + pos.height / 2.0
+        hf = height_px / H
+        yc = min(max(yc, hf / 2.0 + 0.005), 1.0 - hf / 2.0 - 0.005)
+        return yc
+
+    budget = min(LEGEND_MAX_WIDTH_FRAC * W, (a0 - min_frac) * W - 2 * edge)
+    lo = _legend_floor_pt(leg)
+    sizes, s = [], float(size0)
+    while s >= lo - 1e-9:
+        sizes.append(s); s -= 1.0
+    if not sizes or sizes[-1] > lo:
+        sizes.append(lo)
+    for _attempt in range(2):
+        choice = None
+        for size in sizes:
+            for ncol in range(max(1, math.ceil(n / LEGEND_MAX_ROWS)), LEGEND_FIT_MAX_COLS + 1):
+                _set_legend_layout(leg, ncol, size)
+                bb = leg.get_window_extent(rend)
+                if bb.height > 0.96 * H:
+                    continue                     # more columns -> fewer rows
+                if bb.width <= budget:
+                    choice = (ncol, size, bb)
+                break                            # wider from here on: try a smaller font
+            if choice is not None:
+                break
+        if choice is None:
+            break
+        ncol, size, bb = choice
+        yc = _place(bb.width, bb.height)
+        leg.set_bbox_to_anchor((1.0 - edge / W, yc), transform=fig.transFigure)
+        r2 = fig.canvas.get_renderer()
+        frac = _axes_union_frac(fig, r2)
+        hosts = _host_axes(fig)
+        # a panel grid: every panel keeps its share too, not only the union
+        each = all(a.get_window_extent(r2).width >= 0.9 * min_frac / len(hosts) * W
+                   for a in hosts) if len(hosts) > 1 else True
+        if frac >= min_frac - 0.002 and each:
+            return True
+        budget -= (min_frac - frac) * W + 1.0    # the decorations ate more: tighten, retry
+    _legend_rect(fig, None)
+    # 2) below the plot, across the canvas width: at most LEGEND_BELOW_MAX_ROWS rows and
+    #    `LEGEND_BELOW_MAX_FRAC` of the height -- a few long labels (fit models) keep their key
+    # not in a card, and not under a fit block placed below the plot (that owns the space);
+    # a fit block inside the plot must still find a clear corner on the shorter axes
+    anns = [t for t, _v in getattr(fig, "_cryosweep_ann_fits", [])
+            if t.axes is not None and t.get_visible()]
+    below_ok = (min_frac >= AXES_MIN_FRAC_WIDE
+                and not any(getattr(t, "_cryosweep_below", False) for t in anns))
+    for size in (sizes if below_ok else ()):
+        choice = None
+        for ncol in range(max(1, math.ceil(n / LEGEND_BELOW_MAX_ROWS)), n + 1):
+            _set_legend_layout(leg, ncol, size)
+            bb = leg.get_window_extent(rend)
+            if bb.width > W - 2 * edge:
+                break
+            if bb.height <= LEGEND_BELOW_MAX_FRAC * H:
+                choice = bb
+                break
+        if choice is None:
+            continue
+        leg.set_loc("lower center")
+        _legend_rect(fig, None, below=(choice.height + 2 * edge) / H)
+        relayout()
+        boxes = [a.get_position() for a in _host_axes(fig)]
+        xc = (min(b.x0 for b in boxes) + max(b.x1 for b in boxes)) / 2.0
+        half = choice.width / 2.0 / W
+        xc = min(max(xc, half + edge / W), 1.0 - half - edge / W)
+        leg.set_bbox_to_anchor((xc, edge / H + getattr(fig, "_cryosweep_caption_strip", 0.0)),
+                               transform=fig.transFigure)
+        saved = [(t, _annotation_state(t)) for t in anns]
+        # the caption's strip (T1/L4) is the caption's cost, not the legend's
+        cap_px = getattr(fig, "_cryosweep_caption_strip", 0.0) * H
+        tall = all(a.get_window_extent(rend).height >= LEGEND_BELOW_KEEP_H * h - cap_px
+                   for a, h in zip(_host_axes(fig), h0))
+        # a rotated y label sized to its panel at render time must still fit the shorter
+        # panel (stacked panels: it would run off the canvas)
+        tall = tall and all(not a.yaxis.label.get_text() or
+                            a.yaxis.label.get_window_extent(rend).height
+                            <= YLABEL_FIT_FRAC * a.get_window_extent(rend).height
+                            for a in fig.axes if a.get_visible())
+        if tall and not any(_ann_on_ink(t) for t in anns):
+            return True
+        # the shorter plot moved the data under a fit block: re-fit it from its own variants
+        # (a wrap) before giving the legend up for a note
+        if tall and _refit_annotations_on_ink(fig, anns):
+            return True
+        for t, st in saved:                       # a fit block lost its corner: not here
+            _restore_annotation(t, st)
+        leg.set_loc("center right")
+        _legend_rect(fig, None)
+        relayout()
+        break
+    _legend_rect(fig, None)
+    leg.set_loc("center right")
+    # 3) a small ordered family (fields / temperatures, here a twin's chi and 1/chi): the same
+    #    colourbar + small key as a long one, rather than a note (render time only: the
+    #    figure gains a colourbar axes once)
+    ctx = getattr(leg, "_cryosweep_ctx", None)
+    one_frame = len({tuple(np.round(a.get_position().bounds, 4)) for a in _host_axes(fig)}) == 1
+    if (ctx is not None and not getattr(fig, "_cryosweep_legend_final", False)
+            and getattr(fig, "_cryosweep_cbar", None) is None and one_frame
+            and _multi_kind_ordered(labels, ctx[1].field_unit)):
+        leg.remove()
+        _draw_legend(ax, ctx[0], ctx[1], ctx[2], handles=list(handles), ordered_min=3,
+                     force_loc="outside")       # the small key: off the plot like the original
+        return True
+    # 4) a short key (fit models, a few series) never collapses to a note: a free inside
+    #    corner at a smaller font, else the least-covered corner with a white backing
+    #    (rule B: a short fit-model key takes a corner only clear of reference lines and of
+    #    an inset's tick labels too, and never a backed one -- step 5 places it instead)
+    fit_key = n <= SHORT_FIT_KEY_MAX and any(getattr(h, "get_gid", lambda: None)() == "fit"
+                                             for h in handles)
+    # K2 (owner 2026-12-03) only improves on this step: a short marker key keeps the corner
+    # (free, or backed on almost nothing) the old rule gives it; K2 acts in step 5, where the
+    # old outcome was "key: see CSV"
+    marker_key = not fit_key and n <= SHORT_FIT_KEY_MAX and _is_marker_key(handles)
+    if n <= LEGEND_INSIDE_MAX:
+        relayout()
+        leg.set_bbox_to_anchor(None)
+        best = None
+        for size in sizes:
+            _set_legend_layout(leg, 1, size)
+            for loc in _LEGEND_INSIDE_CORNERS:
+                leg.set_loc(loc)
+                hits = _legend_corner_hits(ax, leg)
+                if hits == 0 and not fit_key:
+                    return True
+                if hits == 0 and _clear_of_reflines_and_insets(ax, leg):
+                    leg._cryosweep_k1 = True
+                    return True
+                if best is None or hits < best[0]:
+                    best = (hits, size, loc)
+        # no free corner: a backed key only where it hides (almost) nothing -- a key on the
+        # data is worse than the note
+        if best is not None and best[0] <= 2 and not fit_key:
+            _set_legend_layout(leg, 1, best[1])
+            leg.set_loc(best[2])
+            _back_legend(leg)
+            return True
+        leg.set_loc("center right")
+    # nothing fits (T4, stage C): a temperature family becomes a T colour bar (the curves
+    # coloured by T, keyed once); any other family gets no box -- the legend is left out and
+    # a warning says so (the series are listed in the CSV)
+    if _t4_colour_bar(ax, leg, handles, labels, relayout):
+        return True
+    # 5) rule B (fontfix): a short key that names a fit model is never left out for "key:
+    #    see CSV" -- the model name stays on the figure. Below the axes (the fit blocks move
+    #    out of its way: a clear corner, else below the axes above the key), never on data.
+    #    K2 (owner 2026-12-03): a short key of marker entries (the +B / -B / asym key left
+    #    beside a T colour bar) takes the same corner-or-below placement, but below the axes
+    #    only where the plot keeps its height, its decorations and a T colour bar its room
+    #    (`guard_h0`); else it gives way as below, as a fit key that fits nowhere does.
+    # a marker key that gives way leaves the layout as it found it: the constrained layout
+    # has more than one fixed point (text in axes coordinates), so the attempt's relayouts
+    # would otherwise move the plot it hands back
+    boxes0 = ([(a_, a_.get_position(original=True).frozen(), a_.get_position().frozen())
+               for a_ in fig.axes] if marker_key else [])
+    if ((fit_key or marker_key)
+            and _short_fit_key_below(fig, ax, leg, n, sizes, edge, anns, relayout,
+                                     below=min_frac >= AXES_MIN_FRAC_WIDE,
+                                     guard_h0=h0 if marker_key else None)):
+        _look(fig, "K1" if fit_key else "K2")
+        return True
+    for a_, orig, act in boxes0:
+        a_._set_position(orig, which="original")
+        a_._set_position(act, which="active")
+    # P3: a key that fits nowhere with the hidden-bar wording tries its shorter rung first
+    # (down to the plain '±1σ' every such key fitted with before), rather than going away
+    labels2, stepped = ((labels, False) if not getattr(fig, "_cryosweep_legend_final", False)
+                        else _sigma_label_step_down(handles, labels))  # render time: _draw_legend
+    if stepped:
+        leg._cryosweep_src = (handles, labels2, size0)
+        _set_legend_layout(leg, max(1, math.ceil(n / LEGEND_MAX_ROWS)), size0)
+        return _fit_outside_legend(ax, leg, min_frac, relayout)
+    _set_legend_layout(leg, max(1, math.ceil(n / LEGEND_MAX_ROWS)), size0)
+    leg.set_visible(False)
+    _legend_rect(fig, None)
+    relayout()
+    leg._cryosweep_omitted = n                # warned by _render_kind_canvas if it stays so
+    _refit_annotations_on_ink(fig, anns)      # the wider plot may have moved data under it
+    return False
+
+
+def _is_marker_key(handles):
+    """K2: every entry of the key is a marker without a line (a role / sign key such as
+    R_xy(+B), R_xy(-B), R_asym); a heading entry (no marker, no line) may stand with them."""
+    marks = 0
+    for h in handles:
+        if not isinstance(h, Line2D) or str(h.get_linestyle()) not in ("None", "none", "", " "):
+            return False
+        if str(h.get_marker()) not in ("None", "none", "", " "):
+            marks += 1
+    return marks > 0
+
+
+def _t4_roomy(fig, rend=None):
+    """T4's room test for a plot beside its T colour bar: every host axes keeps 30 % of the
+    canvas width and 20 % of its height."""
+    rend = rend or fig.canvas.get_renderer()
+    W, H = fig.bbox.width, fig.bbox.height
+    return all(a.get_window_extent(rend).width >= 0.3 * W
+               and a.get_window_extent(rend).height >= 0.2 * H for a in _host_axes(fig))
+
+
+def _drawn_tick_labels(ax):
+    """The tick labels the axes actually draws (inside the view limits; matplotlib keeps
+    labels for ticks beyond the view that are never drawn)."""
+    out = []
+    for axis in (ax.xaxis, ax.yaxis):
+        try:
+            ticks = axis._update_ticks()
+        except Exception:                     # noqa: BLE001 (private API moved: all labels)
+            out += list(axis.get_ticklabels())
+            continue
+        for t in ticks:
+            out += [lab for lab in (t.label1, t.label2) if lab.get_visible()]
+    return out
+
+
+def _below_key_guard(fig, leg, h0, collapsed):
+    """K2 guard (verify 2026-12-03) for a key placed below the axes: the layout held (no
+    collapse), every host axes keeps LEGEND_BELOW_KEEP_H of its height without the key (the
+    caption strip is the caption's cost, as in step 2), a rotated y label still fits its
+    axes, the key is on no tick or axis label, and a T colour bar keeps T4's room."""
+    if collapsed:
+        return False
+    rend = fig.canvas.get_renderer()
+    hosts = _host_axes(fig)
+    cap_px = getattr(fig, "_cryosweep_caption_strip", 0.0) * fig.bbox.height
+    if not all(a.get_window_extent(rend).height >= LEGEND_BELOW_KEEP_H * h - cap_px
+               for a, h in zip(hosts, h0)):
+        return False
+    if not all(not a.yaxis.label.get_text()
+               or a.yaxis.label.get_window_extent(rend).height
+               <= YLABEL_FIT_FRAC * a.get_window_extent(rend).height
+               for a in fig.axes if a.get_visible()):
+        return False
+    bb = leg.get_window_extent(rend)
+    for a in hosts:
+        for t in _drawn_tick_labels(a) + [a.xaxis.label, a.yaxis.label]:
+            if t.get_visible() and t.get_text() and bb.overlaps(t.get_window_extent(rend)):
+                return False
+    if getattr(fig, "_cryosweep_cbar", None) is not None and not _t4_roomy(fig, rend):
+        return False
+    return True
+
+
+def _short_fit_key_below(fig, ax, leg, n, sizes, edge, anns, relayout, below=True,
+                         guard_h0=None):
+    """Rule B (fontfix 2026-11-29): a short key that names a fit model stays on the figure.
+    a) a clear inside corner (no data, fit or text under it), its long labels wrapped if need
+       be (one column, the legend's font down to its floor);
+    b) else -- not in a card (`below` False), whose axes keep their share -- below the axes,
+       across the canvas width (as many columns as fit, labels wrapped if need be), and every
+       fit block moves off the data: a block already below the axes is re-reserved above the
+       key's strip; a block inside the axes that the shorter plot put on ink is re-placed from
+       its own variants, else below the axes.
+    `guard_h0` (K2, a marker key): the host axes heights without the key; part b is taken only
+    where `_below_key_guard` holds, else the key gives way (False) as a fit key that does not
+    fit at all does.
+    True when the key is shown."""
+    import textwrap
+    rend = fig.canvas.get_renderer()
+    W, H = fig.bbox.width, fig.bbox.height
+    handles, labels, size0 = leg._cryosweep_src
+    leg._cryosweep_src0 = leg._cryosweep_src     # the unwrapped labels, for the next fit
+    # a) a clear inside corner with the long labels wrapped (a model name over two lines):
+    #    the plot keeps its size, so the layout (and a panel-mode canvas) has a fixed point
+    longest = max((len(str(lab)) for lab in labels), default=0)
+    wraps = []
+    for k in (None, "comma", max(12, (longest + 1) // 2)):
+        if k is None:
+            w_ = [str(lab) for lab in labels]
+        elif k == "comma":
+            w_ = [str(lab).replace(", ", ",\n", 1) for lab in labels]
+        else:
+            w_ = [chr(10).join(textwrap.wrap(str(lab), k)) or str(lab) for lab in labels]
+        if w_ not in wraps:
+            wraps.append(w_)
+    leg.set_visible(True)
+    _legend_rect(fig, None)
+    relayout()
+    leg.set_bbox_to_anchor(None)
+    for size in sizes:
+        for w_ in wraps:
+            leg._cryosweep_src = (handles, w_, size0)
+            _set_legend_layout(leg, 1, size)
+            for loc in _LEGEND_INSIDE_CORNERS:
+                leg.set_loc(loc)
+                if _legend_corner_hits(ax, leg) == 0 and _clear_of_reflines_and_insets(ax, leg):
+                    leg._cryosweep_k1 = True
+                    return True
+    leg._cryosweep_src = (handles, labels, size0)
+    if not below:                 # a card keeps its axes: no strip below them (stage 2 too)
+        leg._cryosweep_src0 = None
+        _set_legend_layout(leg, max(1, math.ceil(n / LEGEND_MAX_ROWS)), size0)
+        leg.set_loc("center right")
+        return False
+    # b) below the axes, across the canvas width
+    choice = None
+    for size in sizes:
+        for ncol in range(n, 0, -1):
+            _set_legend_layout(leg, ncol, size)
+            bb = leg.get_window_extent(rend)
+            if bb.width <= W - 2 * edge:
+                choice = bb
+                break
+        if choice is not None:
+            break
+    # still too wide in one column at the floor font: wrap the long labels (a model name
+    # over two lines), one column -- the key is compacted, not dropped
+    for k in range(longest - 1, 11, -1):
+        if choice is not None:
+            break
+        wrapped = [chr(10).join(textwrap.wrap(str(lab), k)) or str(lab) for lab in labels]
+        leg._cryosweep_src = (handles, wrapped, size0)
+        _set_legend_layout(leg, 1, sizes[-1])
+        bb = leg.get_window_extent(rend)
+        if bb.width <= W - 2 * edge:
+            choice = bb
+    if choice is None:
+        leg._cryosweep_src = (handles, labels, size0)
+        leg._cryosweep_src0 = None
+        _set_legend_layout(leg, max(1, math.ceil(n / LEGEND_MAX_ROWS)), size0)
+        return False
+    leg.set_visible(True)
+    leg.set_bbox_to_anchor(None)
+    leg.set_loc("lower center")
+    import contextlib
+    import warnings as _w
+    _rec = []
+    # K2 reads a collapse of the layout from its warning (the boxes go stale); K1 as before
+    with (_w.catch_warnings(record=True) if guard_h0 is not None
+          else contextlib.nullcontext()) as _cw:
+        if guard_h0 is not None:
+            _w.simplefilter("always")
+            _rec = _cw
+        _legend_rect(fig, None, below=(choice.height + 2 * edge) / H)
+        relayout()
+
+    def _anchor():
+        boxes = [a.get_position() for a in _host_axes(fig)]
+        xc = (min(b.x0 for b in boxes) + max(b.x1 for b in boxes)) / 2.0
+        half = choice.width / 2.0 / W
+        xc = min(max(xc, half + edge / W), 1.0 - half - edge / W)
+        leg.set_bbox_to_anchor((xc, edge / H + getattr(fig, "_cryosweep_caption_strip", 0.0)),
+                               transform=fig.transFigure)
+
+    _anchor()
+    if guard_h0 is not None:
+        # K2: checked before anything else moves, and a marker key never moves a fit block
+        # (a block below the axes, or one the shorter plot puts on data, is a no)
+        collapsed = any("collapsed" in str(r.message) for r in _rec)
+        if (not _below_key_guard(fig, leg, guard_h0, collapsed)
+                or any(getattr(t, "_cryosweep_below", False) or _ann_on_ink(t) for t in anns)):
+            leg._cryosweep_src = (handles, labels, size0)
+            leg._cryosweep_src0 = None
+            _set_legend_layout(leg, max(1, math.ceil(n / LEGEND_MAX_ROWS)), size0)
+            leg.set_bbox_to_anchor(None)
+            leg.set_loc("center right")
+            _legend_rect(fig, None)
+            relayout()
+            return False
+        leg._cryosweep_k1 = True
+        return True
+    reg = {id(t): (v, bl) for t, (v, bl) in getattr(fig, "_cryosweep_ann_fits", [])}
+    for t in anns:
+        v, bl = reg.get(id(t), ([t.get_text()], []))
+        if getattr(t, "_cryosweep_below", False):
+            _annotation_below_axes(t, v + bl, fig.canvas.get_renderer())
+        elif _ann_on_ink(t) and not _refit_annotations_on_ink(fig, [t]):
+            _annotation_below_axes(t, v + bl, fig.canvas.get_renderer())
+    relayout()
+    _anchor()
+    leg._cryosweep_k1 = True
+    return True
+
+
+def _clear_of_reflines_and_insets(ax, leg):
+    """Rule B corner test on top of `_legend_corner_hits` (which samples data/fit ink only):
+    the key also keeps off reference lines (a Dulong-Petit level, a zero line) and off an
+    inset WITH its tick labels and a margin round it (the labels hang outside the frame; a key
+    there pushed the inset onto the data)."""
+    fig = ax.get_figure()
+    rend = fig.canvas.get_renderer()
+    bb = leg.get_window_extent(rend)
+    pad = _LEGEND_CLEARANCE_PT * fig.dpi / 72.0
+    box = (bb.x0 - pad, bb.y0 - pad, bb.x1 + pad, bb.y1 + pad)
+
+    def _hit(o):
+        return not (o.x1 < box[0] or o.x0 > box[2] or o.y1 < box[1] or o.y0 > box[3])
+
+    for a in fig.axes:
+        if not a.get_visible():
+            continue
+        if a is not ax and a.get_label() == "inset":
+            tb = a.get_tightbbox(rend)
+            m = 3.0 * pad
+            if tb is not None and not (tb.x1 + m < box[0] or tb.x0 - m > box[2]
+                                       or tb.y1 + m < box[1] or tb.y0 - m > box[3]):
+                return False
+            continue
+        for ln in a.lines:
+            gid = str(ln.get_gid() or "")
+            if ln.get_visible() and gid.startswith("refline") and _hit(ln.get_window_extent(rend)):
+                return False
+    return True
+
+
+def _t4_colour_bar(ax, leg, handles, labels, relayout):
+    """T4 (stage C): key a temperature family by a T colour bar in place of the legend `leg`
+    (the curves coloured by T, the unlabelled fits black). True when the bar is drawn; False
+    (and the legend restored) when the family is not a temperature family or the canvas is
+    too small for the bar too."""
+    fig = ax.get_figure()
+    ctx = getattr(leg, "_cryosweep_ctx", None)
+    if ctx is None:
+        return False
+    W, H = fig.bbox.width, fig.bbox.height
+    one_frame = len({tuple(np.round(a.get_position().bounds, 4)) for a in _host_axes(fig)}) == 1
+    srcs = [getattr(h, "_cryosweep_label_src", None) or lab for h, lab in zip(handles, labels)]
+    tinfo = _ordered_info(srcs, ctx[1].field_unit, 2, channel_prefix=True)
+    if not (tinfo is not None and tinfo["quantity"] == "T"
+            and getattr(fig, "_cryosweep_cbar", None) is None and one_frame
+            and not getattr(fig, "_cryosweep_legend_final", False)):
+        return False
+    leg.set_visible(False)
+    _draw_legend(ax, ctx[0], ctx[1], ctx[2], handles=list(handles), ordered_min=2,
+                 force_loc="outside", channel_prefix=True)
+    cb = getattr(fig, "_cryosweep_cbar", None)
+    relayout()
+    r2 = fig.canvas.get_renderer()
+    roomy = _t4_roomy(fig, r2)
+    if cb is not None and roomy:
+        if ax.get_legend() is leg:                # the bar keys every series: no small key
+            leg.remove()
+        fig._cryosweep_t4_cbar = True
+        _t4_fits_black(fig, ctx[1])
+        _look(fig, "T4")
+        return True
+    # a canvas too small for the colour bar too: no box
+    if cb is not None:
+        cb.remove()
+        fig._cryosweep_cbar = None
+    if ax.get_legend() is not None and ax.get_legend() is not leg:
+        ax.get_legend().remove()
+        ax.legend_ = leg
+    leg.set_visible(True)
+    return False
+
+def _key_pointer(fig, style):
+    """S7 (owner 2026-11-26, "short 'see CSV' pointer"): a key left out in the FINAL layout
+    (not T-coloured, so no colour bar) is replaced by "key: see CSV" in the caption strip:
+    below the axes, never on the data, mandatory at any width. Decided once, after the last
+    legend refit, so an earlier pass that dropped the key and a later one that placed it
+    never leave both."""
+    if not any(ax.get_legend() is not None and getattr(ax.get_legend(), "_cryosweep_omitted",
+                                                       None)
+               and not ax.get_legend().get_visible() for ax in fig.axes):
+        return
+    _caption_clauses(fig, [(_CAP_KEY, ["key: see CSV"], True)])
+    cap = figure_caption(fig)
+    if cap is not None:
+        rend = fig.canvas.get_renderer()
+        before = cap._choose(rend, obstacles=False)[2]
+        cap._variants, cap._keep_all = _compose_caption(fig._cryosweep_caption_clauses)
+        cap._short = _shortest_clauses(fig._cryosweep_caption_clauses)
+        cap.set_text(cap._variants[0])
+        if cap._choose(rend, obstacles=False)[2] != before:
+            # the pointer wrapped the caption onto a second line: lay the figure out again
+            # now, so the geometry the figure returns with is the settled one (W2; twice:
+            # the constrained layout settles a new caption height in two passes)
+            fig.draw_without_rendering()
+            fig.draw_without_rendering()
+    else:
+        _install_caption(fig, style)
+    _look(fig, "T4")
+
+
+def _refit_annotations_on_ink(fig, anns):
+    """After a legend placement changed the plot's size: every fit block that now sits on
+    data/fit ink is re-placed from its registered variants (strict corners only). True when
+    none is left on ink. A block that was clear is not touched, so figures that were already
+    fine stay byte-identical."""
+    reg = {id(t): v for t, (v, _b) in getattr(fig, "_cryosweep_ann_fits", [])}
+    ok = True
+    for t in anns:
+        if not _ann_on_ink(t):
+            continue
+        st = _annotation_state(t)
+        placed = False
+        for v in reg.get(id(t), []):
+            t.set_text(v)
+            if _place_annotation(t, strict=True) is not None and not _ann_on_ink(t):
+                placed = True
+                break
+        if not placed:
+            _restore_annotation(t, st)
+            ok = False
+    return ok
+
+
+def _multi_kind_ordered(labels, field_unit):
+    """A small ordered family drawn as two kinds (a twin's "5 kOe" and "1/χ 5 kOe"): its
+    legend doubles every field, so it is keyed like a long family."""
+    info = _ordered_info(labels, field_unit, 3)
+    return info is not None and len({p for p, v in zip(info["prefixes"], info["values"])
+                                     if v is not None}) > 1
+
+
+def _colour_cycle_len(style):
+    """How many categorical colours a family gets before two series share one."""
+    if style is not None and getattr(style, "palette", None):
+        return len(style.palette)
+    return len(matplotlib.rcParams["axes.prop_cycle"].by_key().get("color", ["C0"]))
+
+
+def _many_t_family(labels, style):
+    """Rule A (fontfix 2026-11-29): a temperature family with MORE distinct temperatures than
+    the categorical colour cycle -- a categorical legend would have to repeat a colour -- is
+    keyed by the T colour bar (T4) at any font. The decision reads the series, not whether a
+    legend happens to fit: a serif and a sans font at the same size draw the same key. Smaller
+    temperature families keep today's placement (a legend where one fits)."""
+    info = _ordered_info(labels, getattr(style, "field_unit", "Oe"), 2, channel_prefix=True)
+    if info is None or info["quantity"] != "T":
+        return False
+    temps = {round(v, 6) for v in info["values"] if v is not None}
+    return len(temps) > _colour_cycle_len(style)
+
+
+def _legend_corner_hits(ax, leg):
+    """Ink samples (data, fits) under an inside legend, plus a large count if it overlaps
+    a text block or an inset."""
+    fig = ax.get_figure()
+    rend = fig.canvas.get_renderer()
+    bb = leg.get_window_extent(rend)
+    xy, r = _ink_samples_px(ax)
+    hits = _ink_touches((bb.x0, bb.y0, bb.x1, bb.y1), xy, r,
+                        _LEGEND_CLEARANCE_PT * fig.dpi / 72.0)
+    ab = ax.get_window_extent(rend)
+    if bb.x0 < ab.x0 or bb.x1 > ab.x1 or bb.y0 < ab.y0 or bb.y1 > ab.y1:
+        hits += 10_000
+    for t in ax.texts:
+        if t.get_visible() and t.get_text() and bb.overlaps(t.get_window_extent(rend)):
+            hits += 1000
+    for a in fig.axes:
+        if a is not ax and a.get_label() == "inset" and bb.overlaps(a.get_window_extent(rend)):
+            hits += 1000
+    return hits
+
+
+def _free_of_decor(txt):
+    """True when `txt` overlaps no plot, tick label, axis label or other text."""
+    fig = txt.axes.get_figure()
+    rend = fig.canvas.get_renderer()
+    bb = txt.get_window_extent(rend)
+    boxes = []
+    for a in fig.axes:
+        if not a.get_visible():
+            continue
+        boxes.append(a.get_window_extent(rend))
+        arts = [a.xaxis.label, a.yaxis.label] + a.get_xticklabels() + a.get_yticklabels()
+        arts += [t for t in a.texts if t is not txt]
+        boxes += [t.get_window_extent(rend) for t in arts if t.get_visible() and t.get_text()]
+    return not any(bb.overlaps(o) for o in boxes)
+
+
+def _ann_on_ink(txt, max_hits=2):
+    """True when a fit block sits on more than `max_hits` sampled points of data/fit ink."""
+    ax = txt.axes
+    fig = ax.get_figure()
+    bb = txt.get_window_extent(fig.canvas.get_renderer())
+    hits = 0
+    for host in fig.axes:
+        xy, r = _ink_samples_px(host)
+        hits += _ink_touches((bb.x0, bb.y0, bb.x1, bb.y1), xy, r, 0.0)
+    return hits > max_hits
+
+
+def _apply_sweep_direction(fig):
+    """↓ curves of an ordered family (same colour as their ↑ partner): an open triangle
+    where they carry markers, a dashed line where they are drawn as a line."""
+    for ln in getattr(fig, "_cryosweep_sweep_down", []):
+        if ln.get_marker() not in (None, "None", "", " "):
+            ln.set_marker("^")
+        if ln.get_linestyle() not in ("None", "", " ", "none"):
+            ln.set_linestyle("--")
+
+
+def _legend_rect(fig, right, below=0.0):
+    """Reserve the canvas right of figure-fraction `right` (None: none) and a strip of
+    height `below` at the bottom for an outside legend. Only the legend's own share of the
+    layout rect changes: the rest belongs to other placements (a fit block below the axes)."""
+    eng = fig.get_layout_engine()
+    l, b, w, h = tuple(eng.get().get("rect", (0, 0, 1, 1)))
+    prev = getattr(fig, "_cryosweep_legend_below", 0.0)
+    if prev and getattr(fig, "_cryosweep_legend_rect_set", None) != (l, b, w, h):
+        prev = 0.0                                # another placement reset the rect since
+    b, h = b - prev, h + prev                     # the rect without the legend's strip
+    full = fig._cryosweep_rect_pre_legend[2]
+    w = full if right is None else max(min(full, right - l), 0.05)
+    # T1/L4: a legend below the plot sits ABOVE the figure caption (both at the bottom)
+    cap = _caption_strip(fig, below > 0)
+    below = below + cap if below > 0 else 0.0
+    fig._cryosweep_legend_below = below
+    new = (l, b + below, w, max(h - below, 0.05))
+    fig._cryosweep_legend_rect_set = new
+    eng.set(rect=new)
+
+
+def _refit_outside_legends(fig, min_frac=AXES_MIN_FRAC_WIDE):
+    """Re-run the outside-legend fit on the finished figure (later passes resized labels)."""
+    fitted = False
+    for a in fig.axes:
+        leg = a.get_legend()
+        if leg is not None and getattr(leg, "_cryosweep_fit", False):
+            _fit_outside_legend(a, leg, min_frac)
+            fitted = True
+    return fitted
+
+
+def _legend_on_canvas(leg, rend=None):
+    fig = leg.get_figure(root=True) if hasattr(leg, "get_figure") else leg.figure
+    bb, fb = leg.get_window_extent(rend), fig.bbox
+    return (bb.x0 >= fb.x0 - 1 and bb.y0 >= fb.y0 - 1 and bb.x1 <= fb.x1 + 1
+            and bb.y1 <= fb.y1 + 1)
+
 
 def _right_decor_frac(ax_host):
     """Rightmost extent of every axis' y-axis decorations (tick labels + axis label), in
@@ -144,71 +1298,6 @@ def _freeze_offset_spines(fig):
             offset_px = sp.get_window_extent(rend).x0 - axes.get_window_extent(rend).x1
             sp.set_position(("outward", offset_px / fig.dpi * 72.0))
 
-_LEGEND_CANVAS_PAD_IN = 0.1        # breathing room kept to the right of an outside legend
-
-def _grow_canvas_for_legend(ax, leg, gap_frac=0.0):
-    """An outside-right legend at fixed canvas width squeezes the axes (constrained
-    layout takes the legend's space from the axes). Grow the canvas by the legend's
-    measured width instead so the axes keep their intended size. Once per figure.
-    `gap_frac` = extra anchor offset beyond the standard 1.02 (axes-fraction of the host);
-    when it is non-zero the anchor sits past the right-side decorations of a multi-axes
-    composite and a single predicted grow cannot place it -- see `_fit_canvas_to_outside_legend`."""
-    fig = ax.get_figure()
-    if getattr(fig, "_cryosweep_legend_grown", False):
-        return
-    fig._cryosweep_legend_grown = True
-    fig.canvas.draw()                                    # realize layout to measure the legend
-    if gap_frac > 0 and _is_overlaid_composite(ax):
-        _fit_canvas_to_outside_legend(ax, leg)
-        return
-    leg_in = leg.get_window_extent().width / fig.dpi
-    if gap_frac > 0:
-        leg_in += gap_frac * ax.get_window_extent().width / fig.dpi
-    fig._cryosweep_legend_extra_in = leg_in + _LEGEND_CANVAS_PAD_IN  # GUI export resize honours it
-    w, h = fig.get_size_inches()
-    fig.set_size_inches(w + fig._cryosweep_legend_extra_in, h)
-
-def _fit_canvas_to_outside_legend(ax, leg, passes=4):
-    """Place an outside legend that is anchored past a multi-axes composite's right-side
-    decorations, i.e. at a host-axes fraction well beyond 1.0.
-
-    Growing the canvas by a predicted amount cannot work there. `set_size_inches` re-flows
-    constrained layout, the host axes widen, and EVERY axes-fraction quantity is multiplied
-    by the growth -- the anchor included -- so the legend ends up further outside the canvas
-    than before the grow. The distances that actually matter here (a tick-label column, a
-    rotated axis label) are text: fixed in points, not a proportion of the axes.
-
-    So measure instead of predicting. The legend is taken out of the layout -- the axes then
-    keep their intended size by construction, which is the whole point of growing the canvas
-    -- and the canvas is grown by the legend's *realized* overflow with the anchor rule
-    re-applied in the layout each grow produces.
-
-    Growing alone is not enough: constrained layout hands the whole of the extra width to the
-    axes, which carries the decorations (and so the anchor) right along with the canvas edge --
-    measured, the overflow barely moved across four passes. So the growth is paired with a
-    layout `rect` scaled by the inverse of it, which pins the axes region at its current pixel
-    width and turns the new width into right margin. Same remedy class as the offset-spine
-    reservation above. That makes one pass exact; the rest are insurance."""
-    fig = ax.get_figure()
-    _freeze_offset_spines(fig)
-    leg.set_in_layout(False)              # the axes keep their intended size by construction
-    eng = fig.get_layout_engine()
-    for _ in range(passes):
-        leg.set_bbox_to_anchor((_right_decor_frac(ax) + 0.02, 0.5), transform=ax.transAxes)
-        fig.canvas.draw()
-        rend = fig.canvas.get_renderer()
-        need = (leg.get_window_extent(rend).x1 + _LEGEND_CANVAS_PAD_IN * fig.dpi
-                - fig.get_window_extent(rend).x1)
-        if need <= 1.0:
-            break
-        w, h = fig.get_size_inches()
-        extra = need / fig.dpi
-        fig._cryosweep_legend_extra_in = getattr(fig, "_cryosweep_legend_extra_in", 0.0) + extra
-        rect = getattr(eng, "get", lambda: {})().get("rect", (0, 0, 1, 1))
-        keep = w / (w + extra)                     # figure-fraction rescale that holds pixels
-        eng.set(rect=(rect[0] * keep, rect[1], rect[2] * keep, rect[3]))
-        fig.set_size_inches(w + extra, h)
-
 def _new_fig(style):
     fig = Figure(figsize=(style.width_mm * _MM, style.height_mm * _MM),
                  dpi=style.dpi, layout="constrained")
@@ -220,7 +1309,7 @@ def _as_list(results):
 
 def _cmap_colors(name, n, reverse):
     try:
-        cmap = matplotlib.colormaps[name]
+        cmap = _cut_viridis(matplotlib.colormaps[name])     # V1C: no pale-yellow end
     except KeyError:
         return None                      # unknown name -> caller falls back to default cycle
     if reverse:
@@ -269,7 +1358,12 @@ def _errorbar_series(ax, s, kw):
         # if all points are masked (no solid), keep label so series appears in the legend once
         ekw["markerfacecolor"] = "none"
         ekw["color"] = color
-        ax.errorbar(x[mask], y[mask], yerr=ye[mask], **ekw)
+        hollow = ax.errorbar(x[mask], y[mask], yerr=ye[mask], **ekw)
+        # the fill IS the flag: a global marker_fill must not erase it (O6i G3)
+        from cryosweep_core.plotting.roles import mark_fill_meaning
+        mark_fill_meaning(hollow.lines[0])
+        if has_solid:
+            mark_fill_meaning(cont.lines[0])
 
 
 def _connect_sort(x, y):
@@ -300,18 +1394,82 @@ def _connect_sort(x, y):
     return np.asarray(out_x, float), np.asarray(out_y, float)
 
 
-def _plot_data(ax, results, kind, spec, style, overlay=None):
-    """Plot the selected data series (markers only). Raises ValueError if nothing selected."""
+_BRIDGE_GROUP_RE = re.compile(r"^Bridge (\d+)$")
+
+
+def _series_channel(r, s, kind):
+    """The bridge channel a plotted series belongs to (figure request 2a), or None: resistivity series
+    carry it in their group ("Bridge n"), every Hall series is the result's Hall channel."""
+    probe = getattr(kind, "probe", None)
+    if probe == "resistivity":
+        m = _BRIDGE_GROUP_RE.match(str(getattr(s, "group", "") or ""))
+        return int(m.group(1)) if m else None
+    if probe in ("hall", "hall_tdep"):
+        ch = (getattr(r, "data", None) or {}).get("hall_channel")
+        return ch if isinstance(ch, int) else None
+    return None
+
+
+def _display_label(label, ch, style):
+    """A legend label with the user's channel label (GlobalStyle.channel_labels) in place of
+    the "Ch{n} " prefix, or in front of an unprefixed label. Unchanged when no label is set
+    for `ch` -- every default figure stays as it was. Display only."""
+    labels = getattr(style, "channel_labels", None) or {}
+    if ch is None or ch not in labels:
+        return label
+    _acted.mark("style.channel_labels")      # D4
+    pre = f"Ch{ch} "
+    rest = label[len(pre):] if label.startswith(pre) else label
+    return f"{labels[ch]} {rest}"
+
+
+def _hall_heading_name(plotted, kind, style):
+    """The user's label for the one channel a Hall figure shows, or None."""
+    if getattr(kind, "probe", None) not in ("hall", "hall_tdep"):
+        return None
+    chans = {_series_channel(r, s, kind) for r, s in plotted}
+    labels = getattr(style, "channel_labels", None) or {}
+    if len(chans) != 1:
+        return None
+    ch = next(iter(chans))
+    return labels.get(ch) if ch is not None else None
+
+
+def _hall_legend_heading(ax, plotted, kind, style):
+    """Figure request 2a: a Hall figure names its channel ONCE, as an empty first legend entry (no
+    marker, no line), instead of prefixing every temperature. Nothing without a label."""
+    name = _hall_heading_name(plotted, kind, style)
+    if name:
+        # an explicit colour: the heading must not take a slot of the series colour cycle
+        ax.plot([], [], ls="none", marker="None", color="0.2", label=name,
+                gid=LEGEND_HEADING_GID)
+
+
+def _plot_data(ax, results, kind, spec, style, overlay=None, skip_roles=()):
+    """Plot the selected data series (markers only). Raises ValueError if nothing selected.
+    Series whose role is in `skip_roles` are never drawn here (a renderer that draws its fit
+    curves itself passes ("fit",))."""
     if overlay is None:
         plotted = []
         for r in results:
             for s in select_series(kind.series(r, field_unit=style.field_unit), spec):
+                if s.role in skip_roles:
+                    continue
                 plotted.append((r, s))
         if not plotted:
             raise NothingToPlot(f"no series selected for kind {kind.key}")
         n = len(plotted)
-        cmap_colors = _cmap_colors(style.colormap, n, style.colormap_reverse) if style.colormap else None
-        connect = (spec.connect_lines if spec.connect_lines is not None else style.connect_lines) \
+        # MR parts (resolved mr_parts "even+raw"): the parts of one loop share one colour
+        pgroups = [getattr(s, "part_of", None) for _, s in plotted]
+        pidx = None
+        if all(pgroups) and len(set(pgroups)) < n:
+            uniq = list(dict.fromkeys(pgroups))
+            pidx = [uniq.index(g) for g in pgroups]
+            n_col = len(uniq)
+        else:
+            n_col = n
+        cmap_colors = _cmap_colors(style.colormap, n_col, style.colormap_reverse) if style.colormap else None
+        connect = eff_connect(style, spec) \
             and kind.key in _CONNECT_KINDS
         # PQ-3 Task 4: VSM ramp split. Only when a selected series carries a `linestyle`
         # (set exclusively by the VSM ramp-split builders) do we colour-by-group + apply the
@@ -324,6 +1482,11 @@ def _plot_data(ax, results, kind, spec, style, overlay=None):
                 if s.group not in _rgroups:
                     _rgroups.append(s.group)
             ramp_gcolor = _group_color_map(_rgroups, style)
+        _hall_legend_heading(ax, plotted, kind, style)
+        # an ordered family (>~12 temperatures / fields): colour by value, keyed by a colourbar
+        labels = [series_label(r, s) + (s.label_suffix if getattr(s, "label_suffix", "")
+                                        and spec.direction_arrows else "") for r, s in plotted]
+        ordered = None if ramp_mode else _ordered_colour_map(labels, style)
         for i, (r, s) in enumerate(plotted):
             x, y = np.asarray(s.x, float), np.asarray(s.y, float)
             if connect and x.size:
@@ -331,8 +1494,12 @@ def _plot_data(ax, results, kind, spec, style, overlay=None):
             label = series_label(r, s)
             if getattr(s, "label_suffix", "") and spec.direction_arrows:
                 label = label + s.label_suffix
+            ch = _series_channel(r, s, kind)
+            # resistivity: the label names its bridge; a Hall figure is one channel, named
+            # once by a legend heading (below) instead of on every entry
+            shown = _display_label(label, ch, style) if kind.probe == "resistivity" else label
             kw = dict(marker=style.marker, ls=("-" if connect else "none"),
-                      ms=style.marker_size, label=label)
+                      ms=eff_marker_size(style), label=shown)
             if getattr(s, "marker", None) is not None and spec.channel_markers:
                 kw["marker"] = s.marker
             if s.role == "two_point":
@@ -344,26 +1511,44 @@ def _plot_data(ax, results, kind, spec, style, overlay=None):
                 kw["markerfacecolor"] = "none"
                 if connect:
                     kw["ls"] = "--"
+                elif getattr(s, "linestyle", None):     # MR raw fallback (R9 round 6): the
+                    kw["ls"] = s.linestyle              # dashed connector is its marking
+                    kw["lw"] = style.line_width
             if connect:
                 kw["lw"] = style.line_width
             if ramp_mode:
                 kw["color"] = ramp_gcolor[s.group]              # shared colour per quantity
                 if connect:
                     kw["ls"] = getattr(s, "linestyle", None) or "-"
+            elif ordered is not None and label in ordered:
+                kw["color"] = ordered[label]
             elif n == 1 and style.color:
                 kw["color"] = style.color
             elif cmap_colors is not None:
-                kw["color"] = cmap_colors[i]
+                kw["color"] = cmap_colors[i if pidx is None else pidx[i]]
             elif style.palette:
-                kw["color"] = style.palette[i % len(style.palette)]
-            if style.edge_color is not None:
+                ci = i if pidx is None else pidx[i]
+                kw["color"] = style.palette[ci % len(style.palette)]
+            elif pidx is not None:
+                cyc = matplotlib.rcParams["axes.prop_cycle"].by_key().get("color", ["C0"])
+                kw["color"] = cyc[pidx[i] % len(cyc)]
+            # a hollow MR raw part keeps its colour on the edge (a black edge would hide it)
+            if style.edge_color is not None and not (
+                    s.role == "two_point" and getattr(s, "part", None) == "raw"):
                 kw["markeredgecolor"] = style.edge_color
             if style.edge_width is not None:
                 kw["markeredgewidth"] = style.edge_width
             if getattr(s, "yerr", None) is not None:
                 _errorbar_series(ax, s, kw)
             else:
-                ax.plot(x, y, **kw)
+                ln, = ax.plot(x, y, **kw)
+                ln._cryosweep_channel = ch      # figure request 2a: the bridge, whatever the label says
+                _tag_family(ln, label)          # the ordered recolouring finds it by this
+                if shown != label:
+                    ln._cryosweep_label_src = label   # the ordered-family parse reads this
+                if s.role == "two_point":       # hollow = fallback estimator (O6i G3)
+                    from cryosweep_core.plotting.roles import mark_fill_meaning
+                    mark_fill_meaning(ln)
         return plotted
     # ---- overlay branch: file-qualified select, colour-by-file, within-file markers ----
     want = None if spec.curves is None else set(spec.curves)
@@ -373,12 +1558,15 @@ def _plot_data(ax, results, kind, spec, style, overlay=None):
     for fi, (r, of) in enumerate(zip(results, overlay)):
         j = 0
         for s in kind.series(r, field_unit=style.field_unit):
+            if s.role in skip_roles:
+                continue
             eff = f"{of.file_id}::{s.key}"
             if (want is None and s.default_on) or (want is not None and eff in want):
                 s_label = s.label + (s.label_suffix if (getattr(s, "label_suffix", "")
                                                         and spec.direction_arrows) else "")
-                kw = dict(marker=markers[j % len(markers)], ls="none", ms=style.marker_size,
-                          color=file_colours[fi], label=f"{of.label} · {s_label}")
+                kw = dict(marker=markers[j % len(markers)], ls="none", ms=eff_marker_size(style),
+                          color=file_colours[fi],
+                          label=compare_label(of.label, s_label, [o.label for o in overlay]))
                 if style.edge_color is not None:
                     kw["markeredgecolor"] = style.edge_color
                 if style.edge_width is not None:
@@ -396,6 +1584,9 @@ def _group_color_map(groups, style):
     _plot_data_grouped so panelled renderers (PQ-2 Task 2 hall_tdep_stages) can share one
     group->colour map across multiple axes on the same figure."""
     ng = len(groups)
+    ordered = _ordered_colour_map([str(g) for g in groups], style)
+    if ordered is not None and len(ordered) == ng:
+        return {g: ordered[str(g)] for g in groups}       # by value, keyed by a colourbar
     if ng == 1 and style.color:
         gcolors = [style.color]
     else:
@@ -446,10 +1637,10 @@ def _plot_data_grouped(ax, results, kind, spec, style, role_colors=None):
             # fit curves are dense computed lines, not markers -> draw connected, no marker
             kw = dict(marker="none", ls=(style.fit_linestyle or "-"),
                       lw=style.line_width, color=_color_for(s), label="_nolegend_")
-            ax.plot(s.x, s.y, **kw)
+            _tag_family(_mark_fit(ax.plot(s.x, s.y, **kw)[0]), s.group)   # figure request 1a
             continue
         kw = dict(marker=rmarker.get(s.role, style.marker), ls="none",
-                  ms=style.marker_size, color=_color_for(s), label="_nolegend_")
+                  ms=eff_marker_size(style), color=_color_for(s), label="_nolegend_")
         if style.edge_color is not None:
             kw["markeredgecolor"] = style.edge_color
         if style.edge_width is not None:
@@ -457,8 +1648,12 @@ def _plot_data_grouped(ax, results, kind, spec, style, role_colors=None):
         if getattr(s, "yerr", None) is not None:
             _errorbar_series(ax, s, kw)
         else:
-            ax.plot(s.x, s.y, **kw)
+            _tag_family(ax.plot(s.x, s.y, **kw)[0], s.group)
     handles = [Line2D([], [], ls="none", marker="o", color=gcolor[g], label=g) for g in groups]
+    # figure request 2a: a Hall figure names its channel once, as an empty first legend entry
+    name = _hall_heading_name(plotted, kind, style)
+    if name:
+        handles.insert(0, Line2D([], [], ls="none", marker="None", label=name))
     if use_role_colors:
         handles += [Line2D([], [], ls="none", marker=rmarker[rl],
                             color=role_colors.get(rl, "0.35"), label=rl) for rl in roles]
@@ -485,6 +1680,70 @@ _ROBUST_PAD = 0.05         # fractional padding added around the robust [lo, hi]
 _ROBUST_UNION_SPAN_K = 100.0
 
 DEGENERATE_REL_SPAN = 1e-12
+# Review F4 (O7f2): a near-constant quantity must LOOK constant. Below this relative span a
+# linear view is widened to +/- NEAR_CONST_REL_SPAN of its magnitude, and a log view to one
+# decade around the data. Measured on the shipped Hall example: mobility rel-span 5e-5
+# ('0.249996 ... 0.250006', six 8-digit ticks), R_H 3e-5, n 5e-5 (log ticks
+# '2.49664x10^25'). Real spreads sit at >= 1e-1 (see `_pad_degenerate_axis`), so 1e-3 leaves
+# every genuinely varying axis alone; a variation below it still shows, at its true size,
+# inside a view whose ticks a reader can read.
+NEAR_CONST_REL_SPAN = 1e-3
+
+
+def _pad_near_constant_axis(ax, which="y"):
+    """F4: widen a near-constant (not just machine-constant) view; readable ticks after.
+
+    Linear: rel-span < NEAR_CONST_REL_SPAN -> mid +/- NEAR_CONST_REL_SPAN*|mag|, at most 5
+    ticks. Log: hi/lo - 1 < NEAR_CONST_REL_SPAN -> one decade centred (geometrically) on the
+    data, so the log formatter labels decades instead of 6-digit mantissas. The data is not
+    touched -- only the view. Returns True when it widened the view."""
+    axis = ax.yaxis if which == "y" else ax.xaxis
+    getter, setter = ((ax.get_ylim, ax.set_ylim) if which == "y" else (ax.get_xlim, ax.set_xlim))
+    lo, hi = sorted(getter())
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return False
+    scale = ax.get_yscale() if which == "y" else ax.get_xscale()
+    if scale == "linear":
+        mag = max(abs(lo), abs(hi), 1e-300)
+        if (hi - lo) / mag >= NEAR_CONST_REL_SPAN:
+            return False
+        mid = 0.5 * (lo + hi)
+        setter(mid - NEAR_CONST_REL_SPAN * mag, mid + NEAR_CONST_REL_SPAN * mag)
+        axis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
+        return True
+    if scale == "log":
+        if lo <= 0 or (hi / lo - 1.0) >= NEAR_CONST_REL_SPAN:
+            return False
+        # Whole decades around the data, so both ends carry a labelled 10^k tick (a centred
+        # decade showed one lone '10^25' label -- looked at). Bounds come from lo and hi
+        # themselves, NOT a mean: data straddling an exact 10^k (1e25*(1 +- 1e-4)) take the
+        # two decades either side, else a third of the points fell outside (verify O7f2).
+        # A bound that lands exactly on the data (lo or hi IS a power of ten) moves out one
+        # decade, so the outermost marker is never cut in half by the frame.
+        dlo = 10.0 ** np.floor(np.log10(lo))
+        dhi = 10.0 ** np.ceil(np.log10(hi))
+        if dlo >= lo:
+            dlo /= 10.0
+        if dhi <= hi:
+            dhi *= 10.0
+        setter(dlo, dhi)
+        return True
+    return False
+
+
+def _readable_linear_axes(fig):
+    """F4 catch-all, run once per figure at the end of `render_kind`: every axis of every
+    axes (host, twin, offset, inset) gets the near-constant floor -- the hand-rolled Hall
+    finishers do not all come through `_finish` -- and no ScalarFormatter keeps an ADDITIVE
+    offset header ('1e-5+2.5e-1'). A pure multiplier ('x10^-7') is untouched: that is a
+    scale, not an offset, and it is how small-magnitude axes stay short."""
+    for ax in fig.axes:
+        for which in ("x", "y"):
+            _pad_near_constant_axis(ax, which)
+            axis = ax.yaxis if which == "y" else ax.xaxis
+            fmt = axis.get_major_formatter()
+            if isinstance(fmt, ScalarFormatter):
+                fmt.set_useOffset(False)
 
 
 def _pad_degenerate_axis(ax, which="y", rel_floor=DEGENERATE_REL_SPAN):
@@ -523,6 +1782,7 @@ def _apply_robust_view(ax, spec, style):
     _apply_robust_view_core(ax, spec, style)
     if ax.get_yscale() == "linear":
         _pad_degenerate_axis(ax, "y")
+    _pad_near_constant_axis(ax, "y")      # F4: before the legend is placed on this view
 
 
 def _apply_robust_view_core(ax, spec, style):
@@ -597,6 +1857,12 @@ def _apply_robust_view_core(ax, spec, style):
     tail_hi = (dmax - hi) > _ROBUST_NOOP_EPS * data_span
     tail_lo = (lo - dmin) > _ROBUST_NOOP_EPS * data_span
     if not (tail_hi or tail_lo):
+        return
+    # A robust view only narrows: an envelope reaching past the data on the side WITHOUT a
+    # tail is empty axis (figure review: a noisy flat line's median+k*MAD put the top ~40 %
+    # above every point on the SC example). Clamp to the data there, then pad as before.
+    lo, hi = max(lo, dmin), min(hi, dmax)
+    if hi <= lo:
         return
     view_span = hi - lo
     ax.set_ylim(bottom=lo - _ROBUST_PAD * view_span, top=hi + _ROBUST_PAD * view_span)
@@ -790,6 +2056,48 @@ def refresh_legend(ax, style, spec):
     _legend_clear_of_inset(ax, iax)
 
 
+def _tick_font(ax, style):
+    """Tick labels in the figure's font: `tick_size or font_pt`, and `font_family` when set.
+    Before figure request 5 the size applied only when tick_size was set and the family never did, so
+    every figure printed matplotlib-default 10 pt sans ticks next to its 9 pt labels."""
+    kw = {"labelsize": style.tick_size if style.tick_size is not None else style.font_pt}
+    if style.font_family:
+        kw["labelfontfamily"] = style.font_family
+    ax.tick_params(axis="both", which="both", **kw)
+
+
+def inset_font_pt(style) -> float:
+    """Inset text size: `inset_font_pt`, else max(font_pt - 2, 7) -- 7 pt is the Elsevier floor
+    (figure request 5; the inset used to be pinned at 5 pt)."""
+    v = getattr(style, "inset_font_pt", None)
+    return float(v) if v is not None else max(style.font_pt - 2.0, 7.0)
+
+
+def _fam(style) -> dict:
+    return {"fontfamily": style.font_family} if style.font_family else {}
+
+
+def _inset_ticks(iax, style, size):
+    """Inset tick labels at `size` in the figure's family. At >= 7 pt a 42% inset holds about
+    four labels per axis, so the locators are capped there (no collisions)."""
+    kw = {"labelsize": size}
+    if style.font_family:
+        kw["labelfontfamily"] = style.font_family
+    iax.tick_params(length=2, width=0.5, **kw)
+    for axis in (iax.xaxis, iax.yaxis):
+        if axis.get_scale() == "linear":
+            axis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
+
+
+def _apply_tick_fonts(fig, style):
+    """`_tick_font` on every data axes of a finished figure (twins and panel grids included);
+    insets keep `inset_font_pt`, colourbars keep the legend size."""
+    for a in fig.axes:
+        if a.get_label() in ("inset", "<colorbar>"):
+            continue
+        _tick_font(a, style)
+
+
 def _finish(ax, kind, spec, style, xlabel, ylabel, legend_handles=None, draw_legend=True):
     ax.set_xscale(spec.xscale if spec.xscale is not None else kind.default_xscale)
     ax.set_yscale(spec.yscale if spec.yscale is not None else kind.default_yscale)
@@ -803,6 +2111,11 @@ def _finish(ax, kind, spec, style, xlabel, ylabel, legend_handles=None, draw_leg
     legend_sz = style.legend_size if style.legend_size is not None else style.font_pt - 1
     ax.set_xlabel(xlabel, fontsize=label_sz, **fam)
     ax.set_ylabel(ylabel, fontsize=label_sz, **fam)
+    # Style roles BEFORE every layout decision below (robust view, annotation, legend): the
+    # binned points and the larger open markers are what those choosers must score.
+    _apply_field_grid(ax.get_figure(), spec, style)     # R11: before the roles count points
+    from cryosweep_core.plotting.roles import apply_style_roles
+    apply_style_roles(ax.get_figure(), style, spec)
     # A view that is degenerate here would render 17-significant-digit tick labels.
     # Conditional, so healthy axes are untouched (measured: 2 of 41 entries qualify).
     if ax.get_yscale() == "linear":
@@ -813,11 +2126,14 @@ def _finish(ax, kind, spec, style, xlabel, ylabel, legend_handles=None, draw_leg
     legend_prop = {"size": legend_sz}
     if style.font_family:
         legend_prop["family"] = style.font_family
-    if style.tick_size is not None:
-        ax.tick_params(labelsize=style.tick_size)
+    _tick_font(ax, style)
     if spec.title:
-        ax.set_title(spec.title, fontsize=title_sz, **fam)
+        # a note above the frame (MR parts) lifts the title clear of it (R9 round 7)
+        note_pt = getattr(ax, "_cryosweep_note_pt", 0.0)
+        pad = matplotlib.rcParams["axes.titlepad"] + note_pt
+        ax.set_title(spec.title, fontsize=title_sz, pad=pad, **fam)
     _apply_robust_view(ax, spec, style)
+    _apply_axes_from_zero(ax, spec)       # figure request 4b: on the settled view, before the legend
     _apply_frame(ax, style, spec)
     # Reference-line labels slide along their lines only now (final limits settled),
     # and BEFORE the legend, which treats text as an obstacle: inset -> labels -> legend.
@@ -825,8 +2141,128 @@ def _finish(ax, kind, spec, style, xlabel, ylabel, legend_handles=None, draw_leg
     # Legend LAST, after the robust view has settled the final axis limits: the occupancy
     # chooser measures where the data sits in the realized view, so placing it against
     # pre-robust limits would score a stale geometry.
+    # T1/L4: the caption takes its strip BEFORE the legend is placed (the legend chooser
+    # measures the final axes); _render_kind_canvas installs it again with any later clause
+    _install_caption(ax.get_figure(), style)
     if draw_legend:                     # callers that place the legend themselves pass False
         _draw_legend(ax, legend_prop, style, spec, legend_handles)
+
+
+def _plotted_data_lines(ax):
+    from cryosweep_core.plotting.fitcolor import _is_fit
+    return [ln for ln in ax.lines if ln.get_gid() not in NON_DATA_GIDS and not _is_fit(ln)
+            and ln.get_visible()]
+
+
+def _apply_axes_from_zero(ax, spec):
+    """Figure request 4b: PlotSpec.axes_from_zero -- an axis whose plotted data are all >= 0 starts at 0;
+    all <= 0 ends at 0. Data lines only (fits and reference lines do not vote); linear axes
+    only; an explicit limit on that side wins. The other limit stays as the view had it."""
+    mode = getattr(spec, "axes_from_zero", None)
+    if not mode:
+        return
+    lines = _plotted_data_lines(ax)
+    if not lines:
+        return
+    for which in ("x", "y"):
+        if which not in mode:
+            continue
+        if (ax.get_xscale() if which == "x" else ax.get_yscale()) != "linear":
+            continue
+        v = np.concatenate([np.asarray(ln.get_xdata() if which == "x" else ln.get_ydata(),
+                                       float) for ln in lines])
+        v = v[np.isfinite(v)]
+        if not v.size:
+            continue
+        lo_set = spec.xmin if which == "x" else spec.ymin
+        hi_set = spec.xmax if which == "x" else spec.ymax
+        lo, hi = ax.get_xlim() if which == "x" else ax.get_ylim()
+        setter = ax.set_xlim if which == "x" else ax.set_ylim
+        if v.min() >= 0 and lo_set is None and hi > 0:
+            if lo != 0.0:
+                _acted.mark("spec.axes_from_zero")
+            setter(0.0, hi)
+        elif v.max() <= 0 and hi_set is None and lo < 0:
+            if hi != 0.0:
+                _acted.mark("spec.axes_from_zero")
+            setter(lo, 0.0)
+
+
+def _eff_field_grid(spec, style):
+    g = getattr(spec, "field_grid", None) if spec is not None else None
+    return g if g is not None else getattr(style, "field_grid", None)
+
+
+def _apply_field_grid(fig, spec, style):
+    """R11 (display only): average every data line on a field axis into bins of the one
+    symmetric grid PlotSpec/GlobalStyle.field_grid defines, branch by branch
+    (plotting/fieldgrid.py). Off (None) = untouched. Fits, reference lines and error-bar
+    series keep every point; a line is gridded once however often this runs."""
+    grid = _eff_field_grid(spec, style)
+    if not grid:
+        return
+    from matplotlib.container import ErrorbarContainer
+    from cryosweep_core.plotting import fieldgrid as fg
+    from cryosweep_core.plotting.roles import _axis_label, _axis_role, declared_role
+    notes = []
+    for ax in fig.axes:
+        if ax.get_label() in ("inset", "<colorbar>"):
+            continue
+        lab = _axis_label(ax)
+        role = _axis_role(ax)
+        if role != "field" and not (declared_role.get() == "field" and lab):
+            continue
+        err = {c.lines[0] for c in ax.containers
+               if isinstance(c, ErrorbarContainer) and c.lines and c.lines[0] is not None}
+        lines = [ln for ln in _plotted_data_lines(ax)
+                 if ln not in err and not getattr(ln, "_cryosweep_grid_done", False)
+                 and np.count_nonzero(np.isfinite(np.asarray(ln.get_xdata(), float))) >= 2]
+        if not lines:
+            continue
+        k = fg.x_per_tesla(lab)
+        if k is None:
+            if "/ρ" not in lab:            # a field axis in a unit we cannot read: say so
+                notes.append(f"field grid: x axis unit not recognised ({lab!r}); not applied")
+            continue                       # (the Kohler B/rho(0) axis is not a field axis)
+        branches, bmax = [], 0.0
+        for ln in lines:
+            x = np.asarray(ln.get_xdata(), float) / k
+            for br in fg.split_branches(x):
+                branches.append(np.abs(x[br]))
+            if np.isfinite(x).any():
+                bmax = max(bmax, float(np.nanmax(np.abs(x))))
+        centres, n = fg.build_grid(grid, bmax, branches)
+        notes.extend(n)
+        for ln in lines:
+            x = np.asarray(ln.get_xdata(), float) / k
+            y = np.asarray(ln.get_ydata(), float)
+            bx, by, _spread = fg.bin_on_grid(x, y, centres)
+            if bx.size != x.size or not np.allclose(bx, x, equal_nan=True):
+                _acted.mark("spec.field_grid")  # D4 (and the L4 caption clause)
+                ax.get_figure()._cryosweep_gridded = grid
+            ln.set_data(bx * k, by)
+            ln._cryosweep_grid_done = True
+    fg.warn(notes)
+
+
+def _apply_thin(fig, spec):
+    """Figure request 4a: PlotSpec.thin -- every Nth marker of each marker-bearing data line
+    (matplotlib markevery). The line itself, its connecting segments, fits, reference lines
+    and error-bar series keep every point."""
+    n = getattr(spec, "thin", None) if spec is not None else None
+    if not n:
+        return
+    from matplotlib.container import ErrorbarContainer
+    for ax in fig.axes:
+        err = {c.lines[0] for c in ax.containers
+               if isinstance(c, ErrorbarContainer) and c.lines and c.lines[0] is not None}
+        for ln in _plotted_data_lines(ax):
+            if ln in err or ln.get_marker() in (None, "None", "none", "", " "):
+                continue
+            ln.set_markevery(int(n))
+            if len(ln.get_xdata()) > 1:
+                _acted.mark("spec.thin")          # D4: at least one marker left out
+                fig._cryosweep_thinned = int(n)   # N1: a binned caption says so
 
 
 def _setup(results, kind_key, spec, style):
@@ -841,8 +2277,10 @@ def _setup_panels(results, kind_key, spec, style, n):
     composites)."""
     spec = spec or PlotSpec(); style = style or GlobalStyle()
     fig = _new_fig(style)
-    axes = fig.subplots(1, n)
-    axes = [axes] if n == 1 else list(axes)
+    from cryosweep_core.plotting.sizing import panel_grid
+    rows, cols = panel_grid(kind_key, style, n)       # (1, n) = today's row; (n, 1) stacked
+    axes = fig.subplots(rows, cols)
+    axes = [axes] if n == 1 else list(np.ravel(axes))
     return _as_list(results), _KIND[kind_key], spec, style, fig, axes
 
 # ---- PQ-2 Task 3: shared multi-axes helpers (reused by PQ-3/4/5 composites) ----
@@ -857,6 +2295,7 @@ def _twin_axis(ax, style, color):
     if style.minor_ticks:
         tax.minorticks_on()
     tax.tick_params(which="both", direction=style.tick_direction, colors=color)
+    _tick_font(tax, style)
     tax.spines["right"].set_color(color)
     tax.yaxis.label.set_color(color)
     return tax
@@ -903,6 +2342,97 @@ def _axes_points_in_host_frac(ax_host):
         return np.empty((0, 2))
     p = np.vstack(pts)
     return p[(p[:, 0] >= 0) & (p[:, 0] <= 1) & (p[:, 1] >= 0) & (p[:, 1] <= 1)]
+
+#: Sparse figures (at most this many plotted vertices) get the strict overlap rule: a legend
+#: touching any ink -- segment, marker rim or error bar -- is not clear. On 2-5 point series
+#: one marker is already far over the 2% absolute rule, and the vertex count says nothing
+#: about the segments joining them.
+_LEGEND_SPARSE_MAX = 20
+_LEGEND_CLEARANCE_PT = 3.0     # minimum gap between legend frame and any ink, in points
+_INK_SAMPLE_STEP_PX = 3.0      # segment sampling pitch in display pixels
+
+def _ink_samples_px(ax_host):
+    """Display-pixel ink of every visible axis as (xy, r): points sampled along each drawn
+    line segment at ~3 px pitch, every marker centre with its radius, every error-bar /
+    LineCollection segment, and scatter offsets. `r` is the half-extent of the ink at that
+    sample (marker radius, or half the line width). Reflines are excluded. Short segments (dense
+    data) add no samples, so cost stays ~linear in the vertex count. The figure must have been
+    drawn (transforms realized)."""
+    from matplotlib.collections import LineCollection, PathCollection
+    fig = ax_host.get_figure()
+    px_per_pt = fig.dpi / 72.0
+    hb = ax_host.get_window_extent()
+    lo = np.array([hb.x0, hb.y0]) - 0.1 * np.array([hb.width, hb.height])
+    hi = np.array([hb.x1, hb.y1]) + 0.1 * np.array([hb.width, hb.height])
+    xs, rs = [], []
+
+    def _seg_samples(p, r):
+        if len(p) < 2:
+            return
+        d = np.hypot(*np.diff(p, axis=0).T)
+        n = np.clip(np.ceil(d / _INK_SAMPLE_STEP_PX).astype(int), 1, 400)
+        long_ = np.nonzero(n > 1)[0]
+        xs.append(p); rs.append(np.full(len(p), r))
+        for i in long_:
+            t = np.linspace(0.0, 1.0, n[i] + 1)[1:-1, None]
+            s = p[i] + t * (p[i + 1] - p[i])
+            xs.append(s); rs.append(np.full(len(s), r))
+
+    for ax in fig.axes:
+        if not ax.get_visible():
+            continue
+        for ln in ax.get_lines():
+            if ln.get_gid() == "refline" or not ln.get_visible():
+                continue
+            xy = ln.get_xydata()
+            if xy is None or len(xy) == 0:
+                continue
+            xy = np.asarray(xy, float)
+            xy = xy[np.isfinite(xy).all(axis=1)]
+            if xy.size == 0:
+                continue
+            p = ax.transData.transform(xy)
+            if ln.get_linestyle() not in ("None", "none", "", " "):
+                _seg_samples(p, 0.5 * ln.get_linewidth() * px_per_pt)
+            if ln.get_marker() not in (None, "None", "none", "", " "):
+                xs.append(p)
+                rs.append(np.full(len(p), 0.5 * ln.get_markersize() * px_per_pt))
+        for c in ax.collections:
+            # the fit-window marker lies ON the bottom spine below every inside corner box
+            # (final polish D1): an axis annotation like a refline, not ink to dodge
+            if c.get_gid() in ("refline", "fit-window") or not c.get_visible():
+                continue
+            if isinstance(c, LineCollection):
+                lw = c.get_linewidths()
+                r = 0.5 * float(lw[0] if len(lw) else 1.0) * px_per_pt
+                for seg in c.get_segments():
+                    seg = np.asarray(seg, float)
+                    seg = seg[np.isfinite(seg).all(axis=1)] if seg.size else seg
+                    if len(seg):
+                        _seg_samples(c.get_transform().transform(seg), r)
+            elif isinstance(c, PathCollection):
+                off = np.asarray(c.get_offsets(), float)
+                if off.size == 0:
+                    continue
+                off = off[np.isfinite(off).all(axis=1)]
+                sz = c.get_sizes()
+                r = 0.5 * math.sqrt(float(sz[0]) if len(sz) else 36.0) * px_per_pt
+                xs.append(c.get_offset_transform().transform(off))
+                rs.append(np.full(len(off), r))
+    if not xs:
+        return np.empty((0, 2)), np.empty(0)
+    p, r = np.vstack(xs), np.concatenate(rs)
+    keep = (p >= lo).all(axis=1) & (p <= hi).all(axis=1)
+    return p[keep], r[keep]
+
+def _ink_touches(box_px, ink_xy, ink_r, clearance_px):
+    """Number of ink samples whose extent (radius + clearance) reaches the display rect."""
+    if not len(ink_xy):
+        return 0
+    x0, y0, x1, y1 = box_px
+    dx = np.maximum(np.maximum(x0 - ink_xy[:, 0], ink_xy[:, 0] - x1), 0.0)
+    dy = np.maximum(np.maximum(y0 - ink_xy[:, 1], ink_xy[:, 1] - y1), 0.0)
+    return int((np.hypot(dx, dy) < ink_r + clearance_px).sum())
 
 def _candidate_boxes(w, h, pad=0.02):
     """Axes-fraction (x0, y0, x1, y1) rects a legend of fractional size w×h would occupy at
@@ -953,7 +2483,10 @@ def _obstacle_boxes_in_host_frac(ax_host):
         inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
         host_area = max(host_bb.width * host_bb.height, 1e-9)
         if 0.0 < inter / host_area < 0.95:           # properly inside -> an inset, not a twin
-            boxes.append(_frac(bb))
+            # its tick labels and axis labels too, not only the frame: a full-range rho(T)
+            # put "RRR = ..." across the inset's x tick labels (2026-11-14)
+            tb = ax.get_tightbbox(rend)
+            boxes.append(_frac(tb if tb is not None else bb))
     return boxes
 
 
@@ -1087,7 +2620,7 @@ def _realize_layout(fig):
             ax.set_in_layout(in_layout)
 
 
-def _place_annotation(txt, spec=None, style=None, kind=None):
+def _place_annotation(txt, spec=None, style=None, kind=None, strict=False):
     """Move a frameless stats box off whatever it is sitting on, or leave it exactly where
     it is (the same root cause already fixed for the legend, the low-T inset and the
     reference-line labels: placement decided without measuring).
@@ -1141,24 +2674,43 @@ def _place_annotation(txt, spec=None, style=None, kind=None):
     w, h = abs(fx1 - fx0), abs(fy1 - fy0)
     if not (0.0 < w < 1.0 and 0.0 < h < 1.0):     # a box wider or taller than the panel:
         return None                              # no corner helps, keep the shipped spot
+    if strict and (w > _ANN_FIT_FRAC or h > _ANN_FIT_FRAC):
+        return None                              # would run into the spine: wrap/shrink first
 
     txt.set_visible(False)                       # never let the box veto itself
     try:
         obstacles = _obstacle_boxes_in_host_frac(ax)
     finally:
         txt.set_visible(True)
+    if strict:                                   # the fitter also keeps off an inside legend
+        for a_ in fig.axes:
+            lg = a_.get_legend()
+            if lg is not None and lg.get_visible():
+                lb = lg.get_window_extent(rend)
+                (lx0, ly0), (lx1, ly1) = inv.transform([(lb.x0, lb.y0), (lb.x1, lb.y1)])
+                obstacles.append((min(lx0, lx1), min(ly0, ly1), max(lx0, lx1), max(ly0, ly1)))
     reflines = _refline_polylines_in_host_frac(ax)
+    fitlines = _fit_polylines_in_host_frac(ax) if strict else []
+    ink_xy, ink_r = _ink_samples_px(ax) if strict else (np.empty((0, 2)), np.empty(0))
     pts = _axes_points_in_host_frac(ax)
     total = max(len(pts), 1)
     boxes = _annotation_corner_boxes(w, h)
 
     def _score(box):
-        crossed = any(_segment_hits_rect(pl, box) for pl in reflines)
+        # strict (the annotation fitter): a fit curve under the text is as unreadable as a
+        # reference line -- its sparse vertices escape the point count, its segments do not
+        crossed = any(_segment_hits_rect(pl, box) for pl in reflines + fitlines)
         blocked = any(_rects_overlap(box, ob) for ob in obstacles)
         covered = int(((pts[:, 0] >= box[0]) & (pts[:, 0] <= box[2]) &
                        (pts[:, 1] >= box[1]) & (pts[:, 1] <= box[3])).sum()) if len(pts) else 0
         # the clear-standard the legend and the inset already ship with
         on_data = not (covered < 3 or covered / total <= _LEGEND_MULTIAXIS_OVERLAP_MAX)
+        if strict and not on_data and len(ink_xy):
+            # the fitter's standard is the sparse-legend one: no drawn ink (segment samples,
+            # marker rims) under the text -- the 2 % vertex rule lets a block sit on the
+            # stretch of a dense curve between counted vertices (looked at, 1/chi card)
+            (px0, py0), (px1, py1) = ax.transAxes.transform([(box[0], box[1]), (box[2], box[3])])
+            on_data = _ink_touches((px0, py0, px1, py1), ink_xy, ink_r, 0.0) > 0
         return crossed, blocked, on_data, covered / total
 
     best, best_key = None, None
@@ -1170,6 +2722,8 @@ def _place_annotation(txt, spec=None, style=None, kind=None):
         key = (crossed, blocked, frac)
         if best_key is None or key < best_key:
             best, best_key = loc, key
+    if strict:                                   # caller tries a wrap / a smaller font /
+        return None                              # below-the-axes before any least-bad corner
     _apply_annotation_corner(txt, best)
     return best
 
@@ -1179,6 +2733,662 @@ def _apply_annotation_corner(txt, loc):
     txt.set_position((x, y))
     txt.set_va(va)
     txt.set_ha(ha)
+
+
+_ANN_FIT_FRAC = 0.96          # an inside annotation keeps this share of the axes, at most
+_ANN_MIN_PT = 6.0             # card-size shrink floor: below this the numbers stop being legible
+_ANN_RENDER_SHRINK_PT = 2.0   # at render size a block shrinks at most this much (else below)
+_ANN_BELOW_MAX_H = 0.25       # a block below the axes at render size: preferred height share
+_ANN_BELOW_GAP_PT = 2.0       # air between the x-axis decorations and a below-the-axes block
+
+
+def _fit_polylines_in_host_frac(ax_host):
+    """Every visible fit / extrapolation curve (gid 'fit' / 'fit-extrap') as a polyline in
+    ax_host axes-fraction coords -- scored by segment, like the reference lines."""
+    inv = ax_host.transAxes.inverted()
+    out = []
+    for ax in ax_host.get_figure().axes:
+        if not ax.get_visible():
+            continue
+        for ln in ax.get_lines():
+            if ln.get_gid() not in ("fit", "fit-extrap") or not ln.get_visible():
+                continue
+            xy = np.asarray(ln.get_xydata(), float)
+            if xy.size:
+                xy = xy[np.isfinite(xy).all(axis=1)]
+            if len(xy) >= 2:
+                out.append(inv.transform(ax.transData.transform(xy)))
+    return out
+
+
+def _display_unit(u):
+    """A unit as the axis labels write it: 'emu*K/(mol*Oe)' -> 'emu·K/(mol·Oe)', 'm^3/mol' ->
+    'm³/mol'. Display only -- the fit's own unit strings (CSV `unit` column, JSON) are a
+    contract and stay ASCII."""
+    u = (u or "").replace("*", "·")
+    for a, b in (("^-1", "⁻¹"), ("^2", "²"), ("^3", "³"), ("^4", "⁴")):
+        u = u.replace(a, b)
+    return u
+
+
+def _annotation_state(txt):
+    return {"text": txt.get_text(), "size": txt.get_fontsize(), "pos": txt.get_position(),
+            "va": txt.get_va(), "ha": txt.get_ha(), "transform": txt.get_transform(),
+            "in_layout": txt.get_in_layout(), "visible": txt.get_visible()}
+
+
+def _restore_annotation(txt, st):
+    txt.set_text(st["text"]); txt.set_fontsize(st["size"]); txt.set_position(st["pos"])
+    txt.set_va(st["va"]); txt.set_ha(st["ha"]); txt.set_transform(st["transform"])
+    txt.set_in_layout(st["in_layout"])
+    txt.set_visible(st["visible"])
+
+
+_ANN_BELOW_MIN_AXES_H = 0.3   # HC2S: a plot under a below-axes block keeps this canvas share
+
+
+def _below_plot_squeezed(fig, rend):
+    """HC2S: True when a host plot is shorter than `_ANN_BELOW_MIN_AXES_H` of the canvas height
+    (a collapsed constrained layout leaves the axes at about zero height)."""
+    H = max(fig.bbox.height, 1.0)
+    return any(a_.get_window_extent(rend).height < _ANN_BELOW_MIN_AXES_H * H
+               for a_ in _host_axes(fig))
+
+
+def _annotation_below_axes(txt, variants, rend, allow_shrink=False):
+    """Last resort when no axes corner is free: the block goes UNDER the x-axis label and
+    claims layout space there (constrained layout shortens the axes to make room), so it can
+    never overprint data, a fit curve or an axis, and is never cut at the canvas edge. The
+    offset below the axes is in points -- tick labels and the axis label are text, fixed in
+    points -- so it stays right when the canvas is resized; x is anchored at the CANVAS left
+    edge, so the whole canvas width is available and the block never widens the layout
+    (a block wider than the axes, anchored to the axes, collapsed the axes to 8 px in a card).
+    Takes the variant with the FEWEST lines that fits the width (below the axes, width is
+    cheap and height is what the axes pay), shrinking the font when allowed."""
+    import matplotlib.transforms as mtransforms
+    ax = txt.axes
+    fig = ax.get_figure()
+    ab = ax.get_window_extent(rend)
+    tb = ax.xaxis.get_tightbbox(rend)
+    below_px = (ab.y0 - tb.y0) if tb is not None else 0.0
+    d_in = max(below_px, 0.0) / fig.dpi + _ANN_BELOW_GAP_PT / 72.0
+    pad_in = _ANN_BELOW_GAP_PT / 72.0
+    tr = mtransforms.blended_transform_factory(fig.transFigure, ax.transAxes)
+    txt.set_transform(tr + mtransforms.ScaledTranslation(pad_in, -d_in, fig.dpi_scale_trans))
+    txt.set_position((0.0, 0.0)); txt.set_va("top"); txt.set_ha("left")
+    room = fig.bbox.width - 2.0 * pad_in * fig.dpi
+    order = sorted(dict.fromkeys(variants), key=lambda v: v.count("\n"))
+    # from the block's SHIPPED font, not its current one: the re-measure on the finished
+    # figure (`_install_resize_fit`) runs this again on a block already shrunk here, and each
+    # pass took up to two more points off (13 pt -> 8 pt at a 14 pt style, V4)
+    fs = getattr(txt, "_cryosweep_base_fs", None) or txt.get_fontsize()
+    txt.set_fontsize(fs)
+    blk_floor = _ANN_MIN_PT if allow_shrink else max(_ANN_MIN_PT, fs - _ANN_RENDER_SHRINK_PT)
+    # at render size the block shrinks (to the legibility floor) only while the shipped font
+    # would take more than `_ANN_BELOW_MAX_H` of the canvas height (an
+    # exact-size export has no extra width: at 14 pt a CW block wrapped to 5 lines and left
+    # the plot 0.29 of the height)
+    sizes = [fs] + [f for f in np.arange(fs - 1.0, _ANN_MIN_PT - 1e-9, -1.0)]
+    first = None
+    # HC2S: a block may name variants tried first at every size (`_cryosweep_below_first`);
+    # the rest (its narrow forms among them) only when none of those fits the width
+    pri = set(getattr(txt, "_cryosweep_below_first", None) or ())
+    tiers = ([v for v in order if v in pri], [v for v in order if v not in pri]) if pri         else (order,)
+    for tier in tiers:
+        for size in sizes:
+            txt.set_fontsize(float(size))
+            pick = None
+            for v in tier:
+                txt.set_text(v)
+                if txt.get_window_extent(rend).width <= room:
+                    pick = v
+                    break
+            if pick is None:
+                continue
+            if first is None:
+                first = (size, pick)
+            if allow_shrink or txt.get_window_extent(rend).height <= _ANN_BELOW_MAX_H * fig.bbox.height:
+                first = (size, pick)
+                break
+        if first is not None:
+            break
+    if first is not None:
+        txt.set_fontsize(float(first[0])); txt.set_text(first[1])
+        tag = (getattr(txt, "_cryosweep_below_looks", None) or {}).get(first[1])
+        if tag:
+            _look(fig, tag)              # a declared narrow form below the axes (HC2S)
+    # Reserve the room through the layout RECT, not by putting the text in the layout: a
+    # canvas-anchored artist inside an axes' layout box feeds back into the margins it is
+    # measured against and collapsed the axes to 1 px in a 240 px card.
+    txt.set_in_layout(False)
+    txt._cryosweep_below = True
+    eng = fig.get_layout_engine()
+    if eng is None or not hasattr(eng, "set"):
+        return "below"
+    if not hasattr(fig, "_cryosweep_rect0"):
+        fig._cryosweep_rect0 = tuple(eng.get().get("rect", (0, 0, 1, 1)))
+    x0, y0, w, h = fig._cryosweep_rect0
+
+    def _reserve():
+        # Constrained layout fits the axes WITH its x-axis decorations into the rect, so the
+        # block (which hangs `d_in` below the axes = just under those decorations) needs only
+        # its own height plus air under the rect's bottom edge. Counting `d_in` here as well
+        # reserved the tick labels + axis label twice: an empty strip the height of the
+        # x-axis decorations under the block (V4, 14 pt).
+        need = (2.0 * pad_in * fig.dpi + txt.get_window_extent(rend).height) \
+            / max(fig.bbox.height, 1.0)
+        # an outside legend placed below the plot keeps its strip under the block
+        below_leg = getattr(fig, "_cryosweep_legend_below", 0.0)
+        # T1/L4: the figure caption keeps the canvas bottom, under the block
+        need = min(need, 0.6) + (below_leg if below_leg else _caption_strip(fig, True))
+        w_now = tuple(eng.get().get("rect", (0, 0, 1, 1)))[2]   # an outside legend's margin stays
+        new = (x0, max(y0, need), w_now, max(h - max(need - y0, 0.0), 0.1))
+        eng.set(rect=new)
+        if getattr(fig, "_cryosweep_legend_below", 0.0):
+            fig._cryosweep_legend_rect_set = new      # the strip is in this rect (_legend_rect)
+        eng.execute(fig)
+
+    # The block shortens the axes; a rotated y label taller than the axes then runs off the
+    # canvas and into the block. Give back height by shrinking the BLOCK (the newcomer), not
+    # the label, down to the legibility floor.
+    def _shrink_block():
+        for _ in range(12):
+            _reserve()
+            over = any(a_.yaxis.label.get_text() and
+                       a_.yaxis.label.get_window_extent(rend).height
+                       > YLABEL_FIT_FRAC * a_.get_window_extent(rend).height
+                       for a_ in fig.axes if a_.get_visible())
+            if not over or txt.get_fontsize() - 1.0 < blk_floor:
+                break
+            txt.set_fontsize(txt.get_fontsize() - 1.0)
+    short = getattr(txt, "_cryosweep_below_short", None)
+    if short and not allow_shrink:
+        # the full block is a TRIAL here: a layout it collapses is not the figure's when the
+        # short form below replaces it, so its warnings are held and re-issued only if it stays
+        import warnings as _w
+        with _w.catch_warnings(record=True) as held:
+            _w.simplefilter("always")
+            _shrink_block()
+        collapsed = any("collapsed" in str(m.message) for m in held)
+    else:
+        held, collapsed = [], False
+        _shrink_block()
+    # HC2S (O8P): a block that leaves the plot less than `_ANN_BELOW_MIN_AXES_H` of the canvas
+    # height (or collapses the layout) gives way to its short form, when it has one: the
+    # values and the window verdict stay, the σ and the spreads are pointed to (the card
+    # rule's compact form, for an exported figure). Opt-in per block (`_cryosweep_below_short`).
+    if short and not allow_shrink and (collapsed or _below_plot_squeezed(fig, rend)):
+        import warnings as _w
+        for lvl, level in enumerate(short):           # shorter levels until the plot keeps
+            cand = sorted(dict.fromkeys(level), key=lambda v: v.count("\n"))
+            for size in sizes:
+                txt.set_fontsize(float(size))
+                pick = next((v for v in cand if (txt.set_text(v),
+                                                 txt.get_window_extent(rend).width)[1] <= room),
+                            None)
+                if pick is not None:
+                    break
+            else:
+                txt.set_fontsize(fs); txt.set_text(cand[-1])
+            last = lvl == len(short) - 1
+            with _w.catch_warnings(record=True) as held:
+                _w.simplefilter("always")
+                _shrink_block()
+            if last or not (any("collapsed" in str(m.message) for m in held)
+                            or _below_plot_squeezed(fig, rend)):
+                break
+        _look(fig, "HC2S")
+    for m in held:                                # the layout that stayed: its warnings
+        _w.warn_explicit(m.message, m.category, m.filename, m.lineno)
+    # still too tall at the block's floor: cap the y-label font (the stacked-panel remedy of
+    # `_fit_ylabels_to_axes`), so no label leaves the canvas
+    if not hasattr(fig, "_cryosweep_ylab0"):      # a card refit puts the label size back
+        fig._cryosweep_ylab0 = [(a_.yaxis.label, a_.yaxis.label.get_fontsize()) for a_ in fig.axes]
+    for _ in range(YLABEL_FIT_PASSES):
+        changed = False
+        for a_ in fig.axes:
+            lab = a_.yaxis.label
+            if not a_.get_visible() or not lab.get_text():
+                continue
+            lab_h = lab.get_window_extent(rend).height
+            ax_h = YLABEL_FIT_FRAC * a_.get_window_extent(rend).height
+            if ax_h > 0 and lab_h > ax_h and lab.get_fontsize() > YLABEL_MIN_PT:
+                lab.set_fontsize(max(YLABEL_MIN_PT, lab.get_fontsize() * ax_h / lab_h))
+                changed = True
+        if not changed:
+            break
+        _reserve()
+    return "below"
+
+
+def _layout_annotation(txt, variants, spec=None, style=None, kind=None, allow_shrink=False,
+                       below=None):
+    """Place a fit annotation where it covers nothing: the first (font, wrap) combination with
+    a clear axes corner -- shipped font first, least-wrapped first, upper left first, so a
+    figure whose box already sat clear renders byte-identical -- else below the axes.
+    `allow_shrink` (canvas resized smaller than its render size, i.e. a GUI card) also tries
+    smaller fonts down to `_ANN_MIN_PT` before giving up on the inside."""
+    base = txt.get_fontsize()
+    if not hasattr(txt, "_cryosweep_base_fs"):
+        txt._cryosweep_base_fs = base           # the shipped font (`_annotation_below_axes`)
+    txt.set_transform(txt.axes.transAxes)       # inside mode (a refit may start from below)
+    txt.set_in_layout(False)
+    txt._cryosweep_below = False
+    # at render size a block may give up _ANN_RENDER_SHRINK_PT to stay inside; in a card
+    # (allow_shrink) down to the legibility floor
+    floor = _ANN_MIN_PT if allow_shrink else max(_ANN_MIN_PT, base - _ANN_RENDER_SHRINK_PT)
+    fonts = [base]
+    f = base - 1.0
+    while f >= floor:
+        fonts.append(f)
+        f -= 1.0
+    first = True
+    for fs in fonts:
+        txt.set_fontsize(fs)
+        for v in variants:
+            txt.set_text(v)
+            loc = _place_annotation(txt, spec if first else None, style if first else None,
+                                    kind, strict=True)
+            first = False
+            if loc is not None:
+                return loc
+    txt.set_fontsize(base)
+    rend = _realize_layout(txt.axes.get_figure())
+    if rend is None:
+        txt.set_text(variants[0])
+        return None
+    return _annotation_below_axes(txt, variants + list(below or []), rend, allow_shrink)
+
+
+_ANN_CARD_SHRINK_PT = 2.0           # in a card a block gives up at most this much font
+ANN_TABLE_NOTE = "fit values in table"
+
+
+def _layout_annotation_card(txt, variants, compact):
+    """Card rule (a figure drawn smaller than its render size, i.e. a GUI grid card): the
+    axes keep their share of the card, so a fit annotation is never moved below them.
+    Tried in order, each on a free corner only: the full block (font down by at most
+    `_ANN_CARD_SHRINK_PT`), the one-line `compact` form, the short note pointing at the
+    result table (which lists every value); with no free corner even for that, hidden."""
+    base = txt.get_fontsize()
+    txt.set_transform(txt.axes.transAxes)
+    txt.set_in_layout(False)
+    txt._cryosweep_below = False
+    fonts = [base - k for k in range(int(_ANN_CARD_SHRINK_PT) + 1) if base - k >= _ANN_MIN_PT] \
+        or [base]
+    # the note also wrapped onto two lines: a narrow card whose fits reach a far-negative
+    # theta (the stored curves start at 1/chi = 0) can have room for that and not one line
+    for cands in (variants, list(compact or []), [ANN_TABLE_NOTE, ANN_TABLE_NOTE.replace(" in ", "\nin ")]):
+        for fs in fonts:
+            txt.set_fontsize(fs)
+            for v in cands:
+                txt.set_text(v)
+                if _place_annotation(txt, strict=True) is not None:
+                    return v
+    txt.set_visible(False)
+    return None
+
+
+def _register_annotation_fit(txt, variants, below=None, compact=None):
+    """Remember an annotation for the resize-time refit (`_install_resize_fit`)."""
+    fig = txt.axes.get_figure()
+    txt._cryosweep_compact = list(compact or [])
+    reg = getattr(fig, "_cryosweep_ann_fits", None)
+    if reg is None:
+        reg = fig._cryosweep_ann_fits = []
+    reg.append((txt, (list(variants), list(below or []))))
+
+
+_LEGEND_MIN_AXES_FRAC = 0.5   # an outside legend may not squeeze the axes below this share
+_LEGEND_MIN_PT = 6.0
+
+
+def _legend_state(leg):
+    fr = leg.get_frame()
+    return {"loc": leg._loc, "anchor": leg._bbox_to_anchor, "in_layout": leg.get_in_layout(),
+            "sizes": [t.get_fontsize() for t in leg.get_texts()], "frame": leg.get_frame_on(),
+            "ncol": leg._ncols, "visible": leg.get_visible(),
+            "fc": fr.get_facecolor(), "alpha": fr.get_alpha(), "ec": fr.get_edgecolor()}
+
+
+def _restore_legend(leg, st):
+    ax = leg.axes
+    if ax is not None:                           # a card's "n series" stand-in goes away
+        for t in [t for t in ax.texts if t.get_gid() == LEGEND_SUMMARY_GID]:
+            t.remove()
+    if hasattr(leg, "_cryosweep_src") and st.get("ncol") is not None and st["sizes"]:
+        _set_legend_layout(leg, st["ncol"], st["sizes"][0])
+    leg.set_visible(True)
+    leg._loc = st["loc"]
+    leg._bbox_to_anchor = st["anchor"]
+    leg.set_in_layout(st["in_layout"])
+    for t, sz in zip(leg.get_texts(), st["sizes"]):
+        t.set_fontsize(sz)
+    leg.set_frame_on(st["frame"])
+    fr = leg.get_frame()
+    fr.set_facecolor(st["fc"]); fr.set_alpha(st["alpha"]); fr.set_edgecolor(st["ec"])
+    leg.stale = True
+
+
+def _axes_frac_of_canvas(ax):
+    return ax.get_window_extent().width / max(ax.get_figure().bbox.width, 1.0)
+
+
+def _fit_card_legend(ax, leg, relayout, outside, force=False):
+    """Card rule for a legend (figure drawn smaller than its render size; fonts keep their
+    points, so the legend grows relative to the axes). An outside-right legend took its full
+    width from the axes -- measured 11 px of axes left in a 240 px HC card -- and an inside one
+    ends up on the data. In order: inside on a free corner; inside at a smaller font on a free
+    corner; a compact backed key on the least-covered corner; one backed line "n series".
+    Never squeezes the axes. A legend already clear where it is (outside: axes keep
+    `_LEGEND_MIN_AXES_FRAC`) is left alone."""
+    if (not force and outside and _axes_frac_of_canvas(ax) >= _LEGEND_MIN_AXES_FRAC
+            and _legend_on_canvas(leg)):
+        return                     # clear where it is -- and ON the canvas, not hanging off it
+    st = _legend_state(leg)
+
+    def _inside_scores(current=False):
+        bb = leg.get_window_extent()
+        inv = ax.transAxes.inverted()
+        (fx0, fy0), (fx1, fy1) = inv.transform([(bb.x0, bb.y0), (bb.x1, bb.y1)])
+        w, h = abs(fx1 - fx0), abs(fy1 - fy0)
+        pts = _axes_points_in_host_frac(ax)
+        total = max(len(pts), 1)
+        obstacles = _obstacle_boxes_in_host_frac(ax)
+        ink_xy, ink_r = _ink_samples_px(ax)
+        clearance = _LEGEND_CLEARANCE_PT * ax.get_figure().dpi / 72.0
+        sparse = len(pts) <= _LEGEND_SPARSE_MAX
+        out = []
+        if current:                              # score where the legend sits now
+            cands = [("current", (min(fx0, fx1), min(fy0, fy1), max(fx0, fx1), max(fy0, fy1)))]
+        else:
+            cands = [(loc, box) for loc, box in _candidate_boxes(w, h).items()
+                     if loc in _LEGEND_INSIDE_CORNERS]
+        for i, (loc, box) in enumerate(cands):
+            blocked = any(_rects_overlap(box, ob) for ob in obstacles)
+            cov = int(((pts[:, 0] >= box[0]) & (pts[:, 0] <= box[2]) & (pts[:, 1] >= box[1])
+                       & (pts[:, 1] <= box[3])).sum()) if len(pts) else 0
+            (px0, py0), (px1, py1) = ax.transAxes.transform([(box[0], box[1]), (box[2], box[3])])
+            touched = _ink_touches((px0, py0, px1, py1), ink_xy, ink_r, clearance)
+            # the render-time chooser's standard: sparse data -> no ink touched at all
+            clear = (not blocked and w < 1.0 and h < 1.0 and
+                     (touched == 0 if sparse else
+                      (cov < 3 or cov / total <= _LEGEND_MULTIAXIS_OVERLAP_MAX)))
+            out.append((not clear, blocked, cov, touched, i, loc))
+        return sorted(out)
+
+    if not outside and not _inside_scores(current=True)[0][0]:
+        return
+    # 1) inside on a free corner -- scored with the legend already inside, because the axes
+    #    regain the legend's width and the corner box must be measured against THAT axes
+    leg.set_bbox_to_anchor(None); leg.set_loc("upper right"); relayout()
+    best = _inside_scores()[0]
+    if not best[0]:
+        leg.set_loc(best[-1]); relayout()
+        return
+    # 2) inside at a smaller font: a free corner, else -- if the legend is small enough to be
+    #    a compact key -- the least-covered corner with a soft white backing
+    size = min(st["sizes"]) if st["sizes"] else _LEGEND_MIN_PT
+    floor = max(_LEGEND_MIN_PT, size - 3.0)
+    while size - 1.0 >= floor:
+        size -= 1.0
+        for t in leg.get_texts():
+            t.set_fontsize(size)
+        relayout()
+        best = _inside_scores()[0]
+        if not best[0]:
+            leg.set_loc(best[-1]); relayout()
+            return
+    bb = leg.get_window_extent(); ab = ax.get_window_extent()
+    if (ab.width > 0 and ab.height > 0 and bb.width <= 0.7 * ab.width
+            and bb.height <= 0.7 * ab.height
+            and bb.width * bb.height <= _LEGEND_CARD_MAX_AREA * ab.width * ab.height):
+        leg.set_loc(_inside_scores()[0][-1])
+        _back_legend(leg)
+        relayout()
+        return
+    # 3) too big even as a compact key: one backed line "n series" instead of squeezing
+    n = len(leg.get_texts())
+    loc = _inside_scores()[0][-1]
+    leg.set_visible(False)
+    x, y, va, ha = _ANNOTATION_ANCHORS.get(loc, _ANNOTATION_ANCHORS["upper right"])
+    note = ax.text(x, y, _LEGEND_NOTE.format(n=n), transform=ax.transAxes, va=va, ha=ha,
+                   fontsize=max(size, min(st["sizes"] or [size]) - 1.0), gid=LEGEND_SUMMARY_GID,
+                   bbox={"facecolor": "white", "alpha": 0.85, "edgecolor": "none", "pad": 1.5})
+    note.set_in_layout(False)
+    relayout()
+    # on a free corner only (scored like a fit annotation: no data/fit ink under it); a
+    # card with no free corner shows no key at all rather than one on the data
+    if _place_annotation(note, strict=True) is None:
+        note.remove()
+    relayout()
+
+
+_LEGEND_CARD_MAX_AREA = 0.35          # a backed card legend may cover at most this much axes
+LEGEND_SUMMARY_GID = "legend-summary"
+
+
+def _back_legend(leg):
+    leg.set_frame_on(True)
+    fr = leg.get_frame()
+    fr.set_facecolor("white"); fr.set_alpha(0.85); fr.set_edgecolor("none")
+
+
+def _is_twin(fig):
+    """A twin/offset composite: several axes sharing the first one's frame."""
+    return len(fig.axes) > 1 and all(
+        np.allclose(a.get_position().bounds, fig.axes[0].get_position().bounds)
+        for a in fig.axes[1:])
+
+
+def _card_drop_twin_labels(fig, labels, relayout):
+    """Card rule for a twin-axis composite: two y-axis decorations eat ~100 px of a 240 px
+    card and the plot fell to 0.44 of it. When the host axes are under half the card, the
+    right-hand axis labels go (ticks stay colour-matched to their series and the legend names
+    each series); the full label is back at export size."""
+    if not labels or _axes_frac_of_canvas(fig.axes[0]) >= _LEGEND_MIN_AXES_FRAC:
+        return
+    host = fig.axes[0]
+    for k, lab in enumerate(labels):
+        lab.set_visible(False)
+        # the axis must still say what it is: its quantity (the label up to the unit), in the
+        # axis colour, above the top-right corner -- off the data and the tick labels, and in
+        # the layout so the card keeps room for it
+        short = lab.get_text().split(" (")[0].strip() or lab.get_text()
+        ident = host.text(1.0, 1.0, short, transform=host.transAxes, ha="right", va="bottom",
+                          color=lab.get_color(), fontsize=lab.get_fontsize(),
+                          fontfamily=lab.get_fontfamily(), gid=TWIN_ID_GID)
+        ident.set_in_layout(True)
+    relayout()
+    # the identifier took height from the axes: an "n series" key placed before it is
+    # re-scored on the new geometry -- a free corner, or gone
+    for a in fig.axes:
+        for t in [t for t in a.texts if t.get_gid() == LEGEND_SUMMARY_GID]:
+            if _place_annotation(t, strict=True) is None:
+                t.remove()
+    relayout()
+
+
+TWIN_ID_GID = "twin-axis-id"
+
+
+_CARD_SHRINK_FRAC = 0.02      # smaller than the render size by more than this -> a card
+_SIZE_TOL_IN = 0.01           # export px snapping moves the size by < 1 px / dpi
+
+
+def _near_size(a, b):
+    return abs(a[0] - b[0]) <= _SIZE_TOL_IN and abs(a[1] - b[1]) <= _SIZE_TOL_IN
+
+
+def _size_key(fig):
+    w, h = fig.get_size_inches()
+    return (round(float(w), 3), round(float(h), 3))
+
+
+def _install_resize_fit(fig):
+    """Re-fit annotations and outside legends whenever the figure is drawn at a size other
+    than its render size (a GUI card; an export resize), and put the render-time layout back
+    exactly when it is drawn at its render size again.
+
+    Runs INSIDE the draw, wrapped around the layout engine's `execute` (Figure.draw calls it
+    before painting), so the first paint at a new size is already fitted -- savefig included,
+    which a post-draw `draw_event` hook could not fix. A draw at an unchanged size does
+    nothing, so a figure that is never resized renders byte-identical."""
+    eng = fig.get_layout_engine()
+    if eng is None or getattr(fig, "_cryosweep_resize_fit", False):
+        return
+    legs = []
+    try:
+        # MEASURE without drawing: a full draw here runs the layout engine once more and
+        # moved antialiasing on every figure with a legend (35 exports changed by bytes)
+        rend = _realize_layout(fig)
+        if rend is None:
+            return
+        # a block placed below the axes was offset from the x-axis decorations as they were
+        # THEN -- before `_finish` set the axis label: re-measure on the finished figure
+        for t, (v, bl) in getattr(fig, "_cryosweep_ann_fits", []):
+            if t.axes is not None and getattr(t, "_cryosweep_below", False):
+                # the first placement ran before `_finish` sized the axis labels: record the
+                # label sizes the card rule restores from the FINISHED figure
+                if hasattr(fig, "_cryosweep_ylab0"):
+                    del fig._cryosweep_ylab0
+                # back to the pre-block rect, but keep the width an outside legend (or its
+                # "n series" note) reserved on the right: resetting it put the note on the data
+                cur = tuple(eng.get().get("rect", (0, 0, 1, 1)))
+                r0 = getattr(fig, "_cryosweep_rect0", cur)
+                eng.set(rect=(r0[0], r0[1], cur[2], r0[3]))
+                _annotation_below_axes(t, v + bl, fig.canvas.get_renderer())
+                fig.canvas.draw()
+        anns = [(t, v, _annotation_state(t))
+                for t, v in getattr(fig, "_cryosweep_ann_fits", []) if t.axes is not None]
+        for ax in fig.axes:
+            leg = ax.get_legend()
+            fitted = leg is not None and getattr(leg, "_cryosweep_fit", False)
+            if leg is not None and (leg.get_visible() or fitted):
+                outside = fitted or (leg._bbox_to_anchor is not None and
+                                     leg.get_window_extent(rend).x0 >= ax.get_window_extent(rend).x1)
+                # inside legends only on a figure whose fit annotation this hook owns: other
+                # kinds keep their own small-canvas dodge (rho(T) also hides its inset)
+                if outside or getattr(fig, "_cryosweep_ann_fits", None) or _is_twin(fig):
+                    legs.append((ax, leg, _legend_state(leg), outside))
+    except Exception:
+        return
+    # right-hand y labels of twin/offset axes: the one thing a card may drop to keep the axes
+    # (ticks stay colour-coded to their series; the legend names them)
+    twin_labels = [a.yaxis.label for a in fig.axes[1:] if a.yaxis.label.get_text()
+                   and np.allclose(a.get_position().bounds, fig.axes[0].get_position().bounds)]
+    if not anns and not legs and not twin_labels:
+        return
+    fig._cryosweep_resize_fit = True
+    orig = eng.execute
+    ylabs = [(a_.yaxis.label, a_.yaxis.label.get_fontsize()) for a_ in fig.axes]
+    ylab0 = getattr(fig, "_cryosweep_ylab0", ylabs)       # sizes before any below-axes cap
+    rect0 = getattr(fig, "_cryosweep_rect0", None)
+    state = {"key": _size_key(fig), "render": _size_key(fig), "busy": False, "dirty": False,
+             "rect": tuple(eng.get().get("rect", (0, 0, 1, 1))) if hasattr(eng, "get") else None,
+             "below": {id(t): getattr(t, "_cryosweep_below", False) for t, _v, _s in anns}}
+
+    def execute(f):
+        orig(f)
+        if state["busy"]:
+            return
+        key = _size_key(f)
+        if key == state["key"]:
+            return
+        if _near_size(key, state["render"]) and not state["dirty"]:
+            # the render layout is still in place (an export's px snapping): touch nothing --
+            # even a restore re-runs the layout engine and moves antialiasing (byte drift)
+            state["key"] = key
+            return
+        state["busy"] = True
+        try:
+            state["key"] = key
+            for t, _v, st in anns:
+                _restore_annotation(t, st)
+                t._cryosweep_below = state["below"][id(t)]
+            if state["rect"] is not None:
+                eng.set(rect=state["rect"])
+            for lab, sz in ylabs:
+                lab.set_fontsize(sz)
+            for _ax, leg, st, _out in legs:
+                _restore_legend(leg, st)
+            for lab in twin_labels:
+                lab.set_visible(True)
+            for t in [t for t in fig.axes[0].texts if t.get_gid() == TWIN_ID_GID]:
+                t.remove()
+            orig(f)
+            f._cryosweep_card = False
+            if _near_size(key, state["render"]):
+                for ax_, leg_, _st, _o in legs:      # back at the render size: its own fit
+                    if getattr(leg_, "_cryosweep_fit", False):
+                        _fit_outside_legend(ax_, leg_, AXES_MIN_FRAC_WIDE, lambda: orig(f))
+            # export snaps the mm size to whole pixels (a few thousandths of an inch): that
+            # is the render size, not a resize -- the render layout stands (VERIFY-O7F)
+            state["dirty"] = not _near_size(key, state["render"])
+            if state["dirty"]:
+                smaller = (key[0] < (1 - _CARD_SHRINK_FRAC) * state["render"][0] or
+                           key[1] < (1 - _CARD_SHRINK_FRAC) * state["render"][1])
+                if smaller:
+                    # card rule: no block below the axes, one axis-label size -- undo the
+                    # render-time below placement (layout rect + y-label cap) first
+                    if rect0 is not None:
+                        eng.set(rect=rect0)
+                    for lab, sz in ylab0:
+                        lab.set_fontsize(sz)
+                    for t, _v, _st in anns:
+                        t.set_transform(t.axes.transAxes); t.set_in_layout(False)
+                    orig(f)
+                # the legend dodge stands down where this hook fits the card itself
+                f._cryosweep_card = smaller and bool(anns)
+                for ax, leg, _st, outside in legs:
+                    force = False
+                    if getattr(leg, "_cryosweep_fit", False):
+                        # an outside legend is fitted at EVERY size (Focus, export, card):
+                        # its budget leaves the plot >= 60 % (cards: >= 50 %) of the width
+                        shown = _fit_outside_legend(
+                            ax, leg, AXES_MIN_FRAC_CARD if smaller else AXES_MIN_FRAC_WIDE,
+                            lambda: orig(f))
+                        if shown or not smaller:
+                            continue
+                        # a card where it cannot fit outside: the card ladder (inside on a
+                        # free corner, smaller, compact key, "n series") from a clean start
+                        _clear_legend_note(ax)
+                        leg.set_visible(True)
+                        _legend_rect(f, None)
+                        orig(f)
+                        force = True
+                    if smaller:
+                        hidden = [t for t in ax.texts
+                                  if t.get_gid() == ANNOTATION_GID and t.get_visible()]
+                        for t in hidden:             # placed AFTER the legend, around it
+                            t.set_visible(False)
+                        try:
+                            _fit_card_legend(ax, leg, lambda: orig(f), outside, force=force)
+                        finally:
+                            for t in hidden:
+                                t.set_visible(True)
+                        pre = getattr(f, "_cryosweep_rect_pre_legend", None)
+                        if outside and pre is not None and (
+                                not leg.get_visible() or leg._bbox_to_anchor is None):
+                            # the outside legend's margin is not needed: give the width back
+                            _legend_rect(f, None)
+                            orig(f)
+                if smaller:
+                    _card_drop_twin_labels(f, twin_labels, lambda: orig(f))
+                for t, (v, bl), _st in anns:
+                    if not t.get_visible():
+                        continue
+                    if smaller:
+                        _layout_annotation_card(t, v, getattr(t, "_cryosweep_compact", []))
+                    else:
+                        _layout_annotation(t, v, below=bl)
+                orig(f)
+        except Exception:
+            pass                            # a canvas that cannot measure: leave it as drawn
+        finally:
+            state["busy"] = False
+
+    eng.execute = execute
 
 
 def _data_line_endpoints_in_host_frac(ax_host):
@@ -1295,6 +3505,11 @@ def _place_refline_labels(ax, style):
 _INSET_CORNERS = ("lower right", "upper right", "upper left", "lower left")
 
 
+_INSET_LABEL_MARGIN_X = 0.09     # axes fraction taken by the inset's y tick labels
+_INSET_LABEL_MARGIN_Y = 0.07     # ... and by its x tick labels
+_INSET_LABEL_MARGIN_TOP = 0.03   # ... and the top y tick label, half a glyph above the frame
+
+
 def _inset_spot(ax, w=0.42, h=0.40, pad=0.05):
     """Measured position for a w x h (axes-fraction) low-T inset (KNOWN-ISSUES 1). The fixed
     lower-right corner hid 35% of the reproducer's curve — the curve appeared to STOP where
@@ -1328,11 +3543,17 @@ def _inset_spot(ax, w=0.42, h=0.40, pad=0.05):
     obstacles = _obstacle_boxes_in_host_frac(ax)
 
     def _clear(box):
-        if any(_rects_overlap(box, ob) for ob in obstacles):
+        # The inset's own tick labels hang below and left of its frame: a text obstacle
+        # must clear them too (a full-range rho(T) put the RRR line across them, 2026-11-14).
+        lab = (box[0] - _INSET_LABEL_MARGIN_X, box[1] - _INSET_LABEL_MARGIN_Y, box[2], box[3])
+        if any(_rects_overlap(lab, ob) for ob in obstacles):
             return False
-        covered = int(((pts[:, 0] >= box[0]) & (pts[:, 0] <= box[2]) &
-                       (pts[:, 1] >= box[1]) & (pts[:, 1] <= box[3])).sum()) if len(pts) else 0
-        return covered < 3 or covered / total <= _LEGEND_MULTIAXIS_OVERLAP_MAX
+        lab = (lab[0], lab[1], lab[2], lab[3] + _INSET_LABEL_MARGIN_TOP)   # data: tick glyphs
+        # ... and so must the data: the tick labels sit on whatever runs under them (figure
+        # review: Ch1 points ran under the inset's x tick labels on the SC example)
+        covered = int(((pts[:, 0] >= lab[0]) & (pts[:, 0] <= lab[2]) &
+                       (pts[:, 1] >= lab[1]) & (pts[:, 1] <= lab[3])).sum()) if len(pts) else 0
+        return covered == 0         # figure review: an inset hides no measured point (was <3 or <=2%)
 
     cx0, cx1 = 1 - pad - w, 1 - pad
     boxes = {
@@ -1380,7 +3601,12 @@ def _inset_spot(ax, w=0.42, h=0.40, pad=0.05):
     return best
 
 
-def _lowt_inset_axes(ax, spec, style):
+_INSET_W_FRAC, _INSET_H_FRAC = 0.42, 0.40   # the inset box, as a share of the host axes
+_INSET_MIN_W_EM, _INSET_MIN_H_EM = 8.0, 6.0  # smallest inset box, in inset-font ems
+
+
+def _lowt_inset_axes(ax, spec, style, what="low-T inset", role_hint="tdep",
+                     note_lines=1):
     """Create the shared 42%x40% low-T inset at the measured corner (KNOWN-ISSUES 1), or —
     when no corner is clear — draw a small grey note and return None: dropping must be said
     on the figure, never silent, so a reader does not mistake a missing inset for missing
@@ -1393,6 +3619,8 @@ def _lowt_inset_axes(ax, spec, style):
     autoscale is stale (measured; the same staleness class the legend chooser fixed by
     drawing after `_apply_robust_view`). Both calls are idempotent — `_finish` re-applies
     them to the identical result."""
+    if not getattr(style, "insets", True):           # switched off (figure request 5): no note
+        return None
     if spec.xscale is not None:
         ax.set_xscale(spec.xscale)
     if spec.yscale is not None:                      # BEFORE the robust view: it must see the
@@ -1401,11 +3629,31 @@ def _lowt_inset_axes(ax, spec, style):
         ax.set_ylim(bottom=spec.ymin, top=spec.ymax)
     if spec.xmin is not None or spec.xmax is not None:
         ax.set_xlim(left=spec.xmin, right=spec.xmax)
+    # the low-T inset only ever sits on a temperature axis: settle the drawn points first,
+    # BEFORE the robust view, which _finish recomputes from the same (binned) points.
+    # P4: the fit inset sits on a T^2 axis, which no role restyles (role_hint=None): a "tdep"
+    # hint there would restyle the host's points before its x label exists
+    if role_hint is not None:
+        from cryosweep_core.plotting.roles import apply_style_roles
+        apply_style_roles(ax.get_figure(), style, spec, hint=role_hint)
     _apply_robust_view(ax, spec, style)
     spot = _inset_spot(ax)
-    if spot is None:
-        ax.text(0.99, 1.01, "low-T inset omitted (no clear corner)", transform=ax.transAxes,
-                ha="right", va="bottom", fontsize=max(style.font_pt - 3, 5), color="0.45",
+    reason = "no clear corner" if spot is None else None
+    if reason is None:
+        # figure request 5: inset text is never below inset_font_pt (>= 7 pt by default). An inset
+        # box too small to hold its ticks and label at that size is dropped, not shrunk.
+        insz = inset_font_pt(style)
+        bb = ax.get_window_extent()
+        to_pt = 72.0 / ax.get_figure().dpi
+        if (_INSET_W_FRAC * bb.width * to_pt < _INSET_MIN_W_EM * insz
+                or _INSET_H_FRAC * bb.height * to_pt < _INSET_MIN_H_EM * insz):
+            reason = f"too small for {insz:g} pt text"
+    if reason is not None:
+        # P4: note_lines=2 puts the reason on its own line, so on a small canvas the note is
+        # no wider than the axes (one long line collapsed the layout at 50x40 mm)
+        sep = "\n" if note_lines == 2 else " "
+        ax.text(0.99, 1.01, f"{what} omitted{sep}({reason})", transform=ax.transAxes,
+                ha="right", va="bottom", fontsize=inset_font_pt(style), color="0.45",
                 gid="inset_note")
         return None
     from mpl_toolkits.axes_grid1.inset_locator import inset_axes as _inset_axes
@@ -1449,18 +3697,28 @@ def _occupancy_legend_loc(ax_host, handles, legend_prop, style):
     total = max(len(pts), 1)
     obstacles = _obstacle_boxes_in_host_frac(ax_host)
     boxes = _candidate_boxes(w, h)
+    ink_xy, ink_r = _ink_samples_px(ax_host)
+    clearance_px = _LEGEND_CLEARANCE_PT * fig.dpi / 72.0
+    to_px = ax_host.transAxes.transform
     best, best_key = None, None
     for loc in _LEGEND_INSIDE_LOCS:
         x0, y0, x1, y1 = boxes[loc]
         vetoed = any(_rects_overlap((x0, y0, x1, y1), ob) for ob in obstacles)
         frac = (((pts[:, 0] >= x0) & (pts[:, 0] <= x1) &
                  (pts[:, 1] >= y0) & (pts[:, 1] <= y1)).sum() / total) if len(pts) else 0.0
-        key = (vetoed, frac)                           # clear-of-text first, then least data ink
-        if best_key is None or key < (best_key[0], best_key[1] - 1e-12):
+        (px0, py0), (px1, py1) = to_px([(x0, y0), (x1, y1)])
+        touched = _ink_touches((px0, py0, px1, py1), ink_xy, ink_r, clearance_px)
+        # clear-of-text first, then a spot touching NO ink (segments, marker rims, error
+        # bars), then least covered data points, then least touched ink
+        key = (vetoed, touched > 0, frac, touched)
+        if best_key is None or key[:2] < best_key[:2] or (
+                key[:2] == best_key[:2] and (key[2] < best_key[2] - 1e-12 or (
+                    abs(key[2] - best_key[2]) <= 1e-12 and key[3] < best_key[3]))):
             best, best_key = loc, key
     if best_key is None:
         return "upper right", False
-    vetoed, frac = best_key
+    vetoed, touching, frac, _touched = best_key
+    sparse = len(pts) <= _LEGEND_SPARSE_MAX
     area = max(w * h, 1e-9)
     covered = frac * (len(pts) if len(pts) else 0)
     # Occupied = EITHER the absolute >2%-of-all-points rule (with a 3-point floor: on a
@@ -1468,9 +3726,13 @@ def _occupancy_legend_loc(ax_host, handles, legend_prop, style):
     # DENSITY rule — a small legend over uniformly dense data covers few of the total points
     # yet sits fully on ink, which the absolute rule cannot see. Same legend size at every
     # candidate, so the frac ordering above already minimizes both.
+    # Sparse figures (<= _LEGEND_SPARSE_MAX vertices): the floor is gone -- touching any ink
+    # (a segment, a marker rim, an error bar) is occupied, so 'best' relocates outside.
     absolute = frac > _LEGEND_MULTIAXIS_OVERLAP_MAX and covered >= 3
     dense = (frac / area) > 0.30 and covered >= 5
-    clear = bool(not vetoed and not absolute and not dense and w < 1.0 and h < 1.0)
+    sparse_hit = sparse and touching
+    clear = bool(not vetoed and not absolute and not dense and not sparse_hit
+                 and w < 1.0 and h < 1.0)
     return best, clear
 
 def _merged_legend(ax_host, handles, labels, style, spec):
@@ -1561,7 +3823,7 @@ def _draw_asym_fit_lines(ax, results, spec, style, plotted):
     series, colour-matched to that T's markers. Non-overlay only: plotted is 1:1 with
     the marker lines (reflines/fit lines excluded below). No label -> excluded from the
     legend."""
-    if not spec.fit_line:
+    if not _acted.flag(spec, "fit_line"):
         return
     # marker snapshot: exclude reflines (e.g. the H=0 axhline drawn before the data) and
     # any already-appended fit lines so plotted[i] stays 1:1 with markers[i]
@@ -1569,7 +3831,8 @@ def _draw_asym_fit_lines(ax, results, spec, style, plotted):
     for i, (r, s) in enumerate(plotted):
         if not s.key.startswith("asym:"):
             continue
-        pmap = {f"{p['temperature']}K": p for p in (r.data or {}).get("points", [])}
+        _pts = (r.data or {}).get("points", [])
+        pmap = {hall_point_tag(p, _pts): p for p in _pts}
         p = pmap.get(s.group)
         if not p:
             continue
@@ -1577,12 +3840,15 @@ def _draw_asym_fit_lines(ax, results, spec, style, plotted):
         B = p.get("field_asym_T") or []
         if slope is None or b0 is None or len(B) < 2:
             continue
-        Bspan = (min(B), max(B))
+        # the line covers the window it was fitted on (HallCfg.fit_bmax_T), not beyond
+        fb = p.get("fit_bmax_T")
+        Bspan = (min(B), min(max(B), fb) if fb is not None else max(B))
         clip = _clip_fit_to_envelope(Bspan, b0, slope, s.y, style.robust_k)
         if clip is None:
             continue
         xs = np.array(clip, float)
-        _fit_plot(ax, xs, b0 + slope * xs, style, series_color=markers[i].get_color())
+        _fit_plot(ax, xs, b0 + slope * xs, style, series_color=markers[i].get_color(),
+                  series_of=markers[i])
 
 def _draw_branch_fit_lines(ax, results, spec, style, plotted):
     """Port of Step_2_Hall_fit_temp_dep.py's per-branch dashed fit (b--/r--): overlay the
@@ -1591,7 +3857,7 @@ def _draw_branch_fit_lines(ax, results, spec, style, plotted):
     branch's |B| span. Always dashed regardless of style.fit_linestyle (matches the reference
     figure). Non-overlay only: plotted is 1:1 with the marker lines (reflines/fit lines
     excluded below)."""
-    if not spec.fit_line:
+    if not _acted.flag(spec, "fit_line"):
         return
     # marker snapshot: exclude reflines (the H=0 axhline precedes the data at ax.lines[0])
     # and any fit lines so plotted[i] stays 1:1 with markers[i]
@@ -1599,7 +3865,8 @@ def _draw_branch_fit_lines(ax, results, spec, style, plotted):
     for i, (r, s) in enumerate(plotted):
         if not (s.key.startswith("rawpos:") or s.key.startswith("rawneg:")):
             continue
-        pmap = {f"{p['temperature']}K": p for p in (r.data or {}).get("points", [])}
+        _pts = (r.data or {}).get("points", [])
+        pmap = {hall_point_tag(p, _pts): p for p in _pts}
         p = pmap.get(s.group)
         if not p:
             continue
@@ -1607,12 +3874,17 @@ def _draw_branch_fit_lines(ax, results, spec, style, plotted):
         if slope is None or b0 is None or len(s.x) < 2:
             continue
         Bspan = (min(s.x), max(s.x))
+        fb = p.get("fit_bmax_T")                 # the fitted window, |B| <= fit_bmax_T
+        if fb is not None:
+            Bspan = (max(Bspan[0], -fb), min(Bspan[1], fb))
+            if Bspan[1] <= Bspan[0]:
+                continue
         clip = _clip_fit_to_envelope(Bspan, b0, slope, s.y, style.robust_k)
         if clip is None:
             continue
         xs = np.array(clip, float)
         _fit_plot(ax, xs, b0 + slope * xs, style,
-                  series_color=markers[i].get_color(), linestyle="--")
+                  series_color=markers[i].get_color(), linestyle="--", series_of=markers[i])
 
 def _draw_rxy_mirror_fit_lines(ax, results, spec, style, plotted):
     """Sub-feature A: on hall_rxy_vs_B (raw R_xy vs SIGNED B), overlay each temperature's
@@ -1623,13 +3895,14 @@ def _draw_rxy_mirror_fit_lines(ax, results, spec, style, plotted):
     which carries the even-in-B R_xx offset. Colour-matched to that T's raw markers, dashed,
     gid='fit'. Drawn only where the point is antisymmetrized with a finite slope and the
     branch has >=1 raw point. Not envelope-clipped: the centroid anchor keeps it on-scale."""
-    if not spec.fit_line:
+    if not _acted.flag(spec, "fit_line"):
         return
     markers = [ln for ln in ax.lines if ln.get_gid() not in NON_DATA_GIDS]
     for i, (r, s) in enumerate(plotted):
         if not s.key.startswith("raw:"):
             continue
-        pmap = {f"{p['temperature']}K": p for p in (r.data or {}).get("points", [])}
+        _pts = (r.data or {}).get("points", [])
+        pmap = {hall_point_tag(p, _pts): p for p in _pts}
         p = pmap.get(s.group)
         if not p or not p.get("antisymmetrized"):
             continue
@@ -1655,19 +3928,118 @@ def _draw_rxy_mirror_fit_lines(ax, results, spec, style, plotted):
                 continue
             xs = np.array(clip, float)
             _fit_plot(ax, xs, intercept + slope * xs, style,
-                      series_color=markers[i].get_color(), linestyle="--")
+                      series_color=markers[i].get_color(), linestyle="--",
+                      series_of=markers[i])
 
-def _fit_plot(ax, x, y, style, series_color=None, label=None, linestyle="-"):
+def _fit_plot(ax, x, y, style, series_color=None, label=None, linestyle="-", series_of=None):
     """Draw a fit line: colour = fit_color override else the paired series colour else default;
-    style = fit_linestyle (override via `linestyle` arg for a secondary model). Tagged gid='fit'."""
+    style = fit_linestyle (override via `linestyle` arg for a secondary model). Tagged gid='fit'.
+    `series_of`: the data line it was fitted to; the fit carries that line's family key."""
     color = style.fit_color if style.fit_color is not None else series_color
     ls = linestyle if linestyle != "-" else style.fit_linestyle
-    kw = dict(lw=style.line_width, gid="fit")
+    # final polish D1: every fit line sits ABOVE its data markers (Line2D default zorder 2);
+    # under them a fit over the data it was fitted to is invisible and reads as missing
+    kw = dict(lw=style.line_width, gid="fit", zorder=_FIT_ABOVE_DATA_Z)
     if color is not None:
         kw["color"] = color
     if label is not None:
         kw["label"] = label
-    return ax.plot(x, y, ls, **kw)[0]
+    ln = ax.plot(x, y, ls, **kw)[0]
+    if series_of is not None:
+        _tag_family(ln, getattr(series_of, FAMILY_KEY_ATTR, None))
+    return ln
+
+# F5 (O7f2): a fit line drawn above its data markers (Line2D default zorder 2), so a fit over
+# a narrow window is not buried under the points it was fitted to.
+_FIT_ABOVE_DATA_Z = 2.6
+FIT_WINDOW_GID = "fit-window"
+
+
+_FIT_WINDOW_GREY = "0.55"
+
+
+def _fit_window_bracket(ax, lo, hi, color=None, y0=0.0, dashed=False):
+    """F5 / final polish D1: mark the x-range a fit actually used, as an AXIS annotation: a
+    light grey band laid ON the bottom spine with two short end ticks, in data-x / axes-y
+    coordinates. Neutral grey, never the fit's colour, and no legend entry: drawn in the
+    fit's colour along the bottom of the axes it read as a second, flat fit curve at the
+    axis floor (the tour's "Curie-Weiss fit at 1/chi = 0"). `color` is accepted for the
+    callers' signature and deliberately ignored.
+
+    A LineCollection (not a Line2D) so the view and robust-range helpers, which read
+    ax.lines, never mistake its axes-fraction y for data; the occupancy chooser does see it
+    as ink. Drawn ONLY from the result's own fit range: a fit without one gets no marker.
+    Not a shaded span: window shading stays the owner's opt-in (`spec.fit_window_shade`)."""
+    if lo is None or hi is None or not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+        return None
+    if ax.get_xscale() == "log" and lo <= 0:
+        return None
+    from matplotlib.collections import LineCollection
+    from matplotlib.transforms import blended_transform_factory
+    tr = blended_transform_factory(ax.transData, ax.transAxes)
+    # y0/dashed (R9 round 7): a second fit's window (modified CW) sits raised and dashed
+    band = LineCollection([[(lo, y0), (hi, y0)]], transform=tr, colors=[_FIT_WINDOW_GREY],
+                          linewidths=(1.5 if dashed else 3.0), capstyle="butt", zorder=2.55,
+                          clip_on=False, gid=FIT_WINDOW_GID, label="_nolegend_",
+                          linestyles=("--" if dashed else "solid"))
+    ticks = LineCollection([[(lo, y0), (lo, y0 + 0.018)], [(hi, y0), (hi, y0 + 0.018)]],
+                           transform=tr, colors=[_FIT_WINDOW_GREY], linewidths=1.0,
+                           zorder=2.55, gid=FIT_WINDOW_GID, label="_nolegend_")
+    ax.add_collection(band, autolim=False)
+    ax.add_collection(ticks, autolim=False)
+    return band
+
+
+_FIT_WINDOW_BAND_RGBA = (0.5, 0.5, 0.5, 0.10)
+
+
+def _fit_window_band(ax, lo, hi):
+    """C1 (inverse_chi, 2026-11-22): the fit window as a light neutral-grey band over the full
+    axes height, under every line (the bar on the bottom spine read like a stray legend
+    handle). A PolyCollection in data-x / axes-y, no legend entry, no autoscale."""
+    if lo is None or hi is None or not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+        return None
+    if ax.get_xscale() == "log" and lo <= 0:
+        return None
+    from matplotlib.collections import PolyCollection
+    from matplotlib.transforms import blended_transform_factory
+    tr = blended_transform_factory(ax.transData, ax.transAxes)
+    band = PolyCollection([[(lo, 0.0), (hi, 0.0), (hi, 1.0), (lo, 1.0)]], transform=tr,
+                          facecolors=[_FIT_WINDOW_BAND_RGBA], edgecolors="none",
+                          linewidths=0.0, zorder=0.5, gid=FIT_WINDOW_GID, label="_nolegend_")
+    ax.add_collection(band, autolim=False)
+    return band
+
+
+def _windowed_model_line(ax, T, Y, lo, hi, style, color, label):
+    """C1: a model curve solid inside its fit window [lo, hi] and dotted, lighter, outside it
+    (gid fit-extrap): the part outside the window is an extrapolation of the model, and the
+    legend label says so. Returns the solid line."""
+    T = np.asarray(T, float); Y = np.asarray(Y, float)
+    o = np.argsort(T, kind="stable")
+    T, Y = T[o], Y[o]
+    cuts = [c for c in (lo, hi) if T[0] < c < T[-1] and not np.any(np.isclose(T, c))]
+    if cuts:
+        Yc = np.interp(cuts, T, Y)
+        T = np.concatenate([T, cuts]); Y = np.concatenate([Y, Yc])
+        o = np.argsort(T, kind="stable")
+        T, Y = T[o], Y[o]
+    tol = 1e-9 * max(1.0, abs(hi))
+    inside = (T >= lo - tol) & (T <= hi + tol)
+    extrap = bool(np.any(T < lo - tol) or np.any(T > hi + tol))
+    lab = label + (" (··· extrap.)" if extrap else "")
+    ln = _fit_plot(ax, T[inside], Y[inside], style, series_color=color, label=lab)
+    if extrap:
+        # one line per side (below lo, above hi): never one line with a NaN gap, whose
+        # finite points the obstacle scorers would join straight across the window
+        lw = ln.get_linewidth()
+        for side in (T <= lo + tol, T >= hi - tol):
+            if np.count_nonzero(side) >= 2:
+                ax.plot(T[side], Y[side], color=ln.get_color(), linestyle=":", linewidth=lw,
+                        alpha=0.6, zorder=ln.get_zorder(), gid="fit-extrap",
+                        label="_nolegend_")
+    return ln
+
 
 def _extrap_plot(ax, x, y, style, color, y_ref):
     """Extrapolated continuation of a fit line down to its 0-intercept — a claim about
@@ -1731,32 +4103,183 @@ def _chi_labels(is_si):
     return "χ (emu/(mol·Oe))", "1/χ (mol·Oe/emu)"
 
 
-def _cw_annotation(ax, fit, fitmod, drew_mod, style, spec=None, kind=None):
+def _mcw_published(fitmod, name) -> bool:
+    """A modified-CW parameter is published when its value is a finite number and its sigma,
+    where given, does not swamp it. The analyzer already nulls declined values (D5); the
+    sigma check keeps a hand-built or pre-decline payload honest on this surface too."""
+    v = ((fitmod or {}).get("params") or {}).get(name)
+    s = ((fitmod or {}).get("sigma") or {}).get(name)
+    if v is None or not np.isfinite(v):
+        return False
+    return s is None or (np.isfinite(s) and abs(s) < abs(v))
+
+
+# A flagged Curie-Weiss fit says so on the figure, not only in the CSV: the legend label and
+# the annotation carry these tags (a number with a flag must never be printed bare).
+_CW_FLAG_TAGS = {"theta_out_of_range": "θ out of range", "C_nonpositive": "C ≤ 0",
+                 "theta_in_window": "θ inside the fit window",
+                 "chi0_unresolved": "χ₀ unresolved", "chi0_at_bound": "χ₀ at its bound",
+                 "C_unresolved": "C unresolved", "C_at_bound": "C at its bound",
+                 "theta_unresolved": "θ unresolved", "theta_at_bound": "θ at its bound"}
+
+
+def _cw_flag_tag(fit):
+    tags = []
+    for f in (fit or {}).get("quality_flags") or []:
+        t = _CW_FLAG_TAGS.get(f)
+        if t and t not in tags:
+            tags.append(t)
+    return f" ({', '.join(tags)})" if tags else ""
+
+
+def _cw_annotation(ax, fit, fitmod, drew_mod, style, spec=None, kind=None, mod_declined=None):
     """Frameless θ/C[/χ₀] text box, fontsize font_pt-1, placed by `_place_annotation`. Units come
-    from FitResult.units (never hardcoded). χ₀ line only when the modified line was drawn."""
+    from FitResult.units (never hardcoded). One labelled block per fit; the modified-CW block
+    (θ, C, χ₀) only when the modified line was drawn AND all three are published (not
+    declined, sigma below |value|). A flagged fit's line carries its flag tag; a modified fit
+    the analyzer declined says so in one line (`mod_declined` = the flag)."""
     p = (fit or {}).get("params") or {}
-    if "C" not in p or "theta" not in p:
+    if p.get("C") is None or p.get("theta") is None:
         return
     u = (fit or {}).get("units") or {}
-    lines = [f"θ = {p['theta']:.3g} K, C = {p['C']:.3g} {u.get('C', '')}".rstrip()]
-    if drew_mod:
+    # One block per fit, labelled by model (same names as the legend): the plain CW's θ/C
+    # and the modified CW's θ/C/χ₀ are different fits and must never share a line.
+    c_txt = f"C = {p['C']:.3g} {_display_unit(u.get('C', ''))}".rstrip()
+    tag = _cw_flag_tag(fit)
+    # R9 round 7: a theta flagged out of range is not a measurement -- no number on the figure
+    cw_declined = "theta_out_of_range" in ((fit or {}).get("quality_flags") or [])
+    # T2: spec.annotation False hides the values; a decline is never hidden (it is not a value)
+    values = _acted.flag(spec, "annotation") if spec is not None else True
+    if not values:
+        lines = (["CW fit declined (θ out of range)"] if cw_declined else [])
+        if mod_declined and not (drew_mod and all(_mcw_published(fitmod, k)
+                                                  for k in ("C", "theta", "chi0"))):
+            lines.append(f"modified CW declined "
+                         f"({_CW_FLAG_TAGS.get(mod_declined, mod_declined)})")
+        if not lines:
+            return None
+        cw_declined, drew_mod, mod_declined = True, False, None
+        lines = ["\n".join(lines)]
+    else:
+        lines = (["CW fit declined (θ out of range)"] if cw_declined
+                 else [f"CW: θ = {p['theta']:.3g} K, {c_txt}{tag}"])
+    mod_shown = False
+    if drew_mod and all(_mcw_published(fitmod, k) for k in ("C", "theta", "chi0")):
         pm = (fitmod or {}).get("params") or {}
         um = (fitmod or {}).get("units") or {}
-        if "chi0" in pm:
-            lines.append(f"χ₀ = {pm['chi0']:.3g} {um.get('chi0', '')}".rstrip())
+        tag_m = _cw_flag_tag({"quality_flags": [f for f in (fitmod or {}).get("quality_flags")
+                                                or [] if not f.startswith("chi0")]})
+        # θ alone on the label line, C and χ₀ indented below: one line with all three ran
+        # past the right spine of a default-size figure (looked at, 2026-11-15)
+        lines.append(f"modified CW: θ = {pm['theta']:.3g} K{tag_m}")
+        lines.append(f"    C = {pm['C']:.3g} {_display_unit(um.get('C', ''))}".rstrip())
+        lines.append(f"    χ₀ = {pm['chi0']:.3g} {_display_unit(um.get('chi0', ''))}".rstrip())
+        mod_shown = True
+    elif mod_declined:                       # its parameters are not measurements: say so
+        lines.append(f"modified CW declined ({_CW_FLAG_TAGS.get(mod_declined, mod_declined)})")
     fam = {"fontfamily": style.font_family} if style.font_family else {}
     t = ax.text(0.02, 0.98, "\n".join(lines), transform=ax.transAxes, va="top", ha="left",
                 fontsize=style.font_pt - 1, gid=ANNOTATION_GID, **fam)
-    _place_annotation(t, spec, style, kind)
+    # Placed in axes coordinates, so it claims no layout space: in layout, its overflow on a
+    # narrow GUI grid card collapsed constrained layout and pushed the y label off the canvas.
+    t.set_in_layout(False)
+    # Wrap variants, least-wrapped first: at a large font (or in a GUI card) the one-line CW
+    # block is wider than the panel and ran past the right spine, off the canvas and through
+    # an outside-right legend (font 14, looked at 2026-11-15). `_layout_annotation` keeps the
+    # first variant that fits on a clear corner, so every figure that already fitted keeps
+    # its exact text; nothing clear -> below the axes.
+    wrapped = (lines if cw_declined
+               else [f"CW: θ = {p['theta']:.3g} K", f"    {c_txt}{tag}"] + lines[1:])
+    variants = ["\n".join(lines), "\n".join(wrapped)]
+    # below the axes the width is free: one line per fit
+    below = ["\n".join(lines[:2])]
+    if mod_shown:                               # the modified-CW block: one line, or two
+        mod = [lines[1]] + [ln.strip() for ln in lines[2:]]
+        below = ["\n".join([lines[0], ", ".join(mod)]),
+                 "\n".join([lines[0], ", ".join(mod[:2]) + ",", "    " + ", ".join(mod[2:])])]
+    _layout_annotation(t, variants, spec, style, kind, below=below)
+    # a GUI card with no free corner: one line naming each fit's theta (the table has the rest)
+    compact = (lines[0].split("\n")[0] if not values else
+               "CW declined" if cw_declined else f"CW θ = {p['theta']:.3g} K")
+    if mod_shown:
+        compact += f" · mod. CW θ = {((fitmod or {}).get('params') or {})['theta']:.3g} K"
+    _register_annotation_fit(t, variants, below=below, compact=[compact])
     return t
+
+
+def _cw_fitted_block_suffix(d, style):
+    """F5: on a multi-field file, which field block the CW fit used -- ' (100 Oe)' -- so the
+    fit line is not read as belonging to whichever series shares its colour. The analyzer
+    exports the fitted rows' own field (`data.field`); the label is the nearest held-field
+    setpoint among `t_blocks` (the same values the data legend shows). '' on a single-field
+    file (label unchanged) or when the field is not in the result (never guessed)."""
+    blocks = d.get("t_blocks") or []
+    sets = sorted({float(b.get("field_oe")) for b in blocks
+                   if b.get("field_oe") is not None and np.isfinite(b.get("field_oe"))})
+    if len(sets) < 2:
+        return ""
+    h = np.asarray(d.get("field") or [], float)
+    h = h[np.isfinite(h)]
+    if not h.size:
+        return ""
+    med = float(np.median(h))
+    near = min(sets, key=lambda v: abs(v - med))
+    from cryosweep_core.plotting.catalog import fmt_field_setpoint
+    return f" ({fmt_field_setpoint(near, style.field_unit)})"
+
+
+def _draw_stored_cw_curves(ax, d, want, style):
+    """Draw each fit from the curve the analyzer stored (theta -> top of the data) as ONE
+    line: no separate continuation, since the curve itself reaches 1/chi = 0 at its theta.
+    The modified fit keeps its dashed grey style -- that marks which model, not an
+    extrapolation. Returns (drew_any, drew_modified)."""
+    drew_any = drew_mod = False
+    cw = d.get("fit_curve") or {}
+    if "cw" in want and cw.get("t_grid") and len(cw.get("inv_chi_fit") or []) == len(cw["t_grid"]):
+        sfx = _cw_fitted_block_suffix(d, style)
+        # F5: on a multi-field figure the fit takes the colour of the block it was fitted to
+        fcol = None
+        if sfx:
+            tag = sfx.strip(" ()")
+            fcol = next((l.get_color() for l in ax.lines if l.get_gid() is None
+                         and (str(l.get_label()).startswith(tag + " ")
+                              or l.get_label() == tag)), None)
+        ln = _fit_plot(ax, cw["t_grid"], cw["inv_chi_fit"], style, series_color=fcol,
+                       label="Curie-Weiss fit" + sfx + _cw_flag_tag(d.get("fit")))
+        fr = (d.get("fit") or {}).get("fit_range") or []
+        if len(fr) == 2:                     # F5 / C1: the window the fit used, a light band
+            _fit_window_band(ax, float(fr[0]), float(fr[1]))
+        drew_any = True
+    mc = d.get("fit_modified_curve") or {}
+    fm = d.get("fit_modified") or {}
+    # D5: drawn only when every parameter of the curve is published
+    if ("cw_modified" in want and all(_mcw_published(fm, k) for k in ("C", "theta", "chi0"))
+            and mc.get("t_grid")
+            and len(mc.get("inv_chi_fit") or []) == len(mc["t_grid"])):
+        fr_m = fm.get("fit_range") or []
+        lab = "modified CW" + _cw_flag_tag(d.get("fit_modified"))
+        if len(fr_m) == 2:
+            # C1 (2026-11-22): solid over the window it was fitted on, dotted and lighter
+            # outside it, where the curve is the model's extrapolation (said in the legend);
+            # the window is the solid part, no second band
+            _windowed_model_line(ax, mc["t_grid"], mc["inv_chi_fit"], float(fr_m[0]),
+                                 float(fr_m[1]), style, "0.45", lab)
+        else:
+            _fit_plot(ax, mc["t_grid"], mc["inv_chi_fit"], style, series_color="0.45",
+                      label=lab, linestyle="--")
+        drew_any = drew_mod = True
+    return drew_any, drew_mod
 
 
 def render_inverse_chi(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "inverse_chi", spec, style)
-    _plot_data(ax, results, kind, spec, style, overlay)
+    _plot_data(ax, results, kind, spec, style, overlay, skip_roles=("fit",))
     _, inv_lbl = _chi_labels(_vsm_is_si(results))
     ann = None                               # the upper-left CW annotation, when one is drawn
-    if overlay is None and spec.fit_line:
+    framed = False                           # a stored curve was drawn -> frame y on the data
+    if overlay is None and _acted.flag(spec, "fit_line", has=any(
+            k in (r.data or {}) for r in results
+            for k in ("fit_curve", "fit_modified_curve"))):
         want = _fit_lines_wanted(spec, _INVCHI_FITS)
         annotated = False
         for r in results:
@@ -1765,6 +4288,20 @@ def render_inverse_chi(results, spec=None, style=None, overlay=None):
             p = fit.get("params") or {}
             fitmod = d.get("fit_modified") or {}
             pm = fitmod.get("params") or {}
+            if "fit_curve" in d or "fit_modified_curve" in d:
+                drew, drew_mod = _draw_stored_cw_curves(ax, d, want, style)
+                framed = framed or drew
+                mc = d.get("fit_modified_curve") or {}
+                declined = (mc.get("reason") if "cw_modified" in want and not mc.get("t_grid")
+                            and str(mc.get("reason") or "").endswith(("_unresolved", "_at_bound"))
+                            else None)
+                if not annotated and "C" in p and "theta" in p:
+                    ann = _cw_annotation(ax, fit, fitmod, drew_mod, style, spec, kind,
+                                         mod_declined=declined)
+                    annotated = True
+                continue
+            # Results saved before the curves were stored (old JSON, overlays of them): the
+            # previous drawing -- fit over the data T plus a dotted continuation to theta.
             T = np.asarray(d.get("temperature") or [], float)
             if not (T.size and "C" in p and "theta" in p):
                 continue
@@ -1773,13 +4310,31 @@ def render_inverse_chi(results, spec=None, style=None, overlay=None):
             t_lo = float(np.nanmin(T))
             x_end = min(0.0, float(p["theta"]))
             if "cw" in want:
-                ln = _fit_plot(ax, T, (T - p["theta"]) / p["C"], style, label="Curie-Weiss fit")
+                sfx = _cw_fitted_block_suffix(d, style)
+                # F5: on a multi-field figure the fit takes the colour of the block it was
+                # fitted to (it used to take C0 = the first, 100 Oe, series' colour while
+                # fitting another block). A user fit_color still wins (inside _fit_plot).
+                fcol = None
+                if sfx:
+                    tag = sfx.strip(" ()")
+                    fcol = next((l.get_color() for l in ax.lines if l.get_gid() is None
+                                 and (str(l.get_label()).startswith(tag + " ")
+                                      or l.get_label() == tag)), None)
+                ln = _fit_plot(ax, T, (T - p["theta"]) / p["C"], style, series_color=fcol,
+                               label="Curie-Weiss fit" + sfx)
+                # F5: the window the fit used, from the result's own fit_range
+                fr = fit.get("fit_range") or []
+                if len(fr) == 2:
+                    _fit_window_band(ax, float(fr[0]), float(fr[1]))      # C1
                 if t_lo > x_end:
                     Tx = np.linspace(x_end, t_lo, 60)
                     _extrap_plot(ax, Tx, (Tx - p["theta"]) / p["C"], style,
                                  ln.get_color(), (T - p["theta"]) / p["C"])
             drew_mod = False
-            if "cw_modified" in want and {"C", "theta", "chi0"} <= set(pm):
+            # drawn only when every parameter of the curve is PUBLISHED (D5): a declined or
+            # sigma-swamped value is not a fit, so no line is drawn from it
+            if "cw_modified" in want and all(_mcw_published(fitmod, k)
+                                             for k in ("C", "theta", "chi0")):
                 with np.errstate(divide="ignore", invalid="ignore"):
                     y = 1.0 / (pm["chi0"] + pm["C"] / (T - pm["theta"]))
                 # dashed grey ("0.45") second model; gid='fit' -> excluded from robust view
@@ -1796,6 +4351,38 @@ def render_inverse_chi(results, spec=None, style=None, overlay=None):
             if not annotated:                    # one box (first fitted result) — avoid stacking
                 ann = _cw_annotation(ax, fit, fitmod, drew_mod, style, spec, kind)
                 annotated = True
+    if overlay is None and not spec.fit_line:
+        # stage C (T2): the value block has its own switch (annotation); with the fit lines
+        # off it stays, worded exactly as with the lines on (a modified CW the lines would
+        # draw keeps its values; a declined one keeps its decline line)
+        want = _fit_lines_wanted(spec, _INVCHI_FITS)
+        for r in results:
+            d = r.data or {}
+            fit = d.get("fit") or {}
+            p = fit.get("params") or {}
+            fm = d.get("fit_modified") or {}
+            if not ("C" in p and "theta" in p):
+                continue
+            pub = all(_mcw_published(fm, k) for k in ("C", "theta", "chi0"))
+            if "fit_curve" in d or "fit_modified_curve" in d:
+                mc = d.get("fit_modified_curve") or {}
+                would = ("cw_modified" in want and pub and bool(mc.get("t_grid"))
+                         and len(mc.get("inv_chi_fit") or []) == len(mc["t_grid"]))
+                declined = (mc.get("reason") if "cw_modified" in want and not mc.get("t_grid")
+                            and str(mc.get("reason") or "").endswith(("_unresolved",
+                                                                      "_at_bound"))
+                            else None)
+                ann = _cw_annotation(ax, fit, fm, would, style, spec, kind,
+                                     mod_declined=declined)
+            else:
+                ann = _cw_annotation(ax, fit, fm, "cw_modified" in want and pub, style, spec,
+                                     kind)
+            break
+    if framed:
+        # A curve carried out to the top of the data can overshoot it, and its start at
+        # 1/chi = 0 lies below the data: frame y on the data AND zero (owner call 2026-10-01,
+        # as for Cp(T)); x keeps autoscaling so a negative theta stays in view.
+        _frame_y_on_data(ax, kind, spec, include_zero=True)
     _finish(ax, kind, spec, style, "Temperature (K)", inv_lbl)
     # The CW annotation is pinned at axes upper-left with ax.text, and matplotlib's legend
     # placement scores DATA artists only — text is invisible to it. On a real multi-field M(T)
@@ -1818,7 +4405,7 @@ def _plot_marker_series(ax, r, s, style, spec, kind_key, color, linestyle=None):
     Line2D. Mirrors _plot_data's per-series styling for the twin-axis composite. `linestyle`
     (PQ-3 Task 4 ramp split) overrides the connected line style when connect is on."""
     x, y = np.asarray(s.x, float), np.asarray(s.y, float)
-    connect = (spec.connect_lines if spec.connect_lines is not None else style.connect_lines) \
+    connect = eff_connect(style, spec) \
         and kind_key in _CONNECT_KINDS
     if connect and x.size:
         x, y = _connect_sort(x, y)
@@ -1826,7 +4413,7 @@ def _plot_marker_series(ax, r, s, style, spec, kind_key, color, linestyle=None):
     if connect and linestyle:
         ls = linestyle
     kw = dict(marker=style.marker, ls=ls,
-              ms=style.marker_size, color=color, label=series_label(r, s))
+              ms=eff_marker_size(style), color=color, label=series_label(r, s))
     if connect:
         kw["lw"] = style.line_width
     if style.edge_color is not None:
@@ -1887,8 +4474,7 @@ def render_vsm_chi_t(results, spec=None, style=None, overlay=None):
         ax.set_xlim(left=spec.xmin, right=spec.xmax)
     ax.set_xlabel("Temperature (K)", fontsize=label_sz, **fam)
     _draw_reference_lines(ax, spec)
-    if style.tick_size is not None:
-        ax.tick_params(labelsize=style.tick_size)
+    _tick_font(ax, style)
     if spec.title:
         title_sz = style.title_size if style.title_size is not None else style.font_pt
         ax.set_title(spec.title, fontsize=title_sz, **fam)
@@ -1959,7 +4545,7 @@ def render_vsm_mh(results, spec=None, style=None, overlay=None):
             groups.append(s.group)
     gcolor = _group_color_map(groups, style)
 
-    connect = spec.connect_lines if spec.connect_lines is not None else style.connect_lines
+    connect = eff_connect(style, spec)
 
     # zoom half-width from the selected loops' max |field| (constant 10% of it)
     maxabs = 0.0
@@ -1981,7 +4567,7 @@ def render_vsm_mh(results, spec=None, style=None, overlay=None):
         ax.axvline(0, color="black", lw=0.8, gid="refline")   # H = 0
         ax.axhline(0, color="black", lw=0.8, gid="refline")   # M = 0
         for _, s in plotted:
-            kw = dict(marker=style.marker, ms=style.marker_size,
+            kw = dict(marker=style.marker, ms=eff_marker_size(style),
                       color=gcolor[s.group], label="_nolegend_")
             if connect:
                 kw["ls"] = "-"; kw["lw"] = style.line_width   # row-order preserved (no x-sort)
@@ -1996,8 +4582,7 @@ def render_vsm_mh(results, spec=None, style=None, overlay=None):
         ax.set_yscale(spec.yscale if spec.yscale is not None else kind.default_yscale)
         ax.set_xlabel(_mh_xlabel(style), fontsize=label_sz, **fam)
         _draw_reference_lines(ax, spec)
-        if style.tick_size is not None:
-            ax.tick_params(labelsize=style.tick_size)
+        _tick_font(ax, style)
         if ax is main_ax:
             if spec.xmin is not None or spec.xmax is not None:
                 ax.set_xlim(left=spec.xmin, right=spec.xmax)
@@ -2015,6 +4600,10 @@ def render_vsm_mh(results, spec=None, style=None, overlay=None):
             ax.set_title("low field", fontsize=title_sz, **fam)
             if zoom_half > 0:
                 ax.set_xlim(-zoom_half, zoom_half)
+                # symmetric -z, 0, +z ticks: the auto locator put 5-7 labels on a ~25 mm
+                # panel and they ran together ("-0.50.0 0.5"; figure request 5)
+                ax.xaxis.set_major_locator(MaxNLocator(nbins=2, steps=[1, 2, 2.5, 5, 10],
+                                                       symmetric=True))
         _apply_robust_view(ax, spec, style)
         if ax is zoom_ax and zoom_half > 0:
             # KNOWN-ISSUES #13: a zoom panel must zoom in y too. It used to inherit the
@@ -2037,13 +4626,51 @@ def render_vsm_mh(results, spec=None, style=None, overlay=None):
     main_ax.set_ylabel(_MH_YLABEL, fontsize=label_sz, **fam)
 
     handles = [Line2D([], [], ls=("-" if connect else "none"), marker=style.marker,
-                      color=gcolor[g], label=_mh_group_label(g)) for g in groups]
+                      color=gcolor[g], ms=eff_marker_size(style),
+                      label=_mh_group_label(g)) for g in groups]
     legend_sz = style.legend_size if style.legend_size is not None else style.font_pt - 1
     legend_prop = {"size": legend_sz}
     if style.font_family:
         legend_prop["family"] = style.font_family
     _draw_legend(main_ax, legend_prop, style, spec, handles)
+    for ax in axes:
+        _thin_colliding_xticks(ax)
     return fig
+
+
+def _thin_colliding_xticks(ax, gap_pt=2.0):
+    """Drop x ticks until the visible labels no longer run together: every tick, then every
+    other one (keeping 0 when it is a tick), then the two ends, then 0 alone. Measured on the
+    drawn labels -- a narrow M(H) panel holds two or three 6-digit field labels (figure request 5)."""
+    if ax.get_xscale() != "linear":
+        return
+    fig = ax.get_figure()
+    fig.canvas.draw()
+    rend = fig.canvas.get_renderer()
+    lo, hi = sorted(ax.get_xlim())
+    vals = [v for v in ax.get_xticks() if lo <= v <= hi]
+    if len(vals) < 2:
+        return
+    gap = gap_pt * fig.dpi / 72.0
+
+    def _clear(vs):
+        ax.xaxis.set_major_locator(FixedLocator(vs))
+        bbs = sorted((t.get_window_extent(rend) for t in ax.get_xticklabels()
+                      if t.get_text() and lo <= t.get_position()[0] <= hi), key=lambda b: b.x0)
+        return all(a.x1 + gap <= b.x0 for a, b in zip(bbs, bbs[1:]))
+
+    loc = ax.xaxis.get_major_locator()
+    try:
+        if _clear(vals):
+            return
+    finally:
+        ax.xaxis.set_major_locator(loc)
+    i0 = next((i for i, v in enumerate(vals) if abs(v) < 1e-12), 0)
+    every_other = [v for i, v in enumerate(vals) if (i - i0) % 2 == 0]
+    for vs in (every_other, [vals[0], vals[-1]], [vals[i0]]):
+        if len(vs) and _clear(vs):
+            return
+    ax.xaxis.set_major_locator(FixedLocator([vals[i0]]))
 
 # ---- Heat capacity renderers ----
 _SPIN_FLUCT_KEYS = ("spin_fluct_noninteracting", "spin_fluct_weak")
@@ -2060,6 +4687,26 @@ def _hc_lowt_annotation(ax, d, style, spec=None, kind=None):
     theta_D = p.get("theta_D")
     if gamma is None or beta is None:
         return
+    # T2/T3: spec.annotation False hides the block, its WINDOW-SENSITIVE spread lines with it;
+    # a decline-like flag stays as one short line (physics rule, like the CW decline line):
+    # the fit is still drawn, so its verdict must travel with the figure (verify round 1, S6)
+    if spec is not None and not _acted.flag(spec, "annotation"):
+        qf0 = set(fit.get("quality_flags") or [])
+        marks = (["γ unphysical"] if "gamma_negative" in qf0 else []) + (
+            ["window-sensitive"] if any(
+                f in qf0 and d.get(k) is not None
+                for f, k in (("gamma_window_sensitive", "gamma_spread"),
+                             ("theta_D_window_sensitive", "theta_D_spread_k"))) else [])
+        if not marks:
+            return
+        txt = " · ".join(marks) + " (see JSON)"
+        fam = {"fontfamily": style.font_family} if style.font_family else {}
+        t = ax.text(0.02, 0.98, txt, transform=ax.transAxes, va="top", ha="left",
+                    fontsize=style.font_pt - 1, gid=ANNOTATION_GID, **fam)
+        t.set_in_layout(False)
+        _layout_annotation(t, [txt], spec, style, kind, below=[txt])
+        _register_annotation_fit(t, [txt], below=[txt], compact=[txt])
+        return t
     # A flagged value carries its verdict onto the figure — the artifact that travels into
     # a talk without the status bar. The value stays (it IS what was measured; this is not
     # the decline case), the tag rides its own line, Tc "(low confidence)" idiom.
@@ -2070,10 +4717,83 @@ def _hc_lowt_annotation(ax, d, style, spec=None, kind=None):
         lines.append("θ_D = n/a")
     else:
         lines.append(f"θ_D = {theta_D:.3g} K")
-    fam = {"fontfamily": style.font_family} if style.font_family else {}
-    _place_annotation(
-        ax.text(0.02, 0.98, "\n".join(lines), transform=ax.transAxes, va="top", ha="left",
-                fontsize=style.font_pt - 1, gid=ANNOTATION_GID, **fam), spec, style, kind)
+    # Low-T fit-window ladder (review D3b): a window-sensitive value says so on the figure,
+    # with how far the window moves it -- a spread, labelled as one, not a ± (Arrhenius idiom,
+    # wrapped: one line clips at the default 90 mm canvas).
+    # Each flagged value is quoted with its statistical σ AND its window spread, side by side
+    # and labelled -- never merged ("θ_D = 227 ± 3 K (window spread 5 K)").
+    qf = set(fit.get("quality_flags") or [])
+    sig = fit.get("sigma") or {}
+    one, two = [], []
+    narrow = {}             # HC2S: symbol -> (head line, spread line) of a flagged value
+    for flag, key, sym, pkey, fmt_, unit in (
+            ("gamma_window_sensitive", "gamma_spread", "γ", "gamma", "{:.1e}", "J/mol·K²"),
+            ("theta_D_window_sensitive", "theta_D_spread_k", "θ_D", "theta_D", "{:.3g}", "K")):
+        if flag not in qf or d.get(key) is None:
+            continue
+        val, s_ = p.get(pkey), sig.get(pkey)
+        head = f"  {sym} = {fmt_.format(val)}" if val is not None and np.isfinite(val)             else f"  {sym}"
+        if s_ is not None and np.isfinite(s_):
+            head += f" ± {fmt_.format(s_)}"
+        tail = f"(window spread {fmt_.format(d[key])} {unit})"
+        one.append(f"{head} {unit} {tail}")
+        two += [f"{head} {unit}", f"    {tail}"]
+        narrow[sym] = (f"{head.strip()} {unit}", f"  {tail}")
+    fam ={"fontfamily": style.font_family} if style.font_family else {}
+    t = ax.text(0.02, 0.98, "\n".join(lines), transform=ax.transAxes, va="top", ha="left",
+                fontsize=style.font_pt - 1, gid=ANNOTATION_GID, **fam)
+    t.set_in_layout(False)
+    hdr = ["WINDOW-SENSITIVE (± is σ, statistical;", "spread is across fit windows):"]
+    if one:
+        variants = ["\n".join(lines + hdr + one), "\n".join(lines + hdr + two)]
+    else:
+        variants = ["\n".join(lines)]
+    t.set_text(variants[0])
+    flat = ["\n".join([", ".join(lines).replace(":, ", ": ", 1)] + ([hdr[0] + " " + hdr[1]] + one if one else []))]
+    # HC2S (O8P): below the axes on a narrow canvas, where `flat` is too wide, the stacked
+    # variants repeat each flagged value (its plain line, then again with σ and spread): 9
+    # lines with two flags collapsed the plot at 60x50 mm. The narrow form quotes each value
+    # ONCE -- a flagged one with its σ, its window spread on the next line (side by side and
+    # labelled, never merged) -- and the WINDOW-SENSITIVE line says which is which.
+    if narrow:
+        bodies = ([], [], [])   # the γ verdict on its value line / its spread line / its own
+        for ln_ in lines:
+            sym = ln_.split(" = ", 1)[0]
+            if sym in narrow:
+                h_, sp_ = narrow[sym]
+                tag = gamma_tag.strip()[1:-1] if sym == "γ" and gamma_tag else ""
+                bodies[0].extend([h_ + (f" ({tag})" if tag else ""), sp_])
+                bodies[1].extend([h_, f"  ({tag}; {sp_.strip()[1:]}" if tag else sp_])
+                bodies[2].extend([h_, f"  ({tag})", sp_] if tag else [h_, sp_])
+            else:
+                for b_ in bodies:
+                    b_.append(ln_)
+        # the explanation CLOSES the values (after them, no colon: the stacked block's
+        # "...):" header introduces lines that here come before it)
+        close = (["WINDOW-SENSITIVE · ± is σ (statistical), spread across fit windows"],
+                 ["WINDOW-SENSITIVE · ± is σ (statistical),", "spread is across fit windows"])
+        hc2s = list(dict.fromkeys("\n".join(b_ + l_) for b_ in bodies for l_ in close))
+        t._cryosweep_below_looks = {v_: "HC2S" for v_ in hc2s}
+        t._cryosweep_below_first = list(flat)   # the one-line-per-group form keeps priority
+        flat = flat + hc2s
+        # ... and where even that squeezes the plot (`_annotation_below_axes`): the values
+        # and the verdict, the σ and the window spreads pointed to (never dropped silently)
+        verdict = "WINDOW-SENSITIVE (σ and window spread: see JSON)"
+        # last level, the --no-annotation one-liner: the verdicts only, the values pointed to
+        marks = (["γ unphysical"] if gamma_tag else []) + ["window-sensitive"]
+        t._cryosweep_below_short = [
+            ["\n".join([", ".join(lines), verdict]),
+             "\n".join(lines + [verdict]),
+             "\n".join(lines + ["WINDOW-SENSITIVE", "(σ and window spread: see JSON)"])],
+            [" · ".join(marks) + " (see JSON)", " · ".join(marks) + "\n(see JSON)"]]
+    _layout_annotation(t, variants, spec, style, kind, below=flat)
+    # a GUI card with no free corner: one line, the window verdict kept (the table has the σ)
+    compact = f"γ = {gamma:.1e} J/mol·K²{gamma_tag}" + (
+        "" if theta_D is None or not np.isfinite(theta_D) or spin else f" · θ_D = {theta_D:.3g} K")
+    if one:
+        compact += " · WINDOW-SENSITIVE"
+    _register_annotation_fit(t, variants, below=flat, compact=[compact])
+    return t
 
 
 def _hc_fit_window_shade(ax, values):
@@ -2089,14 +4809,62 @@ def _hc_fit_window_shade(ax, values):
         ax.axvspan(lo, hi, alpha=0.1, color="0.5", gid="refline", zorder=0)
 
 
+def _lowt_fit_declined(f) -> bool:
+    """A low-T fit counts as declined (D4) when it failed, or when any parameter is declined
+    for a reason other than "undefined by definition" (theta_D of a non-lattice model, or at
+    beta <= 0, is named in declined_reasons and does not decline the fit)."""
+    if not f.get("ok"):
+        return True
+    reasons = f.get("declined_reasons") or {}
+    return any(nm not in reasons for nm in (f.get("declined") or []))
+
+
+# How the analyzer picks the low-T model (fitting.heat_capacity.fit_lowt_models): the simplest
+# model whose R^2 clears the parsimony threshold, else the best adjusted R^2. No AICc there.
+_LOWT_SELECTION_WORDING = "selected by analysis"   # short: a longer legend label collapses the legend into a margin note and narrows the axes under the fit block
+
+
+def _selected_lowt_fit(d, want):
+    """D4b: (the fit the ANALYSIS selected, criterion wording), or (None, None) when it selected
+    none, or declined it, or it is not among the wanted models. The line drawn and the
+    gamma/beta/theta_D the text block prints are then always the same fit."""
+    key = d.get("model") or (d.get("fit") or {}).get("model")
+    f = next((f for f in (d.get("lowt_fits") or []) if f.get("key") == key), None)
+    if f is None or key not in want or _lowt_fit_declined(f):
+        return None, None
+    return f, _LOWT_SELECTION_WORDING
+
+
+def _cp_fit_note(ax, style, text):
+    fam = {"fontfamily": style.font_family} if style.font_family else {}
+    ax._add_text(_FitNote(0.0, 1.015, text[0], variants=list(text), transform=ax.transAxes,
+                          va="bottom", ha="left", fontsize=max(style.font_pt - 2, 7),
+                          color="0.3", gid="cp_fit_note", **fam))
+
+
 def render_cp_over_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "cp_over_t", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
-    if overlay is None and spec.fit_line:
+    if overlay is None:
+        _acted.mark("spec.cp_fits")             # D4: the low-T fit selection is honoured
+    if overlay is None and spec.cp_fits != "none" and _acted.flag(
+            spec, "fit_line", has=any(f.get("ok") for r in results
+                                      for f in ((r.data or {}).get("lowt_fits") or []))):
         want = _fit_lines_wanted(spec, _LOWT_FIT_KEYS)
         for r in results:
-            for mfit in (r.data or {}).get("lowt_fits") or []:
+            fits = (r.data or {}).get("lowt_fits") or []
+            best = crit = None
+            if spec.cp_fits == "best":                 # D4b: the fit the analysis selected
+                best, crit = _selected_lowt_fit(r.data or {}, want)
+                if best is None:
+                    if any(f.get("key") in want for f in fits):
+                        _cp_fit_note(ax, style, ("no fit drawn: every low-T fit declined",
+                                                 "every fit declined"))
+                    continue
+            for mfit in fits:
                 if not mfit.get("ok") or mfit.get("key") not in want:
+                    continue
+                if best is not None and mfit is not best:
                     continue
                 x = np.asarray(mfit.get("t2_grid") or [], float)
                 y = np.asarray(mfit.get("cp_over_t_fit") or [], float)
@@ -2104,6 +4872,8 @@ def render_cp_over_t(results, spec=None, style=None, overlay=None):
                     color, ls = _LOWT_FIT_STYLE.get(mfit["key"], (None, "-"))
                     r2 = mfit.get("r2")
                     label = f'{mfit.get("label", mfit["key"])} (R²={r2:.3f})' if r2 is not None else mfit.get("label")
+                    if best is not None:
+                        label = f"{label}, {crit}"
                     ln = _fit_plot(ax, x, y, style, series_color=color, label=label, linestyle=ls)
                     # continue the model to T² = 0: the intercept IS gamma, the number the
                     # annotation prints (incl. a negative/unphysical one — the reader must
@@ -2121,7 +4891,7 @@ def render_cp_over_t(results, spec=None, style=None, overlay=None):
     _finish(ax, kind, spec, style, "T² (K²)", "Cp/T (J/mol·K²)")
     return fig
 
-def _frame_y_on_data(ax, kind, spec):
+def _frame_y_on_data(ax, kind, spec, include_zero=False):
     """Frame the y-axis on the measured data (and reference lines), not on fit curves.
 
     A heat-capacity curve is drawn beyond its fit window (0 K to the highest data T), and a
@@ -2131,7 +4901,8 @@ def _frame_y_on_data(ax, kind, spec):
     BEFORE _finish, so a user ymin/ymax (applied there) and the robust view still win; with
     only one user limit, the other end is still framed on the data. Log y is framed the
     same way, in decades: there the curve's approach to Cp(0) = 0 would otherwise add
-    empty decades below the data."""
+    empty decades below the data. `include_zero` (linear y only) also keeps y = 0 on the
+    frame -- for 1/chi, where each fit curve starts at 1/chi = 0."""
     if spec.ymin is not None and spec.ymax is not None:
         return
     log = (spec.yscale if spec.yscale is not None else kind.default_yscale) == "log"
@@ -2149,6 +4920,8 @@ def _frame_y_on_data(ax, kind, spec):
     else:
         pad = _ROBUST_PAD * (dhi - dlo) if dhi > dlo else max(abs(dhi), 1e-12) * 0.1
         lo, hi = dlo - pad, dhi + pad
+        if include_zero:
+            lo, hi = min(0.0, lo), max(0.0, hi)
     # a lone user limit beyond the data's far end cannot be framed against: leave it alone
     if (spec.ymin is not None and spec.ymin >= hi) or (spec.ymax is not None and spec.ymax <= lo):
         return
@@ -2158,7 +4931,8 @@ def _frame_y_on_data(ax, kind, spec):
 def render_cp_vs_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "cp_vs_t", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
-    if overlay is None and spec.fit_line:
+    if overlay is None and _acted.flag(spec, "fit_line", has=any(
+            ((r.data or {}).get("full_fit") or {}).get("ok") for r in results)):
         for r in results:
             ff = (r.data or {}).get("full_fit") or {}
             if not ff.get("ok"):
@@ -2187,11 +4961,13 @@ def _add_lowt_inset(ax, d, spec, style):
     T, cp = T[m], cp[m]
     if T.size == 0:
         return None
+    if not _acted.flag(spec, "lowt_inset"):    # gap fix (stage C): as on rho(T) / kappa(T)
+        return None
     iax = _lowt_inset_axes(ax, spec, style)    # measured corner, or dropped-with-note (None)
     if iax is None:
         return None
     iax.plot(T, cp, marker="s", markerfacecolor="none", ls="none",
-             ms=max(style.marker_size - 1.0, 2.0), color="0.2",
+             ms=max(eff_marker_size(style) - 1.0, 2.0), color="0.2",
              markeredgewidth=(style.edge_width if style.edge_width is not None else 0.8))
     # chosen low-T fit (cp = (Cp/T)·T), reconstructed from its Cp/T-vs-T² grid
     model = d.get("model")
@@ -2203,9 +4979,11 @@ def _add_lowt_inset(ax, d, spec, style):
         good = np.isfinite(t2) & (t2 >= 0) & np.isfinite(cot)
         Tg = np.sqrt(t2[good])
         iax.plot(Tg, cot[good] * Tg, ls="-", color=_FULL_CP_FIT_COLOR, lw=style.line_width)
-    iax.tick_params(labelsize=5, length=2, width=0.5)
-    iax.set_xlabel("T (K)", fontsize=5, labelpad=1)
-    iax.set_ylabel("Cp (J/mol·K)", fontsize=5, labelpad=1)
+    insz = inset_font_pt(style)
+    _inset_ticks(iax, style, insz)
+    # no x-label (figure request 5): at >= 7 pt "T (K)" dropped onto the host's x tick labels;
+    # the host axis already reads "Temperature (K)" (the rho/kappa insets made the same call)
+    iax.set_ylabel("Cp (J/mol·K)", fontsize=insz, labelpad=1, **_fam(style))
     for sp in iax.spines.values():
         sp.set_linewidth(0.5)
     return iax
@@ -2241,13 +5019,15 @@ def render_hc_full_cp_t(results, spec=None, style=None, overlay=None):
     if multi:
         cmap_name = style.colormap or "viridis"
         cols = _cmap_colors(cmap_name, len(groups), style.colormap_reverse) or []
+        if cmap_name in ("viridis", "viridis_r"):
+            _look(fig, "V1C")                   # open squares: viridis without its pale end
         gcolor = {g: cols[i] for i, g in enumerate(groups)} if cols else {}
     else:
         gcolor = {}
     for r, s in data_items:
         color = gcolor.get(s.group) if multi else style.color
         kw = dict(marker="s", markerfacecolor="none", ls="none",
-                  ms=style.marker_size, label=series_label(r, s))
+                  ms=eff_marker_size(style), label=series_label(r, s))
         if color is not None:
             kw["color"] = color
         if style.edge_width is not None:
@@ -2370,8 +5150,7 @@ def render_hc_entropy_vs_t(results, spec=None, style=None, overlay=None):
             ax.set_xlim(left=spec.xmin, right=spec.xmax)
         ax.set_xlabel("Temperature (K)", fontsize=label_sz, **fam)
         _draw_reference_lines(ax, spec)
-        if style.tick_size is not None:
-            ax.tick_params(labelsize=style.tick_size)
+        _tick_font(ax, style)
         if spec.title:
             title_sz = style.title_size if style.title_size is not None else style.font_pt
             ax.set_title(spec.title, fontsize=title_sz, **fam)
@@ -2474,7 +5253,7 @@ def _entropy_saturation_annotation(ax, d0, rln_val, rln_lbl, style, spec=None, k
     if sat_mag is not None and rln_val is not None and sat_mag > 0.05 * rln_val:
         lines_txt.append(
             f"S_mag(T_max) = {sat_mag:.2f} J/mol·K ({100.0 * sat_mag / rln_val:.0f}% {rln_lbl})")
-    if lines_txt:
+    if lines_txt and (spec is None or _acted.flag(spec, "annotation")):     # T2
         fam = {"fontfamily": style.font_family} if style.font_family else {}
         _place_annotation(
             ax.text(0.02, 0.98, "\n".join(lines_txt), transform=ax.transAxes, va="top",
@@ -2510,7 +5289,9 @@ def render_hc_lowt_multifield(results, spec=None, style=None, overlay=None):
         plotted, handles = _plot_data_grouped(ax, results, kind, spec, style)
     else:
         plotted = _plot_data(ax, results, kind, spec, style, overlay); handles = None
-    if overlay is None and spec.fit_line:                  # N3: master fit-line toggle gates all lines
+    if overlay is None and _acted.flag(spec, "fit_line", has=any(       # N3: master toggle
+            g.get("status") == "ok" and any(f.get("ok") for f in g.get("fits") or [])
+            for r in results for g in (r.data or {}).get("field_groups", []))):
         from cryosweep_core.plotting.catalog import (fmt_field_setpoint, lowt_fit_key,
                                                      lowt_field_token)
         # rebuild the SAME group->colour map _plot_data_grouped used (first-appearance order)
@@ -2695,6 +5476,9 @@ def _rho_bridge_color(ax, b):
     for ln in data:
         if str(ln.get_label()).startswith(pre):
             return ln.get_color()
+    for ln in data:                     # a channel label replaced the prefix (figure request 2a)
+        if b.get("channel") is not None and getattr(ln, "_cryosweep_channel", None) == b.get("channel"):
+            return ln.get_color()
     if len(data) == 1 and not str(data[0].get_label()).startswith("Ch"):
         return data[0].get_color()                   # single-channel plot: unprefixed sole line
     return None
@@ -2706,7 +5490,9 @@ def _rho_tc_markers(ax, d, spec, style):
     A low-confidence detection (tc_low_confidence — e.g. a noisy plateau that bypasses the
     narrowness gate) renders visually WEAKER (dotted, thinner, semi-transparent) so the doubt
     is visible on the figure, not only flagged in the data (whole-branch review N1)."""
-    if not spec.tc_marker:
+    if not any(_best_tc_curve(b) is not None for b in d.get("bridges", [])):
+        return
+    if not _acted.flag(spec, "tc_marker"):
         return
     for b in d.get("bridges", []):
         c = _best_tc_curve(b)
@@ -2748,7 +5534,13 @@ def _rho_annotation(ax, d, style, factor=1e6, unit="µΩ·cm", spec=None, kind=N
         if p.get("n") is not None:
             seg.append(f"n = {p['n']:.2f}")
         if b.get("rrr") is not None:
-            seg.append(f"RRR = {b['rrr']:.3g}")
+            rr = f"RRR = {b['rrr']:.3g}"
+            if b.get("rrr_basis") == "normal_state_above_tc":
+                rr += f" (ρ_N at {b['rrr_t_low']:.3g} K)"
+            seg.append(rr)
+        elif b.get("rho_ratio") is not None:      # partial ramp: not an RRR, say what it is
+            seg.append(f"ρ({b['rho_ratio_t_high']:.3g} K)/ρ({b['rho_ratio_t_low']:.3g} K)"
+                       f" = {b['rho_ratio']:.3g}")
         if seg:
             lines.extend(seg)
             break
@@ -2831,8 +5623,9 @@ def _install_legend_dodge(fig, ax, ann, inset_ax=None):
         leg = ax.get_legend()
         if leg is None or not ann.get_visible():
             return
-        if getattr(leg, "_cryosweep_dodged", False):
-            return
+        if (getattr(leg, "_cryosweep_dodged", False) or getattr(fig, "_cryosweep_card", False)
+                or getattr(leg, "_cryosweep_k1", False)):   # rule B: placed clear already
+            return                       # a card is fitted by `_install_resize_fit` instead
         # the event's own renderer first; vector canvases (PDF/SVG) have no get_renderer()
         renderer = getattr(event, "renderer", None) or \
             getattr(fig.canvas, "get_renderer", lambda: None)()
@@ -2865,6 +5658,9 @@ def _install_legend_dodge(fig, ax, ann, inset_ax=None):
                 x0, y0, x1, y1 = box
                 return int(((pts[:, 0] >= x0) & (pts[:, 0] <= x1)
                             & (pts[:, 1] >= y0) & (pts[:, 1] <= y1)).sum())
+            # the corner boxes are AXES corners: an outside-right legend is anchored at a
+            # point past the spine, against which "lower right" would land it mid-panel
+            leg.set_bbox_to_anchor(None)
             leg.set_loc(min(boxes, key=lambda k: _count(boxes[k])))
             # on a canvas this crowded no corner is guaranteed data-free: back the legend
             # with a soft white patch so its text stays readable over markers (the journal
@@ -2880,58 +5676,369 @@ def _install_legend_dodge(fig, ax, ann, inset_ax=None):
     fig.canvas.mpl_connect("draw_event", _on_draw)
 
 
-def _rho_lowt_inset(ax, d, spec, style, factor, unit):
-    """Self-contained low-T inset (PQ-5 _add_lowt_inset pattern): widest rho(T) ramp of the
-    first bridge as open squares + dashed power-law fit + Tc marker, over
-    [0, max(30 K, fit-window top, Tc+5 K)]. Suppressed when spec.lowt_inset is False, data
-    starts above 30 K, or fewer than 5 points fall in the window. y shares the main axis'
-    engineering prefix (`factor`/`unit` from _rho_axis_autoscale)."""
-    if not spec.lowt_inset:
-        return None
-    b = next((bb for bb in d.get("bridges", []) if bb.get("rho_t_curves")), None)
-    if b is None:
-        return None
-    curve = max(b["rho_t_curves"], key=lambda c: len(c.get("temperature") or []))
-    T = np.asarray(curve.get("temperature") or [], float)
-    R = np.asarray(curve.get("rho") or [], float) * factor
-    m = np.isfinite(T) & np.isfinite(R)
-    T, R = T[m], R[m]
-    if T.size == 0 or float(T.min()) > 30.0:
-        return None
-    hi = 30.0
+def channel_name(ch, style) -> str:
+    """Display name of bridge channel `ch`: GlobalStyle.channel_labels[ch], else "Ch{ch}".
+    Display only (figure request 2a) -- never written to an export or the JSON."""
+    labels = getattr(style, "channel_labels", None) or {}
+    try:
+        key = int(ch)
+    except (TypeError, ValueError):
+        return f"Ch{ch}"
+    if labels.get(key):
+        _acted.mark("style.channel_labels")  # D4
+    return labels.get(key) or f"Ch{ch}"
+
+
+def _power_law_drawable(b) -> bool:
     pl = b.get("power_law") or {}
-    if pl.get("fit_range"):
-        hi = max(hi, float(pl["fit_range"][1]))
-    tc = _best_tc_curve(b)
-    if tc is not None:
-        hi = max(hi, float(tc["tc_mid_k"]) + 5.0)
-    w = (T >= 0) & (T <= hi)
-    if int(np.count_nonzero(w)) < 5:
+    return bool(pl.get("params") and pl.get("fit_range")) and         not (set(pl.get("quality_flags") or []) & NO_FIT_LINE_FLAGS)
+
+
+def _inset_label_corner(iax, pts):
+    """Top corner of the inset (axes fraction) holding fewer drawn points: the channel name
+    goes there."""
+    if not len(pts):
+        return 0.04, "left"
+    (x0, x1), (y0, y1) = iax.get_xlim(), iax.get_ylim()
+    fx = (pts[:, 0] - x0) / ((x1 - x0) or 1.0)
+    fy = (pts[:, 1] - y0) / ((y1 - y0) or 1.0)
+    top = fy > 0.65
+    left = int(np.count_nonzero(top & (fx < 0.45)))
+    right = int(np.count_nonzero(top & (fx > 0.55)))
+    return (0.04, "left") if left <= right else (0.96, "right")
+
+
+def _rho_lowt_inset(ax, d, spec, style, factor, unit, shown=None):
+    """Self-contained low-T inset (PQ-5 _add_lowt_inset pattern): the widest rho(T) ramp as
+    open squares + dashed power-law fit + Tc marker, over [0, max(30 K, fit-window top,
+    Tc+5 K)]. Suppressed when spec.lowt_inset is False, data starts above 30 K, or fewer than
+    5 points fall in the window. y shares the main axis' engineering prefix (`factor`/`unit`
+    from _rho_axis_autoscale).
+
+    Which bridge (figure request 1b): the one bridge that carries a drawn power-law fit; when several
+    do, or none does, every bridge with a rho(T) ramp, each in its main-axes colour. The inset
+    names what it shows -- channel_name(): the user's channel label, else "Ch{n}".
+    `shown` (channels whose series are drawn) limits it to those: a channel the user hid is
+    not drawn or named in the inset either, so its checkbox owns the inset's label."""
+    if not _acted.flag(spec, "lowt_inset"):
+        return None
+    have = [bb for bb in d.get("bridges", []) if bb.get("rho_t_curves")
+            and (shown is None or bb.get("channel") in shown)]
+    if not have:
+        return None
+    fitted = [bb for bb in have if _power_law_drawable(bb)]
+    chosen = fitted if len(fitted) == 1 else have
+    hi = 30.0
+    for b in chosen:
+        pl = b.get("power_law") or {}
+        if pl.get("fit_range"):
+            hi = max(hi, float(pl["fit_range"][1]))
+        tc = _best_tc_curve(b)
+        if tc is not None:
+            hi = max(hi, float(tc["tc_mid_k"]) + 5.0)
+    rows = []
+    for b in chosen:
+        curve = max(b["rho_t_curves"], key=lambda c: len(c.get("temperature") or []))
+        T = np.asarray(curve.get("temperature") or [], float)
+        R = np.asarray(curve.get("rho") or [], float) * factor
+        if T.size != R.size:
+            continue
+        m = np.isfinite(T) & np.isfinite(R)
+        T, R = T[m], R[m]
+        if T.size == 0 or float(T.min()) > 30.0:
+            continue
+        w = (T >= 0) & (T <= hi)
+        if int(np.count_nonzero(w)) < 5:
+            continue
+        rows.append((b, T[w], R[w]))
+    if not rows:
         return None
     iax = _lowt_inset_axes(ax, spec, style)    # measured corner, or dropped-with-note (None)
     if iax is None:
         return None
-    iax.plot(T[w], R[w], marker="s", markerfacecolor="none", ls="none",
-             ms=max(style.marker_size - 1.0, 2.0), color="0.2",
-             markeredgewidth=(style.edge_width if style.edge_width is not None else 0.8))
-    if pl.get("params") and pl.get("fit_range") and \
-            not (set(pl.get("quality_flags") or []) & NO_FIT_LINE_FLAGS):
-        lo_f, hi_f = pl["fit_range"]
-        p = pl["params"]
-        Tg = np.linspace(lo_f, hi_f, 50)
-        iax.plot(Tg, (p["rho0"] + p["A"] * np.power(Tg, p["n"])) * factor, "--",
-                 color="0.2", lw=style.line_width)
-    if tc is not None:
-        iax.axvline(tc["tc_mid_k"], color="0.2", ls="--", lw=0.6)
-    iax.tick_params(labelsize=5, length=2, width=0.5)
-    # No x-axis label: the inset sits at lower-right, so an "T (K)" xlabel drops into the host's
-    # x-tick/label band and reads as clipped. The tick numbers already denote temperature and the
-    # host axis is labelled "Temperature (K)", so the inset x-label is redundant. (Journal inset
-    # craft — matches the compact PQ-5 lower-right inset; the y-label stays, it clears everything.)
-    iax.set_ylabel(f"ρ ({unit})", fontsize=5, labelpad=1)
+    single = len(rows) == 1
+    for b, Tw, Rw in rows:
+        col = "0.2" if single else (_rho_bridge_color(ax, b) or "0.2")
+        iax.plot(Tw, Rw, marker="s", markerfacecolor="none", ls="none",
+                 ms=max(eff_marker_size(style) - 1.0, 2.0), color=col,
+                 markeredgewidth=(style.edge_width if style.edge_width is not None else 0.8))
+        if _power_law_drawable(b):
+            pl = b["power_law"]
+            lo_f, hi_f = pl["fit_range"]
+            p = pl["params"]
+            Tg = np.linspace(lo_f, hi_f, 50)
+            _mark_fit(iax.plot(Tg, (p["rho0"] + p["A"] * np.power(Tg, p["n"])) * factor, "--",
+                               color=col, lw=style.line_width)[0])
+        tc = _best_tc_curve(b)
+        if tc is not None:
+            iax.axvline(tc["tc_mid_k"], color=col, ls="--", lw=0.6)
+    pts = np.concatenate([np.column_stack([Tw, Rw]) for _, Tw, Rw in rows])
+    names = ", ".join(channel_name(b.get("channel"), style) for b, _, _ in rows)
+    _style_rho_inset(iax, style, pts, f"{names} ({unit})" if unit else names)
+    return iax
+
+
+def _style_rho_inset(iax, style, pts, label, xunit="K"):
+    """The rho inset look shared by the rho(T) low-T inset and the rho(T^2) fit inset (P4):
+    inset ticks inside the frame, a small `xunit` at the x-axis end, `label` (channel names
+    and unit) in the emptier top corner, >= 2 clear tick labels per axis. `pts` = the drawn
+    data points (N x 2, inset data coordinates)."""
+    insz = inset_font_pt(style)
+    _inset_ticks(iax, style, insz)
+    # No axis labels: an "T (K)" xlabel drops into the host's x-tick band, and the "ρ (unit)"
+    # ylabel ran over the inset's own tick labels (figure review). The inset shares the host's
+    # axes and engineering prefix (`unit`), which the host labels carry.
+    # R9 round 7 (figure requests): tick labels INSIDE the inset frame (outside they sat on the host's
+    # data), inward ticks; the corner labels are pruned so x and y never meet, and the units
+    # are named compactly: a small "K" at the x-axis end, the rho unit beside the channel.
+    from matplotlib.ticker import FuncFormatter
+
+    def _inner(get_lim, lo_frac, hi_frac):
+        # a label too near an end of the axis would cross the inset frame (or meet the other
+        # axis' labels / the "K" / the channel label): left blank, the tick stays
+        def f(v, _pos):
+            lo, hi = get_lim()
+            span = (hi - lo) or 1.0
+            if (v - lo) < lo_frac * span or (hi - v) < hi_frac * span:
+                return ""
+            return f"{v:g}"
+        return FuncFormatter(f)
+    if iax.xaxis.get_scale() == "linear":
+        iax.xaxis.set_major_formatter(_inner(iax.get_xlim, 0.18, 0.18))
+    if iax.yaxis.get_scale() == "linear":
+        iax.yaxis.set_major_formatter(_inner(iax.get_ylim, 0.22, 0.25))
+    iax.tick_params(axis="x", direction="in", pad=-(insz + 3.0))
+    iax.tick_params(axis="y", direction="in", pad=-3.0)
+    for lab in iax.get_yticklabels():
+        lab.set_horizontalalignment("left")
     for sp in iax.spines.values():
         sp.set_linewidth(0.5)
-    return iax
+    # the "K" is the inset x axis' own label, pinned inside the frame (not a free text): it
+    # belongs to the axis, so it follows no channel checkbox (each owns only its own artists)
+    xl = iax.set_xlabel(xunit, loc="right", fontsize=insz, color="0.2", **_fam(style))
+    iax.xaxis.set_label_coords(0.985, 0.03)
+    xl.set_verticalalignment("bottom")
+    xl.set_gid("inset-unit-x")
+    x, ha = _inset_label_corner(iax, pts)
+    iax.text(x, 0.94, label,
+             transform=iax.transAxes, ha=ha, va="top", fontsize=insz, color="0.2", **_fam(style),
+             gid="inset-channel")
+    _inset_clear_ticks(iax)                       # C2: >= 2 labels per axis, off the data
+
+
+def _inset_ink_px(iax):
+    """The inset's own ink in display px: marker centres with their radius and samples along
+    every drawn line (the dashed fit, a Tc line), half the line width."""
+    k = iax.get_figure().dpi / 72.0
+    xs, rs = [], []
+    for ln in iax.get_lines():
+        if not ln.get_visible():
+            continue
+        xy = np.asarray(ln.get_xydata(), float)
+        xy = xy[np.isfinite(xy).all(axis=1)] if xy.size else xy
+        if not len(xy):
+            continue
+        p = iax.transData.transform(xy)
+        if ln.get_marker() not in (None, "None", "none", "", " "):
+            xs.append(p); rs.append(np.full(len(p), 0.5 * ln.get_markersize() * k + 0.5))
+        if ln.get_linestyle() not in ("None", "none", "", " ") and len(p) > 1:
+            for a, b in zip(p[:-1], p[1:]):
+                n = int(np.clip(np.ceil(np.hypot(*(b - a)) / _INK_SAMPLE_STEP_PX), 1, 400))
+                s = a + np.linspace(0.0, 1.0, n + 1)[:, None] * (b - a)
+                xs.append(s); rs.append(np.full(len(s), 0.5 * ln.get_linewidth() * k))
+    if not xs:
+        return np.empty((0, 2)), np.empty(0)
+    return np.vstack(xs), np.concatenate(rs)
+
+
+def _inset_clear_ticks(iax):
+    """C2 (figure check, 2026-11-21): label at least two ticks per inset axis, none on the
+    inset's data, the frame, the other axis' labels, the "K" or the channel name. The
+    candidates are a denser tick set (MaxNLocator nbins=6, never an end tick); each axis
+    tries its side (x: bottom, y: left) and the opposite one (x: top, y: right) and keeps the
+    side with more clear labels. Fewer than two clear inside: the labels go outside the
+    inset frame (`_inset_outside_labels`, projfix 2026-11-29: an inside label had landed on
+    the data). Fewer than two clear there too: the two best spaced inside labels on the
+    better side get a white backing so they stay readable. Ticks stay at every
+    candidate; only the labels are chosen. Chosen at DRAW time (the inset's draw is wrapped):
+    the layout is final then, at whatever size the figure is drawn (render, GUI card,
+    export), so the choice is never measured on a stale layout."""
+    orig = iax.draw
+
+    def draw(renderer, *a, **k):
+        try:
+            _choose_inset_ticks(iax, renderer)
+        except Exception:                      # never let a label choice break a draw
+            pass
+        return orig(renderer, *a, **k)
+    iax.draw = draw
+
+
+def _inset_outside_labels(iax, axis, name, rend, taken, pad):
+    """The inset's `name` axis labelled OUTSIDE its frame (ticks stay inward): x below, else
+    above; y left, else right -- keeping the labels that lie inside the host plot and clear
+    of every axes' ink, the host's texts and legend, and `taken`. Returns their boxes when at
+    least two are clear on one side (the axis is then set up to show exactly those), else
+    None with the inside settings restored."""
+    from matplotlib.ticker import FuncFormatter
+    fig = iax.get_figure()
+    ib = iax.get_window_extent(rend)
+    host = next((a for a in fig.axes if a is not iax and a.get_visible()
+                 and a.get_label() not in ("inset", "<colorbar>")
+                 and a.get_window_extent(rend).contains(0.5 * (ib.x0 + ib.x1),
+                                                        0.5 * (ib.y0 + ib.y1))), None)
+    if host is None:
+        return None
+    hb = host.get_window_extent(rend)
+    ink_xy, ink_r = _ink_samples_px(host)
+    obst = [t.get_window_extent(rend) for t in host.texts if t.get_visible() and t.get_text()]
+    if host.get_legend() is not None and host.get_legend().get_visible():
+        obst.append(host.get_legend().get_window_extent(rend))
+    obst += list(taken)
+    rc = matplotlib.rcParams
+    sides = ({"x": {"labelbottom": True, "labeltop": False},
+              "y": {"labelleft": True, "labelright": False}},
+             {"x": {"labelbottom": False, "labeltop": True},
+              "y": {"labelleft": False, "labelright": True}})
+    keep, ha = [], None
+    for side, kw in enumerate(sides):
+        iax.tick_params(axis=name, pad=rc[f"{name}tick.major.pad"], **kw[name])
+        ha = ("right" if side == 0 else "left") if name == "y" else None
+        keep = []
+        for tk in axis._update_ticks():
+            lab = tk.label2 if side == 1 else tk.label1
+            if ha:
+                lab.set_horizontalalignment(ha)
+            lab.set_text(f"{tk.get_loc():g}")
+            bb = lab.get_window_extent(rend)
+            box = (bb.x0 - pad, bb.y0 - pad, bb.x1 + pad, bb.y1 + pad)
+            if not (hb.x0 + 1 <= bb.x0 and bb.x1 <= hb.x1 - 1
+                    and hb.y0 + 1 <= bb.y0 and bb.y1 <= hb.y1 - 1):
+                continue
+            if _ink_touches(box, ink_xy, ink_r, 0.0) or any(bb.overlaps(o) for o in obst):
+                continue
+            if any(bb.overlaps(k[1]) for k in keep):
+                continue
+            keep.append((tk.get_loc(), bb))
+        if len(keep) >= 2:
+            break
+    if len(keep) < 2:
+        if name == "x":
+            iax.tick_params(axis="x", pad=-(axis.get_ticklabels()[0].get_fontsize() + 3.0))
+        else:
+            iax.tick_params(axis="y", pad=-3.0)
+        return None
+    if ha:
+        for tk in axis.get_major_ticks():
+            tk.label1.set_horizontalalignment(ha); tk.label2.set_horizontalalignment(ha)
+    shown = tuple(v for v, _bb in keep)
+    axis.set_major_formatter(FuncFormatter(
+        lambda v, _p, shown=shown: (f"{v:g}" if any(np.isclose(v, s, rtol=0,
+                                    atol=1e-9 * max(1.0, abs(s))) for s in shown) else "")))
+    return [bb for _v, bb in keep]
+
+
+def _choose_inset_ticks(iax, rend):
+    """_inset_clear_ticks' choice on the drawn geometry (renderer `rend`)."""
+    from matplotlib.ticker import FixedLocator, FuncFormatter
+    fig = iax.get_figure()
+    ink_xy, ink_r = _inset_ink_px(iax)
+    px = fig.dpi / 72.0
+    pad = 1.0 * px
+    obst = [t.get_window_extent(rend) for t in iax.texts if t.get_visible() and t.get_text()]
+    if iax.xaxis.label.get_text():
+        obst.append(iax.xaxis.label.get_window_extent(rend))
+    settings = {"x": ({"labelbottom": True, "labeltop": False},
+                      {"labelbottom": False, "labeltop": True}),
+                "y": ({"labelleft": True, "labelright": False},
+                      {"labelleft": False, "labelright": True})}
+    chosen_boxes = []
+    x_row = None             # top of the chosen x labels, when the inset keeps y off that row
+    for name, axis in (("x", iax.xaxis), ("y", iax.yaxis)):
+        if axis.get_scale() != "linear":
+            continue
+        if name == "y" and getattr(iax, "_cryosweep_y_off_x_row", False) and chosen_boxes:
+            x_row = max(b.y1 for b in chosen_boxes)
+        lo, hi = sorted(axis.get_view_interval())
+        span = (hi - lo) or 1.0
+        # P4 r2: an inset may cap an axis' candidates (_cryosweep_nbins: the fit inset's T^2
+        # labels are 3-4 digits wide; at nbins=6 "250 500 750" ran together)
+        nb = (getattr(iax, "_cryosweep_nbins", None) or {}).get(name, 6)
+        cand = [v for v in MaxNLocator(nbins=nb, steps=[1, 2, 2.5, 5, 10]).tick_values(lo, hi)
+                if lo + 0.02 * span < v < hi - 0.02 * span]
+        if len(cand) < 2:
+            continue
+        axis.set_major_locator(FixedLocator(cand))
+        axis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v:g}"))
+        best = None
+        for side, kw in enumerate(settings[name]):
+            iax.tick_params(axis=name, **kw)
+            if name == "x":
+                iax.tick_params(axis="x", pad=-(axis.get_ticklabels()[0].get_fontsize() + 3.0))
+            else:
+                iax.tick_params(axis="y", pad=-3.0)
+            ticks = axis._update_ticks()
+            frame = iax.get_window_extent(rend)
+            rows = []
+            for tk in ticks:
+                lab = tk.label2 if side == 1 else tk.label1
+                if name == "y":
+                    lab.set_horizontalalignment("right" if side == 1 else "left")
+                lab.set_text(f"{tk.get_loc():g}")
+                bb = lab.get_window_extent(rend)
+                box = (bb.x0 - pad, bb.y0 - pad, bb.x1 + pad, bb.y1 + pad)
+                inside = (frame.x0 + 1 <= bb.x0 and bb.x1 <= frame.x1 - 1
+                          and frame.y0 + 1 <= bb.y0 and bb.y1 <= frame.y1 - 1)
+                hits = _ink_touches(box, ink_xy, ink_r, 0.0)
+                clash = any(bb.overlaps(o) for o in obst + chosen_boxes)
+                if name == "y" and x_row is not None and bb.y0 < x_row + pad:
+                    clash = True       # r2 (fit inset): no y label on the x label row
+                rows.append((tk.get_loc(), bb, inside and not clash, hits))
+            # clear labels, greedily kept apart from each other (no two boxes meet)
+            keep = []
+            for v, bb, ok, hits in rows:
+                if ok and hits == 0 and not any(bb.overlaps(k[1]) for k in keep):
+                    keep.append((v, bb))
+            score = (len(keep), -side)
+            if best is None or score > best[0]:
+                best = (score, side, keep, rows)
+        (_n, _s), side, keep, rows = best
+        backed = False
+        for tk in axis.get_major_ticks():                  # a previous draw's backing
+            tk.label1.set_bbox(None); tk.label2.set_bbox(None)
+        if len(keep) < 2:
+            # projfix (2026-11-29): fewer than two clear labels inside the frame -> the plain
+            # look, labels outside the inset frame (x below, y left), when at least two of
+            # them sit clear of every axes' ink and text there. Never a label on the data.
+            out = _inset_outside_labels(iax, axis, name, rend, chosen_boxes, pad)
+            if out is not None:
+                chosen_boxes.extend(out)
+                continue
+        if len(keep) < 2:
+            # nothing better: the two usable labels with the fewest hits, kept apart, backed
+            usable = sorted([r for r in rows if r[2]], key=lambda r: (r[3], r[0]))
+            keep = []
+            for v, bb, _ok, _h in usable:
+                if not any(bb.overlaps(k[1]) for k in keep):
+                    keep.append((v, bb))
+                if len(keep) == 2:
+                    break
+            backed = True
+        iax.tick_params(axis=name, **settings[name][side])
+        if name == "y":
+            for t in axis.get_ticklabels(which="major") + [tk.label2 for tk in axis.get_major_ticks()]:
+                t.set_horizontalalignment("right" if side == 1 else "left")
+        shown = [v for v, _bb in keep]
+        axis.set_major_formatter(FuncFormatter(
+            lambda v, _p, shown=tuple(shown): (f"{v:g}" if any(np.isclose(v, s, rtol=0,
+                                               atol=1e-9 * max(1.0, abs(s))) for s in shown)
+                                               else "")))
+        if backed:
+            for tk in axis.get_major_ticks():
+                for lab in (tk.label1, tk.label2):
+                    lab.set_bbox({"boxstyle": "square,pad=0.1", "facecolor": "white",
+                                  "edgecolor": "none", "alpha": 0.85})
+        chosen_boxes.extend(bb for _v, bb in keep)
 
 
 _RHO_SPIKE_MULT = 8.0    # strip only y > this multiple of the line's p90 — real contact-glitch
@@ -2956,7 +6063,8 @@ def _rho_insulating_labels(results, kind, spec, style):
                 classif[key] = c.get("classification")
         for s in select_series(kind.series(r, field_unit=style.field_unit), spec):
             if classif.get(s.key) == "insulating":
-                protected.add(series_label(r, s))
+                protected.add(_display_label(series_label(r, s), _series_channel(r, s, kind),
+                                             style))
     return protected
 
 
@@ -3014,9 +6122,11 @@ def _legend_avoiding(ax, spec, style, inset_present=False, annotation_present=Fa
     the shared outside-right relocation when no inside corner is clear (grows the canvas -> never
     clipped). Explicit user legend_loc still wins."""
     legend_on = spec.legend_on if spec.legend_on is not None else style.legend_on
+    handles, labels = ax.get_legend_handles_labels()
+    if handles:
+        _acted.mark("spec.legend_on")           # D4
     if not legend_on:
         return
-    handles, labels = ax.get_legend_handles_labels()
     seen, H, L = set(), [], []
     for h, l in zip(handles, labels):
         if not l or l.startswith("_") or l in seen:
@@ -3032,17 +6142,11 @@ def _legend_avoiding(ax, spec, style, inset_present=False, annotation_present=Fa
     # annotation bboxes (they are obstacle rects) instead of trusting these two booleans —
     # kept in the signature so call sites don't churn, no longer read.
     #
-    # "best" is pinned to INSIDE here (owner decision, PQ-4): the ρ(T) headline stays inside
-    # even when crowded — a frameless legend over the ramp tail is journal-fine, an outside
-    # relocation grows the export off its exact-mm size, and the small-canvas draw-time dodge
-    # (_install_legend_dodge: hide the inset, back the legend with white) only works on an
-    # inside legend. The chooser still picks the measured least-bad spot. A genuinely dense
-    # legend (>LEGEND_INSIDE_MAX) and an explicit "outside" still relocate.
-    loc = spec.legend_loc if spec.legend_loc is not None else style.legend_loc
-    if loc == "best" and len(H) <= LEGEND_INSIDE_MAX:
-        _draw_legend(ax, prop, style, spec, H, force_loc="inside")
-    else:
-        _draw_legend(ax, prop, style, spec, H)
+    # "best" is no longer pinned inside (figure review, 2026-11-20; was PQ-4): a legend may not
+    # sit on the data. The chooser keeps a clear inside spot when there is one, and otherwise
+    # relocates the legend outside, fitted into the exact-mm canvas (2026-11-16) -- the size
+    # argument for pinning is gone. The small-canvas dodge still acts on an inside legend.
+    _draw_legend(ax, prop, style, spec, H)
 
 
 def render_resistivity(results, spec=None, style=None, overlay=None):
@@ -3053,7 +6157,8 @@ def render_resistivity(results, spec=None, style=None, overlay=None):
     eff_yscale = spec.yscale if spec.yscale is not None else kind.default_yscale
     if overlay is None and eff_yscale == "linear":
         _rho_strip_spikes(ax, spec, style, _rho_insulating_labels(results, kind, spec, style))
-    if overlay is None and spec.fit_line:
+    if overlay is None and _acted.flag(spec, "fit_line", has=any(
+            b.get("power_law") for r in results for b in (r.data or {}).get("bridges", []))):
         want = _fit_lines_wanted(spec, _RHO_T_FITS)
         for r in results:
             for b in (r.data or {}).get("bridges", []):
@@ -3079,14 +6184,24 @@ def render_resistivity(results, spec=None, style=None, overlay=None):
     inset_present = False
     annotation_present = False
     ann_text = None
+    hide_ann = False
     _iax = None
     if overlay is None and results:
         d0 = results[0].data or {}
         _rho_tc_markers(ax, d0, spec, style)
-        if spec.annotation:
-            ann_text = _rho_annotation(ax, d0, style, _f, unit, spec, kind)
-            annotation_present = ann_text is not None
-        _iax = _rho_lowt_inset(ax, d0, spec, style, _f, unit)
+        # N6 (verify round 1): --no-annotation only hides the block. The block is still laid
+        # out (invisible) so the inset and the legend take the places they take with it:
+        # hiding it must not bring in the inset or move the legend below the plot
+        ann_text = _rho_annotation(ax, d0, style, _f, unit, spec, kind)
+        annotation_present = ann_text is not None
+        hide_ann = (not _acted.flag(spec, "annotation", has=annotation_present)
+                    and ann_text is not None)
+        shown = {s.group.split()[-1] for s in
+                 select_series(kind.series(results[0], field_unit=style.field_unit), spec)
+                 if s.group}
+        _iax = _rho_lowt_inset(ax, d0, spec, style, _f, unit,
+                               shown={b.get("channel") for b in d0.get("bridges", [])
+                                      if str(b.get("channel")) in shown})
         inset_present = _iax is not None
     # Draw the legend ourselves (draw_legend=False) so it can dodge the lower-right inset and the
     # upper-left annotation, which matplotlib's own placement is blind to (D2/D3 fix wave).
@@ -3096,18 +6211,52 @@ def render_resistivity(results, spec=None, style=None, overlay=None):
         loc = spec.legend_loc if spec.legend_loc is not None else style.legend_loc
         if annotation_present and loc == "best":       # auto placement only; a pinned loc is the user's call
             _install_legend_dodge(fig, ax, ann_text, _iax)
+        if hide_ann:                                   # N6: hidden after the layout used it
+            ann_text.set_visible(False)
+            ann_text.set_gid("annotation_hidden")
     return fig
 
+#: R16: viridis clipped to _ORDERED_CMAP_SPAN (no pale yellow on white), the MR kinds' default
+#: T colormap -- the same span as the ordered-family colouring of the other T-coloured kinds
+_MR_CMAP = "cryosweep_viridis_clipped"
+if _MR_CMAP not in matplotlib.colormaps:
+    matplotlib.colormaps.register(matplotlib.colors.ListedColormap(
+        matplotlib.colormaps["viridis"](np.linspace(*_ORDERED_CMAP_SPAN, 256)), name=_MR_CMAP))
+
+
 def _mr_journal_style(style):
-    """MR default craft (PQ-4 Task 8): T-ordered colormap dark->light + black marker edges.
-    Applied only when the user has set neither colormap nor palette, so either knob opts out."""
+    """MR default craft (PQ-4 Task 8): T-ordered colormap dark->light. R16 (2026-11-22): the
+    marker edge follows the series' line colour (the temperature colour; black edges made the
+    loops impossible to tell apart) and the colormap is viridis clipped to
+    _ORDERED_CMAP_SPAN. Applied only when the user has set neither colormap nor palette, so
+    either knob opts out; an explicit edge_color / edge_width still wins."""
     if style.colormap is not None or style.palette is not None:
         return style
     return style.model_copy(update={
-        "colormap": "viridis",
-        "edge_color": style.edge_color if style.edge_color is not None else "black",
-        "edge_width": style.edge_width if style.edge_width is not None else 0.5,
+        "colormap": _MR_CMAP,
+        "edge_color": style.edge_color,
+        "edge_width": style.edge_width if style.edge_width is not None else 0.8,
     })
+
+
+def _apply_loop_lines_only(fig):
+    """R16: PlotSpec.loop_lines_only -- every data line of the figure (and its legend handle)
+    as a plain line without markers."""
+    for ax in fig.axes:
+        for ln in _plotted_data_lines(ax):
+            ln.set_marker("None")
+            if ln.get_linestyle() in ("None", "none", "", " "):
+                ln.set_linestyle("-")
+        leg = ax.get_legend()
+        if leg is not None:
+            # the drawn handles and the source handles a later refit rebuilds the box from
+            # (an outside legend's _cryosweep_src: the T4 per-channel grey keys, say)
+            src = list(getattr(leg, "_cryosweep_src", ((),))[0])
+            for h in list(getattr(leg, "legend_handles", [])) + src:
+                if hasattr(h, "set_marker") and hasattr(h, "get_linestyle"):
+                    h.set_marker("None")
+                    if h.get_linestyle() in ("None", "none", "", " "):
+                        h.set_linestyle("-")
 
 def render_resistivity_mr(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "resistivity_mr", spec, style)
@@ -3115,10 +6264,763 @@ def render_resistivity_mr(results, spec=None, style=None, overlay=None):
     _finish(ax, kind, spec, style, _field_axis_label("Field", style), "ρ (Ohm·cm)")
     return fig
 
+_MR_PART_NOTES = {
+    "even": "even part (branch-paired: Hall pickup removed)",
+    "raw": "raw loop (one branch: may include Hall pickup)",
+    "even+raw": "filled: even part · hollow: raw loop",
+    "odd": "odd part (Hall pickup) / ρ(0)",
+}
+
+
+
+
+def _mr_parts_note(ax, results, kind, spec, style, display=None, extra=None):
+    """Say on the figure which part of the loops is drawn (PlotSpec.mr_parts). Only when a
+    loop was separated: without an even part there is no choice and the figure is unchanged.
+    `display` (an R13 PlotSpec.mr_display mode): its wording, with the same rho(0) clause and
+    the same round-6 clause naming the loops left out (or drawn raw)."""
+    from cryosweep_core.plotting.catalog import select_mr_parts
+    series = [s for r in results for s in kind.series(r, field_unit=style.field_unit)]
+    if not any(s.part in ("even", "odd") for s in series):
+        return
+    mode = "even" if display is not None else (spec.mr_parts or "even")
+    if display is not None:
+        text = _MR_DISPLAY_NOTES[display][0]
+    else:
+        text = _MR_PART_NOTES[mode]
+        if mode == "even" and any(s.part == "raw" for s in select_mr_parts(series, mode)):
+            text += "; “raw” = loop not separated"
+    missing = _mr_no_even_clause(results, kind, spec) if mode == "even" else None
+    # T1 (stage C): one caption below the figure, built from clauses (variants, longest
+    # first); the mode clause is mandatory and is never dropped, at any canvas width.
+    shorts = _MR_DISPLAY_NOTES[display][1:] if display is not None else _MR_PART_SHORT[mode]
+    clauses = [(_CAP_MODE, [text] + [v for v in shorts if v != text], True)]
+    # R9: which zero-field readings the even/odd parts are normalised by (not for the raw
+    # loop, whose rho(0) is the one-branch value)
+    base = _mr_rho0_baseline_label(results) if mode != "raw" else None
+    if base:
+        clauses.append((_CAP_RHO0, _rho0_clause(base), False))
+    if missing:
+        # loops left out of an even figure are ALWAYS named (R9 round 6)
+        clauses.append((_CAP_MISSING, list(missing), True))
+    for clause in (extra or ()):
+        clauses.append((_CAP_EXTRA, list(clause), True))
+    _caption_clauses(ax.get_figure(), clauses)
+
+
+def _mr_no_even_clause(results, kind, spec):
+    """(full, brief, count) text naming the loops an "even" MR figure leaves out (drawn raw
+    with mr_raw_fallback), or None. Restricted to the loops PlotSpec.curves selects."""
+    from cryosweep_core.plotting.catalog import mr_no_even_loops
+    rows = [r for res in results for r in mr_no_even_loops(res, kind.key)]
+    if spec.curves is not None:
+        keys = set(spec.curves)
+        rows = [r for r in rows if r[0] in keys or any(k.startswith(r[0] + ":") for k in keys)]
+    if not rows:
+        return None
+    _acted.mark("spec.mr_raw_fallback")       # D4: a loop without an even part is on it
+    multi = len({r[1] for r in rows}) > 1 or any(
+        len((res.data or {}).get("bridges", [])) > 1 for res in results)
+    def lab(r):
+        t = "?" if r[2] is None else f"{r[2]:.3g} K"
+        return f"Ch{r[1]} {t}" if multi else t
+    by = {}
+    for r in rows:
+        by.setdefault(r[3], []).append(lab(r))
+    head = "raw, no even part" if spec.mr_raw_fallback else "no even part"
+    full = f"{head}: " + "; ".join(f"{', '.join(v)} ({k})" for k, v in by.items())
+    brief = f"{head}: " + ", ".join(lab(r) for r in rows)
+    count = f"{head}: {len(rows)} loop{'s' if len(rows) > 1 else ''}"
+    return full, brief, count
+
+
+#: figure wording of the even-MR zero-field baseline (resistivity.mr_rho0_baseline)
+_MR_RHO0_LABELS = {"remanent_pair": "remanent pair", "main_post_mean": "main/post mean"}
+_MR_RHO0_DOWN_LABELS = {"interpolate": "down(0) interpolated", "nearest": "down(0) nearest"}
+
+
+def _mr_rho0_baseline_label(results):
+    """The rho(0) baseline behind the separated loops on the figure, or None (no loop has a
+    rho(0)); "mixed" when results analysed with different baselines share one figure. Loops on
+    the owner-decided pre-loop fallback (flag rho0_preloop_fallback) are named in one short
+    clause, "; ρ(0) pre-loop for 2 K"."""
+    got, band, pre = set(), False, set()
+    for r in results:
+        d = r.get("data", {}) if isinstance(r, dict) else getattr(r, "data", None)
+        for b in (d or {}).get("bridges", []):
+            for c in b.get("rho_h_curves", []):
+                sym = c.get("symmetrization") or {}
+                if sym.get("rho_zero_field") is not None and sym.get("rho0_baseline"):
+                    got.add((sym["rho0_baseline"], sym.get("rho0_down_method") or ""))
+                    band = band or sym.get("rho0_end_reading") is not None
+                    if ("rho0_preloop_fallback" in (sym.get("flags") or [])
+                            and c.get("held_temp_k") is not None):
+                        pre.add(float(c["held_temp_k"]))
+    if not got:
+        return None
+    tail = ("; ρ(0) pre-loop for " + ", ".join(f"{v:g}" for v in sorted(pre)) + " K"
+            if pre else "")
+    if len(got) > 1:
+        return "mixed" + tail
+    return _mr_rho0_base_label(got.pop(), band) + tail
+
+
+def _mr_rho0_base_label(got, band):
+    base, down = got
+    label = _MR_RHO0_LABELS.get(base, "?")
+    if base == "remanent_pair" and band:
+        # owner: return(0) = the last swept reading; the 0 T end-reading band is in the CSV
+        return "swept pair" + ("" if down == "interpolate" else f", {_MR_RHO0_DOWN_LABELS.get(down, '?')}")             + "; end-reading band in CSV"
+    if base == "remanent_pair" and down in _MR_RHO0_DOWN_LABELS:
+        label += f", {_MR_RHO0_DOWN_LABELS[down]}"
+    return label
+
+
+#: shorter forms of the MR parts note, longest first (narrow canvases, GUI cards)
+_MR_PART_SHORT = {
+    "even": ("even part (Hall pickup removed)", "even part"),
+    "raw": ("raw loop (may include Hall pickup)", "raw loop"),
+    "even+raw": ("filled: even · hollow: raw", "even + raw"),
+    "odd": ("odd part / ρ(0)", "odd part"),
+}
+
+
+class _FitNote(matplotlib.text.Text):
+    """A one-line note above an axes that must not drive the layout. For the layout engine
+    its extent is clipped to the axes' own x-span, so a long note never shrinks the axes
+    (constrained layout used to give it the width, the axes shrank, the note did not:
+    0.50 -> 0.23 -> 0.09 of the width over three redraws). When drawn it shows the longest
+    of `variants` that fits between its anchor and the canvas edge, else nothing -- so every
+    redraw is the same."""
+
+    def __init__(self, *args, variants=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self._variants = list(variants) or [self.get_text()]
+
+    def _raw_extent(self, renderer):
+        return super().get_window_extent(renderer)
+
+    def get_window_extent(self, renderer=None, dpi=None):
+        # measured on the first variant whatever was drawn last: the variants differ in
+        # height (parentheses, "ρ"), and a layout that followed the drawn one moved the axes
+        # between redraws
+        drawn = self._text
+        self._text = self._variants[0]
+        try:
+            bb = super().get_window_extent(renderer, dpi)
+        finally:
+            self._text = drawn
+        ax = self.axes
+        if ax is None or not self.get_visible():
+            return bb
+        ab = ax.get_window_extent(renderer)
+        x0, x1 = max(bb.x0, ab.x0), min(bb.x1, ab.x1)
+        return matplotlib.transforms.Bbox([[x0, bb.y0], [max(x0, x1), bb.y1]])
+
+    def draw(self, renderer):
+        fig = self.get_figure(root=True) if hasattr(self, "get_figure") else self.figure
+        limit = fig.bbox.x1 - 2.0 * fig.dpi / 72.0
+        chosen = ""
+        for v in self._variants:
+            self._text = v
+            if self._raw_extent(renderer).x1 <= limit:
+                chosen = v
+                break
+        self._text = chosen
+        if chosen:
+            super().draw(renderer)
+        self.stale = False
+
+
+_MR_DISPLAY_NOTES = {
+    "mirrored": ("even part, mirrored to ±B (Hall pickup removed)", "even part, mirrored",
+                 "even, mirrored"),
+    "half": ("even part, B ≥ 0 (Hall pickup removed)", "even part, B ≥ 0", "even, B ≥ 0"),
+    "both_pairs": ("even part from both time-reversal pairs", "even part, both pairs",
+                   "even, both pairs"),
+    # keyed by code path: paired single panel (even+raw, raw lines) / paired stacked layout
+    "paired_lines": ("lines: raw branches · symbols: even part", "lines raw · symbols even",
+                     "raw + even"),
+    "paired_stacked": ("top: even part · bottom: odd part / ρ(0)", "even (top) · odd (bottom)",
+                       "even · odd"),
+}
+
+
+def _mr_kind_with(kind, fn):
+    """`kind` whose series pass through fn(list[Series]) -> list[Series] (R13 displays)."""
+    import dataclasses
+    return dataclasses.replace(
+        kind, series=lambda r, field_unit="Oe": fn(kind.series(r, field_unit=field_unit)))
+
+
+def _mirror_caption_variants(sign):
+    """Caption wording, longest first; `sign` = the sign of B the pairs were measured at."""
+    m, o = ("+B", "−B") if sign > 0 else ("−B", "+B")
+    first = "down" if sign > 0 else "up"
+    return [f"Points at {o} are mirrored from {m}: the even part is symmetric by construction "
+            f"(one measured pair, {first}({m}) and return({o}), per |B|)",
+            f"Points at {o} mirrored from {m} (one measured pair, {first}({m}) and "
+            f"return({o}), per |B|)",
+            f"{o} points mirrored from {m} (pair {first}({m}), return({o}))",
+            f"{o} points mirrored from {m}"]
+
+
+class _FigCaption(matplotlib.text.Text):
+    """The caption under the whole figure (R13 mirroring note; T1/L4 clauses). Registered as
+    the figure's supxlabel, so constrained layout reserves its height below the axes and the
+    x labels -- it never sits on the data. At draw time it prints the longest variant that
+    fits the canvas width on ONE line; when no variant keeping every clause fits one line, it
+    prints every clause at its SHORTEST wording on TWO lines (broken between clauses, never
+    mid-clause; owner 2026-11-28/29) before it drops an optional clause; failing all, the
+    shortest variant: it is never dropped. Its layout extent is the first variant's (clipped to the canvas)
+    while one line is printed, else the two-line text's, so the layout reserves the second
+    line and redraws (GUI resize, export) give the same layout."""
+
+    def __init__(self, *args, variants=(), keep_all=(), short=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self._variants = list(variants) or [self.get_text()]
+        self._keep_all = list(keep_all)  # the variants with every clause, one line
+        self._short = list(short)        # every clause at its shortest (the two-line text)
+        self._layout_lines = None    # the lines the last layout extent reserved
+
+    def _raw_extent(self, renderer):
+        return super().get_window_extent(renderer)
+
+    def _fig(self):
+        return self.get_figure(root=True) if hasattr(self, "get_figure") else self.figure
+
+    def _wraps(self, renderer):
+        """The shortest clauses on two lines, broken between clauses, narrowest first."""
+        out = []
+        for t in _two_line_texts(self._short):
+            self._text = t
+            out.append((self._raw_extent(renderer).width, t))
+        return [t for _w, t in sorted(out, key=lambda x: x[0])]
+
+    def _choose(self, renderer, max_lines=2, obstacles=True):
+        """(text, (x, ha), lines) to print at this canvas width. Leaves the artist's text and
+        place as they were. The layout extent chooses without the obstacles (they move with
+        the layout, so the reserved height would change from draw to draw)."""
+        fig = self._fig()
+        saved = (self._text, self._x, self._horizontalalignment)
+        pad = 2.0 * fig.dpi / 72.0
+        # obstacles: the "n series (no legend; see CSV)" summary, which sits outside the
+        # axes and is not in the layout -- the caption must never print over it
+        obst = [t.get_window_extent(renderer) for a in fig.axes for t in a.texts
+                if t.get_gid() == LEGEND_SUMMARY_GID and t.get_visible() and t.get_text()
+                ] if obstacles else []
+        x_left = pad / fig.bbox.width if fig.bbox.width else 0.0
+        places = ((0.5, "center"), (x_left, "left"))
+
+        def fits(t):
+            for x, ha in places:
+                self._text = t
+                self._x, self._horizontalalignment = x, ha
+                e = self._raw_extent(renderer)
+                if (e.x0 >= fig.bbox.x0 + pad - 0.5 and e.x1 <= fig.bbox.x1 - pad
+                        and not any(e.overlaps(o) for o in obst)):
+                    return (x, ha)
+            return None
+        keep_all = self._keep_all
+        chosen = None
+        try:
+            for v in keep_all:                         # one line, every clause
+                pl = fits(v)
+                if pl is not None:
+                    chosen = (v, pl, 1)
+                    break
+            if chosen is None and max_lines >= 2:      # two lines, every clause shortest
+                for t in self._wraps(renderer):
+                    pl = fits(t)
+                    if pl is not None:
+                        chosen = (t, pl, 2)
+                        break
+            if chosen is None:                         # one line, today's shortening
+                for v in self._variants:
+                    pl = fits(v)
+                    if pl is not None:
+                        chosen = (v, pl, 1)
+                        break
+            if chosen is None:
+                chosen = (self._variants[-1], places[1], 1)
+        finally:
+            self._text, self._x, self._horizontalalignment = saved
+        return chosen
+
+    def get_window_extent(self, renderer=None, dpi=None):
+        fig = self._fig()
+        drawn = self._text
+        two = None
+        if fig is not None:
+            rend = renderer if renderer is not None else fig._get_renderer()
+            t, _pl, lines = self._choose(rend, obstacles=False)
+            self._layout_lines = lines
+            if lines == 2:
+                two = t
+        try:
+            self._text = self._variants[0]
+            bb = super().get_window_extent(renderer, dpi)
+            if two is not None:
+                # the second line's height; the width stays the first variant's, so a panel-
+                # mode canvas (sized from its decorations) is as wide as with one line
+                self._text = two
+                b2 = super().get_window_extent(renderer, dpi)
+                bb = matplotlib.transforms.Bbox([[bb.x0, min(bb.y0, b2.y0)],
+                                                 [bb.x1, max(bb.y1, b2.y1)]])
+        finally:
+            self._text = drawn
+        if fig is None:
+            return bb
+        x0, x1 = max(bb.x0, fig.bbox.x0), min(bb.x1, fig.bbox.x1)
+        return matplotlib.transforms.Bbox([[x0, bb.y0], [max(x0, x1), bb.y1]])
+
+    def draw(self, renderer):
+        fig = self._fig()
+        if fig is None:                           # removed while a draw was iterating
+            return
+        # never more lines than the layout reserved (no overlap with the x labels)
+        text, place, _lines = self._choose(renderer, max_lines=self._layout_lines or 2)
+        self._text = text
+        self._x, self._horizontalalignment = place     # no stale: a draw-time fit
+        super().draw(renderer)
+        self.stale = False
+
+
+def _add_mirror_caption(fig, style, sign, mandatory=True):
+    """R13: the mirroring clause of the figure caption (T1: merged into the one caption).
+    Mandatory (never dropped at a small canvas) unless the mode clause itself already says
+    "mirrored": a figure with mirrored points must say so at every size (both_pairs one-pair
+    fallback, half)."""
+    _caption_clauses(fig, [(_CAP_MIRROR, _mirror_caption_variants(sign), mandatory)])
+
+
+# ---- T1 / L4 (consolidation stage C): ONE caption below the figure ----
+# Every clause is (order, variants longest first, mandatory). The caption prints the longest
+# composition that fits the canvas width; optional clauses go first, then every clause is
+# shortened; a mandatory clause (the MR mode, the loops left out, the loop filter, "binned")
+# is never dropped -- its shortest form stays at any width. The full wording of every clause
+# goes into the export metadata (export.save_figure).
+_CAP_MODE, _CAP_RHO0, _CAP_MISSING, _CAP_EXTRA, _CAP_FILTER, _CAP_BINNED, _CAP_MIRROR,     _CAP_KEY = range(8)
+CAPTION_GID = "figure_caption"
+_CAP_SEP = " · "
+
+
+def _rho0_clause(base):
+    short = (base.replace("remanent pair", "rem. pair")
+             .replace("down(0) interpolated", "interp.").replace("down(0) nearest", "nearest")
+             .replace("; end-reading band in CSV", ""))
+    return [f"ρ(0): {base}"] + ([f"ρ(0): {short}"] if short != base else [])
+
+
+def _caption_clauses(fig, clauses):
+    """Add clauses to the figure's caption (installed by _render_kind_canvas)."""
+    reg = getattr(fig, "_cryosweep_caption_clauses", None)
+    if reg is None:
+        reg = fig._cryosweep_caption_clauses = []
+    for c in clauses:
+        order, variants, mandatory = c
+        v = [x for x in dict.fromkeys(variants) if x]
+        if v and (order, tuple(v)) not in [(o, tuple(w)) for o, w, _m in reg]:
+            reg.append((order, v, bool(mandatory)))
+
+
+def compose_caption(clauses) -> list:
+    """The caption variants, longest first: every clause at its longest; then the optional
+    clauses' short forms, the mode clause's short forms, the optional clauses dropped (last
+    first), the other mandatory clauses' short forms (the loops left out keep their reason
+    the longest, R9 round 6). The last variant holds every mandatory clause at its shortest:
+    the mode clause is never dropped."""
+    return _compose_caption(clauses)[0]
+
+
+def _two_line_texts(parts):
+    """Every break of the clauses `parts` onto two lines, between clauses (a clause that holds
+    a " · " itself, e.g. "filled: even part · hollow: raw loop", is never split); the first
+    line keeps the separator, so the text reads the same joined."""
+    return [_CAP_SEP.join(parts[:i]) + _CAP_SEP.rstrip() + "\n" + _CAP_SEP.join(parts[i:])
+            for i in range(1, len(parts))]
+
+
+def _shortest_clauses(clauses):
+    """Every clause at its shortest wording, in caption order (the two-line caption)."""
+    return [c[1][-1] for c in sorted(clauses, key=lambda c: c[0]) if c[1]]
+
+
+def _compose_caption(clauses):
+    """(compose_caption's variants, the variants that keep every clause): the latter are the
+    variants up to the first drop, then the other mandatory clauses shortened with every
+    clause kept. The caption tries those on one line, then on two lines, before it drops an
+    optional clause (owner 2026-11-28)."""
+    cl = sorted(clauses, key=lambda c: c[0])
+    if not cl:
+        return [], []
+    level = [0] * len(cl)
+    keep = [True] * len(cl)
+
+    def text():
+        return _CAP_SEP.join(c[1][min(level[k], len(c[1]) - 1)]
+                             for k, c in enumerate(cl) if keep[k])
+    out = [text()]
+    opt = [k for k, c in enumerate(cl) if not c[2]]
+    mode = [k for k, c in enumerate(cl) if c[2] and c[0] == _CAP_MODE]
+    rest = [k for k, c in enumerate(cl) if c[2] and c[0] != _CAP_MODE]
+
+    def shorten(group):
+        for k in reversed(group):
+            while level[k] < len(cl[k][1]) - 1:
+                level[k] += 1
+                out.append(text())
+    shorten(opt)                     # the optional clauses' short forms first
+    shorten(mode)                    # then the mode wording
+    n_all = len(out)                 # (every clause still in)
+    saved = list(level)
+    shorten(rest)                    # every clause kept, the others shortened too
+    keep_all = [v for v in dict.fromkeys(out) if v]
+    del out[n_all:]
+    level[:] = saved
+    for k in reversed(opt):          # then the optional clauses go (the rho(0) clause last)
+        keep[k] = False
+        out.append(text())
+    shorten(rest)                    # the loops left out keep their reason the longest
+    return [v for v in dict.fromkeys(out) if v], keep_all
+
+
+def caption_full(fig) -> str | None:
+    """The caption's full wording (every clause at its longest), or None."""
+    cl = getattr(fig, "_cryosweep_caption_clauses", None)
+    if not cl:
+        return None
+    return _CAP_SEP.join(c[1][0] for c in sorted(cl, key=lambda c: c[0]))
+
+
+def figure_caption(fig):
+    """The figure's caption artist (T1/L4), or None."""
+    c = getattr(fig, "_supxlabel", None)
+    return c if c is not None and c.get_gid() == CAPTION_GID else None
+
+
+def _binned_clause(fig):
+    """L4: say on the figure that the drawn points are averaged (display only)."""
+    out = []
+    n = getattr(fig, "_cryosweep_thinned", None)
+    thin = _thin_words(n) if n else None
+
+    def with_thin(variants):
+        # N1: a thinned binned figure shows every Nth bin, not every bin: say so
+        if not thin:
+            return list(variants)
+        return [f"{v}, {thin[0]}" for v in variants[:-1]] + [f"{variants[-1]}, {thin[1]}"]
+    b = getattr(fig, "_cryosweep_binned", None)
+    if b:
+        out.append((_CAP_BINNED, with_thin(list(b)), True))
+    g = getattr(fig, "_cryosweep_gridded", None)
+    if g:
+        steps = sorted({float(st) for _bmax, st in g})
+        w = "/".join(f"{v:g}" for v in steps)
+        out.append((_CAP_BINNED, with_thin([f"points averaged on a field grid ({w} T steps)",
+                                            f"field grid {w} T", "gridded"]), True))
+    return out
+
+
+def _thin_words(n):
+    """(long, short) wording of PlotSpec.thin = n for the caption (N1)."""
+    n = int(n)
+    suf = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return (f"every {n}{suf} marker shown", f"every {n}{suf}")
+
+
+def _look(fig, tag):
+    """Record a declared look change of stage C on the figure (T1, L4, T4, fallback) for the
+    tools/compare_tips.py classifier (CRYOSWEEP_LOOK_LOG); nothing else reads it."""
+    looks = getattr(fig, "_cryosweep_looks", None)
+    if looks is None:
+        looks = fig._cryosweep_looks = set()
+    looks.add(tag)
+
+
+def _caption_strip(fig, on):
+    """T1/L4: when a placement owns the bottom of the layout (a legend or a fit block below
+    the plot), the caption leaves the layout and keeps the canvas bottom under it: the height
+    (figure fraction) that placement must leave free; 0 when `on` is False or no caption."""
+    cap = figure_caption(fig)
+    if cap is None:
+        fig._cryosweep_caption_strip = 0.0
+        return 0.0
+    cap.set_in_layout(not on)
+    if not on:
+        fig._cryosweep_caption_strip = 0.0
+        return 0.0
+    try:
+        h = cap.get_window_extent(fig.canvas.get_renderer()).height
+    except Exception:
+        h = 0.0
+    frac = (h + 4.0 * fig.dpi / 72.0) / max(fig.bbox.height, 1.0)
+    fig._cryosweep_caption_strip = frac
+    return frac
+
+
+def _install_caption(fig, style):
+    """T1/L4: the one caption under the figure, from the clauses its renderer and the
+    binning/grid passes left. Registered as the figure's supxlabel, so constrained layout
+    reserves its height below the x labels (never on the data)."""
+    binned = _binned_clause(fig)
+    if binned:                      # re-derived on every install (N1: thin comes later)
+        reg = getattr(fig, "_cryosweep_caption_clauses", None)
+        if reg:
+            reg[:] = [c for c in reg if c[0] != _CAP_BINNED]
+    _caption_clauses(fig, binned)
+    clauses = getattr(fig, "_cryosweep_caption_clauses", None)
+    if not clauses:
+        return None
+    variants, keep_all = _compose_caption(clauses)
+    orders = {c[0] for c in clauses}
+    if _CAP_MODE in orders or _CAP_FILTER in orders or _CAP_MIRROR in orders:
+        _look(fig, "T1")
+    if _CAP_BINNED in orders:
+        _look(fig, "L4")
+    if _CAP_KEY in orders:
+        _look(fig, "T4")
+    old = figure_caption(fig)
+    if old is not None:
+        old.remove()
+    fam = {"fontfamily": style.font_family} if style.font_family else {}
+    cap = _FigCaption(0.5, 0.01, variants[0], variants=variants, keep_all=keep_all,
+                      short=_shortest_clauses(clauses),
+                      ha="center", va="bottom",
+                      fontsize=max(style.font_pt - 2, 7), color="0.3", gid=CAPTION_GID, **fam)
+    cap.set_transform(fig.transSubfigure)
+    cap.set_figure(fig)
+    cap._autopos = True
+    fig.texts.append(cap)
+    cap._remove_method = fig.texts.remove
+    fig._supxlabel = cap
+    fig._cryosweep_caption_full = caption_full(fig)
+    fig.stale = True
+    return cap
+
+def _mr_even_view(series_list, mode, info):
+    """R13: the even series as `mode` draws them. info collects "mirrored" (signs of the
+    mirrored loops) and "one_pair" (loops both_pairs had to mirror)."""
+    from dataclasses import replace
+    from cryosweep_core.plotting.catalog import genuine_half, mirror_half
+    out = []
+    for s in series_list:
+        if s.part not in ("even", "odd"):
+            out.append(s)
+            continue
+        src = getattr(s, "pair_src", None)
+        if src is not None and len(src) == len(s.x):
+            closed = "virgin" not in src and any(s.paired)
+        else:
+            closed = s.paired is not None and len(s.paired) == len(s.x) and all(s.paired)
+        if mode == "both_pairs" and closed:
+            # the return covers both signs: every genuine pair as measured, both signs (a
+            # pair interpolated across a return gap -- "return_gap" -- is left out)
+            ok = np.asarray(s.paired, bool) if s.paired is not None else np.ones(len(s.x), bool)
+            sw = getattr(s, "switch_interp", None)
+            sw = (np.asarray(sw, bool)[ok].tolist() if sw is not None and len(sw) == len(s.x)
+                  else None)
+            out.append(replace(s, x=np.asarray(s.x)[ok].tolist(),
+                               y=np.asarray(s.y)[ok].tolist(), switch_interp=sw))
+            continue
+        b, y, sign = genuine_half(s.x, s.y, s.paired)
+        if b.size == 0:
+            continue
+        if s.part == "even" and not np.any(b == 0):
+            # the vertex: the zero-field pair of the rho(0) baseline (down(0) with the return's
+            # arrival at 0), whose even value IS rho(0): MR_even(0) = 0 by definition
+            b, y = np.concatenate([[0.0], b]), np.concatenate([[0.0], y])
+        if mode == "paired":                            # genuine pairs, at their own sign
+            o = np.argsort(sign * b, kind="stable")
+            out.append(replace(s, x=(sign * b)[o].tolist(), y=y[o].tolist()))
+            continue
+        if mode == "half":
+            out.append(replace(s, x=b.tolist(), y=y.tolist()))
+            continue
+        if mode == "both_pairs":
+            info.setdefault("one_pair", []).append(s.label)
+        x, yy = mirror_half(b, y)
+        info.setdefault("mirrored", []).append(sign)
+        out.append(replace(s, x=x.tolist(), y=yy.tolist()))
+    return out
+
+
+def _mr_auto_display(results, spec, style):
+    """The display of a RESOLVED spec (mrmodel.resolve_mr). auto -> "mirrored" when a loop on
+    the figure was separated and the parts are the default (owner, 2026-11-21); anything else
+    keeps the pre-R13 figure ("measured")."""
+    if spec.mr_display not in (None, "auto"):
+        return spec.mr_display
+    if spec.curves is not None or spec.mr_parts not in (None, "even"):
+        return "measured"
+    kind = _KIND["resistivity_mr_pct"]
+    for r in _as_list(results):
+        if any(s.part == "even" for s in kind.series(r, field_unit=style.field_unit)):
+            return "mirrored"
+    return "measured"
+
+
+def _render_mr_display(results, spec, style):
+    """R13: PlotSpec.mr_display on resistivity_mr_pct (the modes: _MR_DISPLAY_NOTES), from
+    the resolved knobs (mrmodel.resolve_mr)."""
+    from cryosweep_core.plotting.mrmodel import LOOP_KIND, resolved_spec
+    spec = resolved_spec(spec or PlotSpec(), LOOP_KIND); style = style or GlobalStyle()
+    mode = _mr_auto_display(results, spec, style)
+    stacked = spec.mr_layout == "stacked"
+    mst = _mr_journal_style(style)
+    even_spec = spec.model_copy(update={"mr_parts": "even"})
+    info: dict = {}
+    view = _mr_kind_with(_KIND["resistivity_mr_pct"],
+                         lambda ss: _mr_even_view(ss, mode, info))
+    if stacked:                                    # paired, even over odd
+        kind = _KIND["resistivity_mr_pct"]
+        results = _as_list(results)
+        fig = _new_fig(style)
+        top, bot = fig.subplots(2, 1, sharex=True)
+        _plot_data(top, results, view, even_spec, mst)
+        odd_spec = spec.model_copy(update={"mr_parts": "odd"})
+        try:
+            _plot_data(bot, results, view, odd_spec, mst)
+        except NothingToPlot:
+            pass                                   # no loop separated: an empty odd panel
+        _mr_parts_note(top, results, kind, spec, style, display="paired_stacked")
+        bot.axhline(0, color="black", lw=0.8, gid="refline")
+        _finish(top, kind, even_spec, style, "", "MR (%)")
+        _finish(bot, kind, odd_spec, style, _field_axis_label("Field", style),
+                "odd part / ρ(0) (%)", draw_legend=False)
+        return fig
+    results, kind, spec, style, fig, ax = _setup(results, "resistivity_mr_pct", spec, style)
+    note_extra = []
+    sw_marks = []
+    if mode in ("mirrored", "half", "both_pairs"):
+        n0 = len(ax.lines)
+        plotted = _plot_data(ax, results, view, even_spec, mst)
+        if mode == "both_pairs":
+            sw_marks = _mr_switch_marks(ax, plotted, list(ax.lines[n0:]))
+        if sw_marks:
+            import warnings
+            fig._cryosweep_mr_flags = [*getattr(fig, "_cryosweep_mr_flags", []),
+                                       "both_pairs_interp_across_switch"]
+            names = ", ".join(dict.fromkeys(lab for _l, _m, lab in sw_marks))
+            warnings.warn("MR display: both_pairs: for " + names + " the mirror value of some "
+                          "pairs is interpolated on the return across its switching; drawn "
+                          "with × (flag both_pairs_interp_across_switch)", stacklevel=2)
+            note_extra.append(_MR_SWITCH_NOTE)
+        if info.get("mirrored"):
+            signs = info["mirrored"]
+            _add_mirror_caption(fig, style, 1.0 if signs.count(1.0) >= len(signs) / 2 else -1.0,
+                                mandatory=mode != "mirrored")
+        if info.get("one_pair"):
+            import warnings
+            fig._cryosweep_mr_flags = [*getattr(fig, "_cryosweep_mr_flags", []),
+                                       "both_pairs_one_pair_mirrored"]
+            warnings.warn("MR display: both_pairs: only one time-reversal pair per |B| for "
+                          f"{', '.join(info['one_pair'])}; drawn mirrored "
+                          "(flag both_pairs_one_pair_mirrored)", stacklevel=2)
+    else:                         # paired: even+raw, raw as thin lines under even symbols
+        raw_spec = spec.model_copy(update={"mr_parts": "raw"})
+        n0 = len(ax.lines)
+        raw_plotted = _plot_data(ax, results, kind, raw_spec, mst)
+        raw = list(ax.lines[n0:])
+        n1 = len(ax.lines)
+        plotted = _plot_data(ax, results, view, even_spec, mst)
+        sym = list(ax.lines[n1:])
+        by_loop = {s.part_of: ln for (_r, s), ln in zip(plotted, sym) if s.part == "even"}
+        lw = 0.6 * (style.loop.line_width if style.style_roles else style.line_width)
+        for (_r, s), ln in zip(raw_plotted, raw):
+            twin = by_loop.get(s.part_of)
+            if twin is not None:
+                ln.set_color(twin.get_color())
+                ln.set_label("_nolegend_")
+                ln.set_marker("None"); ln.set_linestyle("-"); ln.set_linewidth(lw)
+                ln.set_zorder(1.5)
+            else:          # no even part: round 6 -- left out (named by the note), or drawn
+                ln.remove()  # hollow + dashed by the even selection when mr_raw_fallback
+        rs = style.sparse
+        for (_r, s), ln in zip(plotted, sym):
+            if s.part != "even":
+                if s.role == "two_point":          # round-6 fallback: hollow + dashed
+                    ln.set_linestyle("--"); ln.set_markerfacecolor("none")
+                    ln.set_linewidth(lw)
+                    ln._cryosweep_role_done = True
+                continue
+            if style.style_roles:
+                if rs.marker_fill == "open":
+                    ln.set_markerfacecolor("none")
+                size = getattr(style, "marker_size", None)      # explicit size wins
+                ln.set_markersize(size if size is not None else rs.marker_size)
+                ln._cryosweep_role_done = True     # symbols: never the dense loop role's line
+            ln.set_linestyle("None")
+            ln.set_zorder(2.5)
+    if spec.curves is None or note_extra:
+        _mr_parts_note(ax, results, kind, spec, style,
+                       display="paired_lines" if mode == "paired" else mode, extra=note_extra)
+    _finish(ax, kind, even_spec, style, _field_axis_label("Field", style), "MR (%)")
+    _settle_switch_marks(sw_marks)
+    return fig
+
+
+#: both_pairs note clause for pairs flagged both_pairs_interp_across_switch, longest first
+_MR_SWITCH_NOTE = ("×: mirror interpolated across the return's switching",
+                   "×: interp. across switching", "× flagged")
+
+
+def _mr_switch_marks(ax, plotted, lines):
+    """both_pairs: an × over each point whose pair the analyzer flagged
+    (both_pairs_interp_across_switch). The point itself stays in its series: flagged, not
+    dropped. Returns [(data line, mark line, label)]."""
+    out = []
+    for (_r, s), ln in zip(plotted, lines):
+        sw = getattr(s, "switch_interp", None)
+        if sw is None or len(sw) != len(s.x) or not any(sw):
+            continue
+        m = np.asarray(sw, bool)
+        mk, = ax.plot(np.asarray(s.x, float)[m], np.asarray(s.y, float)[m], linestyle="none",
+                      marker="x", color="0.2", markeredgewidth=1.0, zorder=3.5,
+                      gid="mr_switch_flag", label="_nolegend_")
+        mk._cryosweep_raw_x = np.asarray(s.x, float)[m]
+        out.append((ln, mk, s.label))
+    return out
+
+
+def _settle_switch_marks(marks):
+    """After _finish: size each × to its series' final marker, and with a field grid put it on
+    the drawn bin (the bin, same sign, nearest the flagged reading) -- the × always sits on a
+    drawn point."""
+    for ln, mk, _lab in marks:
+        mk.set_markersize(max(1.5 * float(ln.get_markersize() or 4.0), 4.0))
+        if not getattr(ln, "_cryosweep_grid_done", False):
+            continue
+        bx = np.asarray(ln.get_xdata(), float); by = np.asarray(ln.get_ydata(), float)
+        ok = np.isfinite(bx) & np.isfinite(by)
+        bx, by = bx[ok], by[ok]
+        xs, ys = [], []
+        for x in mk._cryosweep_raw_x:
+            same = np.flatnonzero(np.sign(bx) == np.sign(x))
+            if not same.size:
+                continue
+            j = same[np.argmin(np.abs(bx[same] - x))]
+            if not any(np.isclose(bx[j], v) for v in xs):
+                xs.append(bx[j]); ys.append(by[j])
+        mk.set_data(xs, ys)
+
+
 def render_resistivity_mr_pct(results, spec=None, style=None, overlay=None):
+    from cryosweep_core.plotting.mrmodel import LOOP_KIND, resolved_spec
+    spec = resolved_spec(spec, LOOP_KIND, decline=overlay is None)
+    if overlay is None:                       # D4: compare mode ignores the display knobs
+        _acted.mark("spec.mr_display", "spec.mr_layout")
+        if spec is not None and spec.mr_parts == "even+raw":
+            _acted.mark("spec.raw_style")
+    if overlay is None and _mr_auto_display(results, spec or PlotSpec(),
+                                            style or GlobalStyle()) != "measured":
+        return _render_mr_display(results, spec, style)
     results, kind, spec, style, fig, ax = _setup(results, "resistivity_mr_pct", spec, style)
     _plot_data(ax, results, kind, spec, _mr_journal_style(style), overlay)
-    _finish(ax, kind, spec, style, _field_axis_label("Field", style), "MR (%)")
+    if overlay is None:                    # curves combine with mr_parts (R9 round 6)
+        _mr_parts_note(ax, results, kind, spec, style)
+    ylab = "odd part / ρ(0) (%)" if spec.mr_parts == "odd" else "MR (%)"
+    _finish(ax, kind, spec, style, _field_axis_label("Field", style), ylab)
     return fig
 
 _KB_MEV_PER_K = 8.617333262e-2   # Boltzmann, meV/K (matches fitting.transport.KB_MEV_PER_K)
@@ -3140,6 +7042,9 @@ def render_resistivity_arrhenius(results, spec=None, style=None, overlay=None):
                     continue
                 flags = set(f.get("quality_flags") or [])
                 declined = flags & {"insufficient_rho_span", "ea_unresolved"}
+                # T2: annotation False hides the values (and their spread line, T3); a
+                # decline stays -- it is not a value
+                values = _acted.flag(spec, "annotation")
                 if declined:
                     # two lines: the flag names are long and a single line clips at the
                     # right edge of the default 90 mm canvas (seen, not guessed)
@@ -3147,11 +7052,13 @@ def render_resistivity_arrhenius(results, spec=None, style=None, overlay=None):
                     lines.append("  " + "; ".join(sorted(declined)))
                     continue                              # a non-measurement gets no line
                 p_ = f["params"]; ea = p_["e_a_mev"]
-                if spec.fit_line:
+                if _acted.flag(spec, "fit_line"):
                     lo, hi = f["fit_range"]
                     Tg = np.linspace(lo, hi, 200)
                     rho_fit = np.exp(p_["ln_rho0"] + p_["e_a_mev"] / (_KB_MEV_PER_K * Tg))
                     _fit_plot(ax, 1000.0 / Tg, rho_fit, style, label="Arrhenius fit")
+                if not values:
+                    continue
                 sig = (f.get("sigma") or {}).get("e_a_mev")
                 sig_txt = f" ± {sig:.2g}" if sig is not None else ""
                 lines.append(f"E$_a$ = {ea:.1f}{sig_txt} meV")
@@ -3171,11 +7078,73 @@ def render_resistivity_arrhenius(results, spec=None, style=None, overlay=None):
     return fig
 
 
-def render_resistivity_mr_pct_t(results, spec=None, style=None, overlay=None):
+def _render_mr_at_fields(results, spec, style):
+    """R14: PlotSpec.mr_fields_T -- even MR(T) at each fixed field, one series per field."""
+    import dataclasses
+    _acted.mark("spec.mr_fields_T")
+    from cryosweep_core.plotting.catalog import series_mr_at_fields
     results, kind, spec, style, fig, ax = _setup(results, "resistivity_mr_pct_t", spec, style)
+    fields = list(spec.mr_fields_T)
+    k2 = dataclasses.replace(kind, series=lambda r, field_unit="Oe":
+                             series_mr_at_fields(r, fields, field_unit))
+    _plot_data(ax, results, k2, spec.model_copy(update={"curves": None}), style)
+    ax.axhline(0, color="black", lw=0.8, gid="refline")
+    base = _mr_rho0_baseline_label(results)
+    if base:                                  # T1: the caption below the figure
+        _caption_clauses(fig, [(_CAP_MODE, ["even part"], True),
+                               (_CAP_RHO0, _rho0_clause(base), False)])
+    _finish(ax, kind, spec, style, "Temperature (K)", "MR even (%)")
+    return fig
+
+
+def render_resistivity_kohler(results, spec=None, style=None, overlay=None):
+    """R14 Kohler plot: even MR vs B/rho(0) (docs/physics-reference.md, "Kohler's rule")."""
+    from cryosweep_core.plotting.mrmodel import KOHLER_KIND, resolved_spec
+    spec = resolved_spec(spec, KOHLER_KIND, decline=overlay is None)
+    results, kind, spec, style, fig, ax = _setup(results, "resistivity_kohler", spec, style)
+    grid = _eff_field_grid(spec, style)
+    if grid and overlay is None:
+        # R17: the R11 field grid, on |B| in tesla before the division by rho(0) (the
+        # figure-wide pass skips the B/rho(0) axis, which is not a field axis)
+        import dataclasses
+        from cryosweep_core.plotting.catalog import series_resistivity_kohler
+        kind = dataclasses.replace(kind, series=lambda r, field_unit="Oe":
+                                   series_resistivity_kohler(r, field_unit, field_grid=grid))
+        _acted.mark("spec.field_grid")
+        fig._cryosweep_gridded = grid
+    _plot_data(ax, results, kind, spec, _mr_journal_style(style), overlay)
+    if overlay is None:                       # T1: the caption below the figure
+        base = _mr_rho0_baseline_label(results)
+        _caption_clauses(fig, [(_CAP_MODE, ["even part"], True)]
+                         + ([(_CAP_RHO0, _rho0_clause(base), False)] if base else []))
+    _finish(ax, kind, spec, style, "B/ρ(0) (T/(μΩ·cm))", "MR even (%)")
+    return fig
+
+
+def render_resistivity_mr_pct_t(results, spec=None, style=None, overlay=None):
+    from cryosweep_core.plotting.mrmodel import MR_T_KIND, resolved_spec
+    spec = resolved_spec(spec, MR_T_KIND, decline=overlay is None)
+    if spec is not None and spec.mr_fields_T and overlay is None:
+        return _render_mr_at_fields(results, spec, style)
+    results, kind, spec, style, fig, ax = _setup(results, "resistivity_mr_pct_t", spec, style)
+    if spec.mr_parts == "even+raw":
+        _acted.mark("spec.raw_style")
     _plot_data(ax, results, kind, spec, style, overlay)
     ax.axhline(0, color="black", lw=0.8, gid="refline")   # MR = 0 reference
-    _finish(ax, kind, spec, style, "Temperature (K)", "MR at H$_{max}$ (%)")
+    # 0.8.0 (figure request 3b): MR at the common field B_c, named on the axis; a pre-0.8 result keeps
+    # MR at each loop's H_max. Several results at different B_c are named as such.
+    from cryosweep_core.plotting.catalog import mr_common_field_label
+    fields = {mr_common_field_label(r) for r in results}
+    if fields == {None}:
+        ylab = "MR at H$_{max}$ (%)"
+    elif len(fields) == 1:
+        ylab = (f"odd part at {fields.pop()} / ρ(0) (%)" if spec.mr_parts == "odd"
+                else f"MR at {fields.pop()} (%)")
+    else:
+        ylab = "MR at each file's common field (%)"
+    if overlay is None:                    # curves combine with mr_parts (R9 round 6)
+        _mr_parts_note(ax, results, kind, spec, style)
+    _finish(ax, kind, spec, style, "Temperature (K)", ylab)
     return fig
 
 def render_resistivity_rho_t2(results, spec=None, style=None, overlay=None):
@@ -3183,15 +7152,27 @@ def render_resistivity_rho_t2(results, spec=None, style=None, overlay=None):
     _plot_data(ax, results, kind, spec, style, overlay)
     if overlay is None:
         want = _fit_lines_wanted(spec, _RHO_T2_FITS)
+        # F5: several channels each with a fit used to give identical legend entries
+        # ('rho=rho0+betaT^2 fit' twice); name the channel, as the data entries do ('Ch1 ...'),
+        # whenever more than one bridge is on the figure. One bridge: label unchanged.
+        nbr = sum(len((r.data or {}).get("bridges", [])) for r in results)
+        t2_fits = []          # P4: (bridge, accepted rho0 + beta T^2 fit, its line colour)
         for r in results:
             for b in (r.data or {}).get("bridges", []):
+                cid = b.get("channel")
+                named = cid in (style.channel_labels or {})
+                ch = (f"{channel_name(cid, style)} "
+                      if cid is not None and (nbr > 1 or named) else "")
                 if "linear" in want:
                     f = b.get("rho_t2_linear")
                     if f and "rho0_unresolved" not in (f.get("quality_flags") or []):
                         lo, hi = f["fit_range"]; p = f["params"]
                         T = np.linspace(lo, hi, 50)
                         yfit = p["rho0"] + p["beta"] * T * T
-                        ln = _fit_plot(ax, T * T, yfit, style, label="ρ=ρ₀+βT² fit")
+                        ln = _fit_plot(ax, T * T, yfit, style, label=f"{ch}ρ=ρ₀+βT² fit")
+                        ln.set_zorder(_FIT_ABOVE_DATA_Z)     # F5: never hidden under markers
+                        t2_fits.append((b, f, ln.get_color()))
+                        _fit_window_bracket(ax, lo * lo, hi * hi, ln.get_color())
                         if lo > 0.0:      # continue to T² = 0: intercept = rho0
                             Te = np.linspace(0.0, lo, 40)
                             _extrap_plot(ax, Te * Te, p["rho0"] + p["beta"] * Te * Te,
@@ -3204,18 +7185,291 @@ def render_resistivity_rho_t2(results, spec=None, style=None, overlay=None):
                         T = np.linspace(lo, hi, 50)
                         yfit = p["rho0"] + p["A"] * np.power(T, p["n"])
                         ln = _fit_plot(ax, T * T, yfit, style,
-                                       label="power-law fit", linestyle="--")
+                                       label=f"{ch}power-law fit", linestyle="--")
+                        ln.set_zorder(_FIT_ABOVE_DATA_Z)
+                        _fit_window_bracket(ax, lo * lo, hi * hi, ln.get_color())
                         if lo > 0.0:
                             Te = np.linspace(0.0, lo, 40)
                             _extrap_plot(ax, Te * Te, p["rho0"] + p["A"] * np.power(Te, p["n"]),
                                          style, ln.get_color(), yfit)
+        if spec.fit_inset:            # P4, opt-in (default OFF: nothing below runs)
+            _rho_t2_fit_inset(ax, t2_fits, spec, style, "linear" in want)
     _finish(ax, kind, spec, style, "T² (K²)", "ρ (Ohm·cm)")
     return fig
+
+
+FIT_INSET_NO_FIT = "fit_inset: no ρ = ρ₀ + βT² fit on this file; inset not drawn"
+FIT_INSET_LINE_OFF = ("fit_inset: the ρ = ρ₀ + βT² fit line is switched off (fit_lines); "
+                      "inset not drawn")
+_FIT_INSET_SPAN = 1.3          # the inset x range: [0, (1.3 T_fit,max)^2]
+_FIT_INSET_HEADROOM = 0.25     # extra top margin (share of the y span) for the label row
+_FIT_INSET_FOOTROOM = 0.15     # r2: extra bottom margin for the inside x tick labels
+_FIT_INSET_X_NBINS = 3         # at most ~3 labelled T^2 ticks (they are 3-4 digits wide)
+
+
+def _rho_t2_fit_inset(ax, fits, spec, style, line_on=True):
+    """P4: opt-in inset on resistivity_rho_t2 -- rho vs T^2 over [0, (1.3 T_fit,max)^2]: the
+    measured points in that range (each bridge's widest rho(T) ramp, as the low-T inset), the
+    accepted rho = rho0 + beta T^2 fit over its window and its extrapolation to T^2 = 0, whose
+    intercept is rho0. On the main T^2 axis the fit window is ~1 % of the axis; here the
+    linearity and the intercept can be read.
+
+    `fits` holds only the fits the main figure drew (accepted: rho0_unresolved and absent fits
+    never reach it), so a declined fit is never drawn here either; none -> no inset and the
+    FIT_INSET_NO_FIT warning. style.insets off -> nothing (no note, no warning). The option
+    counts as acted on only once the inset axes exist (placement may still drop it with the
+    on-figure note). The y axis takes its own engineering prefix (named beside the channel)."""
+    import warnings
+    fig = ax.get_figure()
+    if not getattr(style, "insets", True):
+        return None
+    if not line_on:
+        fig._cryosweep_fit_inset = "line_off"
+        warnings.warn(FIT_INSET_LINE_OFF, stacklevel=3)
+        return None
+    if not fits:
+        fig._cryosweep_fit_inset = "no_fit"
+        warnings.warn(FIT_INSET_NO_FIT, stacklevel=3)
+        return None
+    t_hi = max(float(f["fit_range"][1]) for _, f, _ in fits)
+    x_hi = (_FIT_INSET_SPAN * t_hi) ** 2
+    rows = []
+    for b, f, fcol in fits:
+        curves = [c for c in b.get("rho_t_curves") or [] if c.get("temperature")]
+        Tw = Rw = np.array([])
+        if curves:
+            c = max(curves, key=lambda c: len(c.get("temperature") or []))
+            T = np.asarray(c.get("temperature") or [], float)
+            R = np.asarray(c.get("rho") or [], float)
+            if T.size == R.size:
+                m = np.isfinite(T) & np.isfinite(R) & (T >= 0) & (T * T <= x_hi)
+                Tw, Rw = T[m], R[m]
+        rows.append((b, f, fcol, Tw * Tw, Rw))
+    ys = np.concatenate([r[4] for r in rows] + [np.array([f["params"]["rho0"]
+                                                          for _, f, _ in fits], float)])
+    ys = ys[np.isfinite(ys)]
+    factor, unit = 1.0, "Ω·cm"
+    if ys.size:
+        med = float(np.median(np.abs(ys)))
+        for cut, fct, u in _RHO_UNIT_LADDER:
+            if med < cut:
+                factor, unit = fct, u
+                break
+    iax = _lowt_inset_axes(ax, spec, style, what="fit inset",   # measured corner, or the note
+                           role_hint=None, note_lines=2)
+    if iax is None:                   # left out with the on-figure note: render_kind decides
+        note = [t for t in ax.texts if t.get_gid() == "inset_note"]   # (_fit_inset_or_off)
+        fig._cryosweep_fit_inset = "small"
+        fig._cryosweep_fit_inset_reason = (note[-1].get_text().split("(", 1)[-1].rstrip(")")
+                                           if note else "no room")
+        return None
+    fig._cryosweep_fit_inset = "drawn"
+    _acted.mark("spec.fit_inset")
+    iax._cryosweep_rho_factor = factor
+    iax._cryosweep_nbins = {"x": _FIT_INSET_X_NBINS}    # r2: x labels never run together
+    iax._cryosweep_y_off_x_row = True                     # r2: nor a y label beside them
+    single = len(rows) == 1
+    edge = style.edge_width if style.edge_width is not None else 0.8
+    for b, f, fcol, X, Y in rows:
+        col = "0.2" if single else (_rho_bridge_color(ax, b) or "0.2")
+        if X.size:
+            iax.plot(X, Y * factor, marker="o", markerfacecolor="none", ls="none",
+                     ms=max(eff_marker_size(style) - 1.0, 2.0), color=col, markeredgewidth=edge)
+        lo, hi = (float(v) for v in f["fit_range"])
+        p = f["params"]
+        Tg = np.linspace(lo, hi, 50)
+        yfit = (p["rho0"] + p["beta"] * Tg * Tg) * factor
+        _mark_fit(iax.plot(Tg * Tg, yfit, "-", color=fcol, lw=style.line_width, gid="fit",
+                           zorder=_FIT_ABOVE_DATA_Z)[0])
+        if lo > 0.0:                      # continue to T^2 = 0: the intercept is rho0
+            Te = np.linspace(0.0, lo, 40)
+            _extrap_plot(iax, Te * Te, (p["rho0"] + p["beta"] * Te * Te) * factor,
+                         style, fcol, yfit)
+    iax.set_xlim(0.0, x_hi)
+    y0, y1 = iax.get_ylim()           # headroom: the channel/unit label row stays off the data;
+    span = y1 - y0                    # r2 footroom: so does the inside x tick-label row
+    iax.set_ylim(y0 - _FIT_INSET_FOOTROOM * span, y1 + _FIT_INSET_HEADROOM * span)
+    pts = [np.column_stack([X, Y * factor]) for _, _, _, X, Y in rows if X.size]
+    pts = np.concatenate(pts) if pts else np.empty((0, 2))
+    names = ", ".join(channel_name(b.get("channel"), style) for b, _, _, _, _ in rows)
+    _style_rho_inset(iax, style, pts, f"{names} ({unit})", xunit="K²")
+    return iax
+
+SIGMA_BAR_GID = "sigma-bar"
+SIGMA_BAR_LABEL = "±1σ"
+SIGMA_BAR_HIDDEN_LABEL = "±1σ (smaller than markers)"   # P3
+#: P3: the hidden-bar wording, longest first; an outside key that fits nowhere steps down
+#: (the last rung is the plain entry, which every key fitted with before P3)
+SIGMA_BAR_LADDER = (SIGMA_BAR_HIDDEN_LABEL, "±1σ (< markers)", SIGMA_BAR_LABEL)
+
+
+def _hall_point_interval(p, quantity):
+    """The +-1 sigma interval the result itself publishes for one Hall point, or None.
+
+    R_H: +- resolved_sigma (instrument sigma where the file has it, else the fit residual
+    sigma -- the same sigma the decline rule judges by). n: the EXACT transform
+    [carrier_n_ci_low, carrier_n_ci_high] (n is a reciprocal: asymmetric), never the
+    linearized carrier_n_sigma. mobility: +- the mobility sigma of the SAME family as R_H's
+    (rho_xx sigma is not folded in -- the analyzer documents that). No sigma -> None: an
+    unquantified uncertainty is not drawn as a small one."""
+    from types import SimpleNamespace
+    from cryosweep_core.analyzers.hall import resolved_sigma
+    v = p.get(quantity)
+    if v is None or not np.isfinite(v):
+        return None
+    if quantity == "R_H":
+        sg = resolved_sigma(SimpleNamespace(**{k: p.get(k) for k in
+                                               ("R_H", "r_h_sigma", "r_h_sigma_instrument")}))
+        return None if sg is None or not np.isfinite(sg) else (v - abs(sg), v + abs(sg))
+    if quantity == "carrier_n":
+        lo, hi = p.get("carrier_n_ci_low"), p.get("carrier_n_ci_high")
+        if lo is None or hi is None or not (np.isfinite(lo) and np.isfinite(hi)):
+            return None
+        return (min(lo, hi), max(lo, hi))
+    if quantity == "mobility":
+        sg = (p.get("mobility_sigma_instrument") if p.get("r_h_sigma_instrument") is not None
+              else p.get("mobility_sigma"))
+        return None if sg is None or not np.isfinite(sg) else (v - abs(sg), v + abs(sg))
+    return None
+
+
+def _hall_sigma_bars(ax, results, quantity):
+    """F5: +-1 sigma bars on the published Hall points (R_H, n, mobility vs T), from the
+    sigma each point carries -- only where the core gives one. Vertical bars, no caps, in the
+    data colour and under the markers; one legend entry '+-1 sigma'. Declined points (their
+    value withheld) have no published value and get no bar."""
+    T, LO, HI, V = [], [], [], []
+    real = True         # P3: every published point carries a measured sigma (see below)
+    for r in results:
+        for p in (r.data or {}).get("points") or []:
+            iv = _hall_point_interval(p, quantity)
+            t = p.get("temperature")
+            v = p.get(quantity)
+            if v is not None and np.isfinite(v) and not _hall_sigma_measured(p, iv):
+                real = False
+            if iv is None or t is None or not np.isfinite(t):
+                continue
+            T.append(float(t)); LO.append(iv[0]); HI.append(iv[1]); V.append(float(p[quantity]))
+    if not T:
+        return None
+    data = [ln for ln in ax.lines if ln.get_gid() is None]
+    color = data[0].get_color() if data else "0.3"
+    lc = ax.vlines(T, LO, HI, colors=color, linewidths=0.8, zorder=1.9,
+                   gid=SIGMA_BAR_GID, label=SIGMA_BAR_LABEL)
+    lc._cryosweep_sigma_centres = list(zip(T, V))     # P3: the published point of each bar
+    lc._cryosweep_sigma_real = real
+    return lc
+
+
+def _hall_sigma_measured(p, iv):
+    """P3, say what was measured (orchestrator 2026-12-03): True when the published point's
+    interval is a finite, non-zero sigma that no degenerate flag (sigma_degenerate,
+    sigma_zero_dof, *_sigma_degenerate) marks. A zero / missing / degenerate sigma is not a
+    small measured uncertainty, so '±1σ (smaller than markers)' must not cover it."""
+    if iv is None or not (np.isfinite(iv[0]) and np.isfinite(iv[1])) or not iv[1] > iv[0]:
+        return False
+    if p.get("sigma_degenerate") or p.get("sigma_zero_dof"):
+        return False
+    flags = list(p.get("derived_flags") or []) + list(p.get("flags") or [])
+    return not any(str(f) == "sigma_zero_dof" or str(f).endswith("sigma_degenerate")
+                   for f in flags)
+
+
+def _sigma_bar_hidden(ax, lc):
+    """P3: True when every bar of `lc` is hidden by the marker drawn at its point, on the
+    axes' current geometry: the bar's longer arm (published value to bar end, display points)
+    is shorter than that marker's radius (markersize / 2, the size the renderer drew). A bar
+    with no marker at its point (binned, thinned away, line-only) shows, so it is not hidden."""
+    centres = getattr(lc, "_cryosweep_sigma_centres", None)
+    segs = lc.get_segments()
+    if not centres or len(centres) != len(segs):
+        return False
+    k = 72.0 / ax.get_figure(root=True).dpi
+    marks = []
+    for ln in _plotted_data_lines(ax):
+        if ln.get_marker() in (None, "None", "none", "", " ") or not ln.get_markersize():
+            continue
+        xy = np.asarray(ln.get_xydata(), float)
+        me = ln.get_markevery()
+        if isinstance(me, (int, np.integer)) and not isinstance(me, bool) and me > 1:
+            xy = xy[::int(me)]
+        xy = xy[np.isfinite(xy).all(axis=1)] if xy.size else xy
+        if len(xy):
+            marks.append((ax.transData.transform(xy), 0.5 * float(ln.get_markersize())))
+    if not marks:
+        return False
+    for seg, (t, v) in zip(segs, centres):
+        pc = ax.transData.transform((t, v))
+        ends = ax.transData.transform(np.asarray(seg, float))
+        if not (np.isfinite(pc).all() and np.isfinite(ends).all()):
+            return False
+        arm = float(np.max(np.abs(ends[:, 1] - pc[1]))) * k
+        r = max((rad for xy, rad in marks if np.any(np.hypot(*(xy - pc).T) < 0.5)),
+                default=0.0)
+        if not arm < r:
+            return False
+    return True
+
+
+def _sigma_bar_label(fig, realize=True):
+    """P3 (owner 2026-12-03, option a): the '±1σ' entry reads '±1σ (smaller than markers)'
+    when EVERY bar on the figure is hidden by its marker AND every plotted point carries a
+    measured sigma (finite, > 0, not flagged degenerate: `_hall_sigma_measured`), else
+    plain '±1σ'. Sets the bars'
+    label (the legend is built from it) and renames an entry already drawn (and the source
+    labels an outside legend is refitted from). Returns True when a label changed."""
+    bars = [(ax, c) for ax in fig.axes for c in ax.collections if c.get_gid() == SIGMA_BAR_GID]
+    if not bars:
+        return False
+    if realize:
+        _realize_layout(fig)
+    hidden = all(getattr(c, "_cryosweep_sigma_real", False) and _sigma_bar_hidden(ax, c)
+                 for ax, c in bars)
+    changed = False
+    for ax, c in bars:
+        want = (SIGMA_BAR_LADDER[getattr(c, "_cryosweep_sigma_rung", 0)] if hidden
+                else SIGMA_BAR_LABEL)
+        old = c.get_label()
+        if old == want:
+            continue
+        c.set_label(want)
+        changed = True
+        legs = [ax.get_legend()] + list(fig.legends)
+        for leg in legs:
+            if leg is None:
+                continue
+            for t in leg.get_texts():
+                if t.get_text() == old:
+                    t.set_text(want)
+            for attr in ("_cryosweep_src", "_cryosweep_src0"):
+                src = getattr(leg, attr, None)
+                if src is not None and c in src[0]:
+                    labels = [want if h is c else lab for h, lab in zip(src[0], src[1])]
+                    setattr(leg, attr, (src[0], labels) + tuple(src[2:]))
+    return changed
+
+
+def _sigma_label_step_down(handles, labels):
+    """P3: the hidden-bar entry one rung shorter (SIGMA_BAR_LADDER), as (labels, True), when
+    the key holds one above the plain rung; else (labels, False). The rung stays on the bars,
+    so the final re-judgement keeps the shorter wording."""
+    for i, h in enumerate(handles):
+        if getattr(h, "get_gid", lambda: None)() != SIGMA_BAR_GID:
+            continue
+        rung = getattr(h, "_cryosweep_sigma_rung", 0)
+        if labels[i] in SIGMA_BAR_LADDER[:-1] and rung + 1 < len(SIGMA_BAR_LADDER):
+            h._cryosweep_sigma_rung = rung + 1
+            h.set_label(SIGMA_BAR_LADDER[rung + 1])
+            return list(labels[:i]) + [SIGMA_BAR_LADDER[rung + 1]] + list(labels[i + 1:]), True
+    return labels, False
+
 
 # ---- Hall renderers ----
 def render_hall(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "hall_rh_t", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
+    if overlay is None:
+        _hall_sigma_bars(ax, results, "R_H")
     _finish(ax, kind, spec, style, "Temperature (K)", "R_H (m³/C)")
     _plain_offsetless_yaxis(ax)         # KNOWN-ISSUES #3: no scale+offset concatenation
     return fig
@@ -3223,19 +7477,59 @@ def render_hall(results, spec=None, style=None, overlay=None):
 def render_hall_mobility_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "hall_mobility_t", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
+    if overlay is None:
+        _hall_sigma_bars(ax, results, "mobility")
     _finish(ax, kind, spec, style, "Temperature (K)", "μ (m²/V·s)")
+    _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header
     return fig
 
 def render_hall_n_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "hall_n_t", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
+    if overlay is None:
+        _hall_sigma_bars(ax, results, "carrier_n")
     _finish(ax, kind, spec, style, "Temperature (K)", "n (1/m³)")
+    _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header
     return fig
 
+def _drop_lone_legend(ax, spec):
+    """A single-series panel whose y label already names the series: a one-entry frameless
+    legend adds nothing, and its lone open-circle handle reads as one more data point
+    (looked at: hall_r2_t, hall_ahe_hc_t). Dropped unless the user switched the legend on
+    explicitly -- then it gets a frame, so the handle reads as a key, not as data."""
+    leg = ax.get_legend()
+    if leg is None or len(leg.get_texts()) != 1:
+        return
+    if spec.legend_on:
+        leg.set_frame_on(True)
+        return
+    leg.remove()
+
+
 def render_hall_r2_t(results, spec=None, style=None, overlay=None):
+    """Plots the misfit 1 - R² rather than R² itself. Stage-B fits sit at R² ~ 1 - 1e-8, which
+    as R² needs nine-digit tick labels (0.999999955) or a scale+offset header; 1 - R² reads
+    as a short mantissa under one scale, and a log axis when it spans a decade or more. The
+    series (CSV, GUI table, presets) stays R² -- only this panel shows the complement."""
     results, kind, spec, style, fig, ax = _setup(results, "hall_r2_t", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
-    _finish(ax, kind, spec, style, "Temperature (K)", "R² (Stage-B fit)")
+    ys = []
+    for ln in ax.lines:
+        if ln.get_gid() in NON_DATA_GIDS:
+            continue
+        y = 1.0 - np.asarray(ln.get_ydata(), float)
+        ln.set_ydata(y)
+        ys.append(y[np.isfinite(y)])
+        if str(ln.get_label()).endswith("R²"):         # "R²", or "<channel label> R²"
+            ln.set_label(str(ln.get_label())[:-2] + "1 − R²")
+    ax.relim(); ax.autoscale_view()
+    ys = np.concatenate(ys) if ys else np.array([])
+    if spec.yscale is None and ys.size and (ys > 0).all() and ys.max() >= 10.0 * ys.min():
+        spec = spec.model_copy(update={"yscale": "log"})  # a zero misfit stays visible: linear
+    _finish(ax, kind, spec, style, "Temperature (K)", "1 − R² (Stage-B fit)")
+    _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header (no-op on log)
+    if overlay is None:
+        _drop_lone_legend(ax, spec)
     return fig
 
 def render_hall_rxy_vs_b(results, spec=None, style=None, overlay=None):
@@ -3270,6 +7564,81 @@ def render_hall_raw_vs_asym(results, spec=None, style=None, overlay=None):
     _finish(ax, kind, spec, style, "|B| (T)", "R_xy / R_asym (Ω)", legend_handles=handles)
     return fig
 
+# ---- branch-resolved anomalous Hall (HallCfg.ahe_branch) ----
+
+def _draw_ahe_fit_lines(ax, results, spec, style, plotted):
+    """On each down curve: the published high-field fit R0*B + R_AHE*sign(B), drawn only
+    over the window it was fitted on (|B| >= fit_window_min_T, each sign), and the zero
+    crossing (coercive field) as a dotted vertical line. Both colour-matched to that T's
+    markers. A declined R0 or R_AHE draws no line."""
+    markers = [ln for ln in ax.lines if ln.get_gid() not in NON_DATA_GIDS]
+    for i, (r, s) in enumerate(plotted):
+        if not s.key.startswith("down:"):
+            continue
+        p = {f"{q['temperature']}K": q for q in (r.data or {}).get("points", [])}.get(s.group)
+        a = (p or {}).get("ahe") or {}
+        color = markers[i].get_color()
+        bc = (a.get("down") or {}).get("coercive_field_T")
+        if bc is not None:
+            ax.axvline(bc, color=color, lw=0.8, ls=":", gid="refline")
+        r0, ra, w = a.get("R0_slope_ohm_per_T"), a.get("R_ahe_ohm"), a.get("fit_window_min_T")
+        if None in (r0, ra, w) or len(s.x) < 2 or not _acted.flag(spec, "fit_line"):
+            continue
+        for lo, hi, sgn in ((w, max(s.x), 1.0), (min(s.x), -w, -1.0)):
+            if hi > lo:
+                xs = np.linspace(lo, hi, 20)
+                _fit_plot(ax, xs, r0 * xs + sgn * ra, style, series_color=color)
+
+def render_hall_ahe_loop(results, spec=None, style=None, overlay=None):
+    results, kind, spec, style, fig, ax = _setup(results, "hall_ahe_loop", spec, style)
+    ax.axhline(0, color="black", lw=0.8, gid="refline")
+    plotted = _plot_data(ax, results, kind, spec, style, overlay)
+    if overlay is None:
+        _draw_ahe_fit_lines(ax, results, spec, style, plotted)
+    _finish(ax, kind, spec, style, "Field B (T)", "ρ_down (Ω)")
+    return fig
+
+def render_hall_ahe_t(results, spec=None, style=None, overlay=None):
+    results, kind, spec, style, fig, ax = _setup(results, "hall_ahe_t", spec, style)
+    _plot_data(ax, results, kind, spec, style, overlay)
+    name, _b, _f, unit = ahe_scale(results[0])
+    _finish(ax, kind, spec, style, "Temperature (K)", f"{name} ({unit})")
+    _plain_offsetless_yaxis(ax)
+    _glyph_air_margin(ax, spec)
+    return fig
+
+
+def _glyph_air_margin(ax, spec):
+    """A full glyph radius of air between the outermost marker and the frame. The shared
+    `_widen_margin_for_glyphs` (run last in `render_kind`) only keeps the glyph inside the
+    frame (radius + 1 px); with 2-5 points and near-zero error bars -- the fit estimator on
+    hall_ahe_t -- the top row then reads as sitting on the spine. A margin, not a limit:
+    the axis stays unlatched, so the shared hook can still widen it further."""
+    if spec.ymin is not None or spec.ymax is not None or not ax.get_autoscaley_on():
+        return
+    if ax.get_yscale() != "linear":
+        return
+    q = 2.0 * _glyph_headroom_frac(ax)          # radius of glyph + radius of air
+    if q <= 0.0:
+        return
+    need = min(q / (1.0 - 2.0 * q) if q < 0.4 else 0.25, 0.25)
+    if need > ax.get_ymargin():
+        ax.set_ymargin(need)
+        ax.autoscale_view(scalex=False)
+
+def render_hall_ahe_hc_t(results, spec=None, style=None, overlay=None):
+    results, kind, spec, style, fig, ax = _setup(results, "hall_ahe_hc_t", spec, style)
+    _plot_data(ax, results, kind, spec, style, overlay)
+    _finish(ax, kind, spec, style, "Temperature (K)", "|H_c| (T)")
+    if overlay is None:
+        _drop_lone_legend(ax, spec)
+    if spec.ymin is None and spec.ymax is None:
+        # a magnitude: autoscale zoomed two values 1 mT apart to fill the axis, which read
+        # as a strong temperature dependence. Anchor at 0 unless the user set limits.
+        ax.set_ylim(bottom=0.0, top=ax.get_ylim()[1] * 1.08)
+    _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header
+    return fig
+
 # ---- PQ-2 Task 3: composite kinds ----
 
 def render_hall_two_panel(results, spec=None, style=None, overlay=None):
@@ -3299,7 +7668,7 @@ def render_hall_two_panel(results, spec=None, style=None, overlay=None):
             groups.append(s.group)
     gcolor = _group_color_map(groups, style)
     for _, s in left_items:
-        ax_left.plot(s.x, s.y, marker=style.marker, ls="none", ms=style.marker_size,
+        ax_left.plot(s.x, s.y, marker=style.marker, ls="none", ms=eff_marker_size(style),
                      color=gcolor[s.group], label=s.label)
     ax_left.set_title("Hall")
     _finish(ax_left, kind, spec, style, "Field B (T)", "R_xy (Ω)")
@@ -3317,14 +7686,14 @@ def render_hall_two_panel(results, spec=None, style=None, overlay=None):
             x = np.asarray(s.x, float); y = np.asarray(s.y, float)
             order = np.argsort(x)
             y0 = y - float(np.interp(0.0, x[order], y[order]))  # zero-subtract at B=0
-            ax_right.plot(x, y0, marker=style.marker, ls="none", ms=style.marker_size,
+            ax_right.plot(x, y0, marker=style.marker, ls="none", ms=eff_marker_size(style),
                           color=rcolor[s.group], label=s.label)
         ax_right.set_title("Longitudinal")
         _finish(ax_right, kind, spec, style, "Field B (T)", "R_xx − R_xx(0) (Ω)")
     else:
         for _, s in rho_items:
             ax_right.plot(s.x, s.y, marker=style.marker, ls="-", lw=style.line_width,
-                          ms=style.marker_size, color=style.color or "C0", label=s.label)
+                          ms=eff_marker_size(style), color=style.color or "C0", label=s.label)
         ax_right.set_title("Longitudinal")
         _finish(ax_right, kind, spec, style, "Temperature (K)", "ρ_xx (Ω·m)")
     return fig
@@ -3356,7 +7725,7 @@ def render_hall_tdep_summary(results, spec=None, style=None, overlay=None):
 
     if "rh" in plotted:
         s = plotted["rh"]
-        ln, = ax.plot(s.x, s.y, marker="o", ls="none", ms=style.marker_size, color="C0")
+        ln, = ax.plot(s.x, s.y, marker="o", ls="none", ms=eff_marker_size(style), color="C0")
         handles.append(ln); labels.append(s.label)
         ax.set_ylabel("R_H (m³/C)", color="C0", fontsize=label_sz, **fam)
         ax.tick_params(axis="y", colors="C0")
@@ -3366,14 +7735,14 @@ def render_hall_tdep_summary(results, spec=None, style=None, overlay=None):
     if "mu" in plotted:
         s = plotted["mu"]
         tax = _twin_axis(ax, style, "C3")
-        ln, = tax.plot(s.x, s.y, marker="s", ls="none", ms=style.marker_size, color="C3")
+        ln, = tax.plot(s.x, s.y, marker="s", ls="none", ms=eff_marker_size(style), color="C3")
         handles.append(ln); labels.append(s.label)
         tax.set_ylabel("μ (m²/V·s)", color="C3", fontsize=label_sz, **fam)
 
     if "j" in plotted:
         s = plotted["j"]
         oax = _offset_axis(ax, style, "C2")
-        ln, = oax.plot(s.x, s.y, marker="^", ls="none", ms=style.marker_size, color="C2")
+        ln, = oax.plot(s.x, s.y, marker="^", ls="none", ms=eff_marker_size(style), color="C2")
         handles.append(ln); labels.append(s.label)
         oax.set_ylabel("J (A/m²)", color="C2", fontsize=label_sz, **fam)
 
@@ -3382,8 +7751,7 @@ def render_hall_tdep_summary(results, spec=None, style=None, overlay=None):
         ax.set_xlim(left=spec.xmin, right=spec.xmax)
     ax.set_xlabel("Temperature (K)", fontsize=label_sz, **fam)
     _draw_reference_lines(ax, spec)
-    if style.tick_size is not None:
-        ax.tick_params(labelsize=style.tick_size)
+    _tick_font(ax, style)
     if spec.title:
         title_sz = style.title_size if style.title_size is not None else style.font_pt
         ax.set_title(spec.title, fontsize=title_sz, **fam)
@@ -3467,7 +7835,7 @@ def _render_hall_rh_n_twin(results, kind_key, marker, spec=None, style=None, ove
 
     if "rh" in plotted:
         s = plotted["rh"]
-        ln, = ax.plot(s.x, s.y, marker=marker, ls="none", ms=style.marker_size, color="C0")
+        ln, = ax.plot(s.x, s.y, marker=marker, ls="none", ms=eff_marker_size(style), color="C0")
         handles.append(ln); labels.append(s.label)
         ax.set_ylabel("R_H (m³/C)", color="C0", fontsize=label_sz, **fam)
         ax.tick_params(axis="y", colors="C0")
@@ -3479,7 +7847,7 @@ def _render_hall_rh_n_twin(results, kind_key, marker, spec=None, style=None, ove
         tax = _twin_axis(ax, style, "C3")
         tax.set_yscale("log")
         ln, = tax.plot(s.x, s.y, marker=marker, ls="--", lw=style.line_width,
-                       ms=style.marker_size, color="C3")
+                       ms=eff_marker_size(style), color="C3")
         handles.append(ln); labels.append(s.label)
         tax.set_ylabel("n (1/m³)", color="C3", fontsize=label_sz, **fam)
 
@@ -3488,8 +7856,7 @@ def _render_hall_rh_n_twin(results, kind_key, marker, spec=None, style=None, ove
         ax.set_xlim(left=spec.xmin, right=spec.xmax)
     ax.set_xlabel("Temperature (K)", fontsize=label_sz, **fam)
     _draw_reference_lines(ax, spec)
-    if style.tick_size is not None:
-        ax.tick_params(labelsize=style.tick_size)
+    _tick_font(ax, style)
     if spec.title:
         title_sz = style.title_size if style.title_size is not None else style.font_pt
         ax.set_title(spec.title, fontsize=title_sz, **fam)
@@ -3534,26 +7901,75 @@ def _estimator_method_note(ax, plotted, spec, style):
     # Two lines, then a measured width-fit (the _fit_tto_notes idiom): one line at font_pt-1
     # is wider than the default 90 mm canvas and clips at BOTH edges — a warning no one can
     # read. Floor at 6 pt with the layout re-measured after every shrink.
-    ax.set_title("open = 0-field+1 fallback estimator;\n"
-                 "steps between estimators are method, not physics",
-                 fontsize=style.font_pt - 1, **fam)
-    # Fit by EDGES, not raw width: the title is centred on the AXES, which wide y tick
-    # labels (hall_tdep_n_T's log ticks) push right of the figure centre — a raw-width
-    # check passes while the right edge still clips. Shrink until both edges are inside.
+    ax.set_title(_METHOD_NOTE_LINES[0], fontsize=style.font_pt - 1, **fam)
+    _fit_method_note(ax, style.font_pt - 1, lambda f: f.draw_without_rendering())
+    _install_size_refit(ax.get_figure(),
+                        lambda relayout: _fit_method_note(ax, style.font_pt - 1, relayout))
+
+
+#: the method-boundary note, two lines first; three when two cannot fit at the floor size
+_METHOD_NOTE_LINES = ("open = 0-field+1 fallback estimator;\n"
+                      "steps between estimators are method, not physics",
+                      "open = 0-field+1 fallback estimator;\n"
+                      "steps between estimators\nare method, not physics")
+_METHOD_NOTE_MIN_PT = 6.0
+
+
+def _fit_method_note(ax, nominal, relayout):
+    """Fit the method-boundary title inside the canvas by its EDGES, not raw width: the title
+    is centred on the AXES, which wide y tick labels (hall_tdep_n_T's log ticks) push right of
+    the figure centre -- a raw-width check passes while the right edge still clips. Starts
+    from `nominal` every time (a card refit must be undone at a wider size), shrinks to a
+    6 pt floor, then tries the three-line form. `relayout(fig)` re-runs the layout."""
     fig = ax.get_figure()
-    for _ in range(6):
-        fig.draw_without_rendering()
-        rend = fig.canvas.get_renderer()
-        bb = ax.title.get_window_extent(rend)
-        fig_w = fig.get_window_extent(rend).width
-        pad = 0.02 * fig_w
-        size = ax.title.get_fontsize()
-        if (bb.x0 >= pad * 0.25 and bb.x1 <= fig_w - pad * 0.25) or size <= 6.0:
-            break
-        centre = 0.5 * (bb.x0 + bb.x1)
-        half = max(0.5 * bb.width, 1e-9)
-        allowed = min(fig_w - pad - centre, centre - pad)   # tightest half-width that fits
-        ax.title.set_fontsize(max(6.0, size * max(allowed, 1e-9) / half))
+    for text in _METHOD_NOTE_LINES:
+        ax.title.set_text(text)
+        ax.title.set_fontsize(nominal)
+        for _ in range(7):
+            relayout(fig)
+            rend = fig.canvas.get_renderer()
+            bb = ax.title.get_window_extent(rend)
+            fig_w = fig.get_window_extent(rend).width
+            pad = 0.02 * fig_w
+            size = ax.title.get_fontsize()
+            if bb.x0 >= pad * 0.25 and bb.x1 <= fig_w - pad * 0.25:
+                return
+            if size <= _METHOD_NOTE_MIN_PT:
+                break
+            centre = 0.5 * (bb.x0 + bb.x1)
+            half = max(0.5 * bb.width, 1e-9)
+            allowed = min(fig_w - pad - centre, centre - pad)   # tightest half-width that fits
+            ax.title.set_fontsize(max(_METHOD_NOTE_MIN_PT, size * max(allowed, 1e-9) / half))
+
+
+def _install_size_refit(fig, refit):
+    """Final polish D7/D10: the GUI's Qt canvas RESIZES the figure into its card after
+    render, so anything placed by measuring at the render size (the Hall method note, a
+    legend kept off an inset) can be wrong in the card. `refit(relayout)` runs again inside
+    the layout engine's `execute` whenever the figure is drawn at a new size (the
+    `_install_resize_fit` idiom: the first paint at a new size is already fitted); a draw at
+    the fitted size does nothing, so an unresized export is untouched."""
+    eng = fig.get_layout_engine()
+    if eng is None:
+        return
+    orig = eng.execute
+    state = {"key": _size_key(fig), "busy": False}
+
+    def execute(f):
+        orig(f)
+        if state["busy"] or _size_key(f) == state["key"]:
+            return
+        state["busy"] = True
+        try:
+            state["key"] = _size_key(f)
+            refit(orig)
+            orig(f)
+        except Exception:
+            pass                            # a canvas that cannot measure: leave it as drawn
+        finally:
+            state["busy"] = False
+
+    eng.execute = execute
 
 
 def _plain_offsetless_yaxis(ax):
@@ -3562,7 +7978,10 @@ def _plain_offsetless_yaxis(ax):
     an unreadable header ('1e-11-2.5e-7'). With the offset off, the ticks carry absolute
     values under a single mathtext scale ('x10^-7', ticks -2.50001 ...), so the headline
     R_H can be read straight off the axis. MUST run after `_finish` — its set_yscale
-    reinstalls the scale's default formatter (the _tto_single trap)."""
+    reinstalls the scale's default formatter (the _tto_single trap). A log axis (n(T)) keeps
+    its log formatter: a ScalarFormatter there would print 1e26..1e27 decades as raw floats."""
+    if ax.get_yscale() != "linear":
+        return
     yfmt = ScalarFormatter(useMathText=True)
     yfmt.set_useOffset(False)
     ax.yaxis.set_major_formatter(yfmt)
@@ -3570,7 +7989,14 @@ def _plain_offsetless_yaxis(ax):
 
 def render_hall_tdep_rh_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "hall_tdep_RH_T", spec, style)
+    # Markers only unless the user chose connect (owner, 2026-11-15, O6i step 6): a line
+    # through scattered R_H(T) reads as a trend. The roles leave this axes alone (its
+    # hollow fallback markers carry meaning), so the default is set here.
+    if connect_is_auto(style, spec):
+        spec = spec.model_copy(update={"connect_lines": False})
     plotted = _plot_data(ax, results, kind, spec, style, overlay)
+    if overlay is None:
+        _hall_sigma_bars(ax, results, "R_H")
     _finish(ax, kind, spec, style, "Temperature (K)", "R_H (m³/C)")
     _plain_offsetless_yaxis(ax)
     if overlay is None:
@@ -3580,7 +8006,10 @@ def render_hall_tdep_rh_t(results, spec=None, style=None, overlay=None):
 def render_hall_tdep_n_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "hall_tdep_n_T", spec, style)
     plotted = _plot_data(ax, results, kind, spec, style, overlay)
+    if overlay is None:
+        _hall_sigma_bars(ax, results, "carrier_n")
     _finish(ax, kind, spec, style, "Temperature (K)", "n (1/m³)")
+    _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header
     if overlay is None:
         _estimator_method_note(ax, plotted, spec, style)
     return fig
@@ -3588,7 +8017,10 @@ def render_hall_tdep_n_t(results, spec=None, style=None, overlay=None):
 def render_hall_tdep_mobility_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "hall_tdep_mobility_T", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
+    if overlay is None:
+        _hall_sigma_bars(ax, results, "mobility")
     _finish(ax, kind, spec, style, "Temperature (K)", "μ (m²/V·s)")
+    _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header
     return fig
 
 def render_hall_tdep_asym_vs_b(results, spec=None, style=None, overlay=None):
@@ -3668,7 +8100,7 @@ def render_hall_tdep_stages(results, spec=None, style=None, overlay=None):
 
     for ax, (title, items) in zip(axes, panels):
         for _, s in items:
-            kw = dict(marker=style.marker, ls="none", ms=style.marker_size,
+            kw = dict(marker=style.marker, ls="none", ms=eff_marker_size(style),
                       color=gcolor[s.group], label="_nolegend_")
             if style.edge_color is not None:
                 kw["markeredgecolor"] = style.edge_color
@@ -3684,8 +8116,7 @@ def render_hall_tdep_stages(results, spec=None, style=None, overlay=None):
             ax.set_ylim(bottom=spec.ymin, top=spec.ymax)
         ax.set_xlabel("|B| (T)", fontsize=label_sz, **fam)
         _draw_reference_lines(ax, spec)
-        if style.tick_size is not None:
-            ax.tick_params(labelsize=style.tick_size)
+        _tick_font(ax, style)
         _apply_robust_view(ax, spec, style)
         _apply_frame(ax, style, spec)
 
@@ -3704,6 +8135,7 @@ def render_hall_tdep_j_t(results, spec=None, style=None, overlay=None):
     results, kind, spec, style, fig, ax = _setup(results, "hall_tdep_J_T", spec, style)
     _plot_data(ax, results, kind, spec, style, overlay)
     _finish(ax, kind, spec, style, "Temperature (K)", "J (A/m²)")
+    _plain_offsetless_yaxis(ax)         # U2c: no scale+offset header
     return fig
 
 def _acms_axis_view(ax, spec, style):
@@ -3770,7 +8202,7 @@ def render_acms_chi_t(results, spec=None, style=None, overlay=None):
 
     def _draw(ax, items):
         for _, s in items:
-            kw = dict(marker=s.marker or style.marker, ls="none", ms=style.marker_size,
+            kw = dict(marker=s.marker or style.marker, ls="none", ms=eff_marker_size(style),
                       color=gcolor[s.group], label="_nolegend_")
             if style.edge_color is not None:
                 kw["markeredgecolor"] = style.edge_color
@@ -3791,9 +8223,25 @@ def render_acms_chi_t(results, spec=None, style=None, overlay=None):
     yl_top, yl_bot = _acms_units(results[0])
     # scientific offset (chi ~1e-12) must coexist with any thousands-sep (PQ-1 build note).
     for ax in (ax_top, ax_bot):
-        ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 2), useOffset=True)
-    _finish(ax_top, kind, spec, style, "", yl_top, draw_legend=False)
-    _finish(ax_bot, kind, spec, style, "Temperature (K)", yl_bot, draw_legend=False)
+        ax.ticklabel_format(axis="y", style="sci", scilimits=(-2, 2), useOffset=True,
+                            useMathText=True)
+    # Final polish D3: each full label ("chi' (emu*mol^-1*Oe^-1)") is taller than its half-
+    # height panel, so the two ran side by side as one crowded column. Both panels carry the
+    # SAME unit: name the quantity per panel and state the unit once, on a shared label.
+    unit_top, unit_bot = (yl.partition(" ")[2] for yl in (yl_top, yl_bot))
+    shared = unit_top and unit_top == unit_bot
+    _finish(ax_top, kind, spec, style, "", yl_top.split(" ")[0] if shared else yl_top,
+            draw_legend=False)
+    _finish(ax_bot, kind, spec, style, "Temperature (K)",
+            yl_bot.split(" ")[0] if shared else yl_bot, draw_legend=False)
+    if shared:
+        lab_sz = style.label_size if style.label_size is not None else style.font_pt
+        fam = {"fontfamily": style.font_family} if style.font_family else {}
+        fig.supylabel(f"χ′, χ″ {unit_top}", fontsize=lab_sz, **fam)
+    # the lower panel's x10^n offset sits above it: room so it does not touch the upper frame
+    eng = fig.get_layout_engine()
+    if eng is not None and hasattr(eng, "set"):
+        eng.set(h_pad=4 / 72)
     # Bimodal-safe y-view (overrides the shared robust view _finish applied): a SC χ′ curve's
     # two levels must BOTH stay inside the panel — see _acms_axis_view.
     _acms_axis_view(ax_top, spec, style)
@@ -3805,7 +8253,8 @@ def render_acms_chi_t(results, spec=None, style=None, overlay=None):
                 _ensure_top_headroom(ax)
     # Tc / T_f marker from the aggregated result (dotted + weaker when low-confidence, per PQ-4).
     sc = (results[0].data or {}).get("sc_transition")
-    if sc and sc.get("tc_mid_k") is not None:
+    # gap fix (stage C): spec.tc_marker switches this marker off too, as on chi''(T) and rho(T)
+    if sc and sc.get("tc_mid_k") is not None and _acted.flag(spec, "tc_marker"):
         low = sc.get("low_confidence")
         ls = ":" if low else "--"
         ax_top.axvline(sc["tc_mid_k"], color="0.35", linestyle=ls, lw=style.line_width,
@@ -3866,7 +8315,7 @@ def render_acms_chi_dprime_t(results, spec=None, style=None, overlay=None):
     # group's colour (matches the point colour beside it); dotted + reduced alpha when that
     # peak is low-confidence (Tc-marker convention). spec.tc_marker switches them all off.
     # Non-overlay only — overlay recolours by file, so group colours would not match.
-    if overlay is not None or not spec.tc_marker:
+    if overlay is not None or not _acted.flag(spec, "tc_marker"):
         return fig
     ax = fig.axes[0]
     kind = _KIND["acms_chi_dprime_t"]
@@ -3985,7 +8434,7 @@ def _tto_marker_size(kind, spec, style):
     every default render -- and every non-band kind at any setting -- is byte-identical. On
     `tto_seebeck_t` the band is honestly sub-pixel (sigma_S is ~0.1 % of S) and nothing here
     can or should change that."""
-    ms = style.marker_size
+    ms = eff_marker_size(style)
     if spec.error_band and kind.key in _TTO_BAND_KINDS:
         return max(ms * _TTO_BAND_MARKER_SCALE, 1.5)
     return ms
@@ -4003,7 +8452,7 @@ def _tto_draw_bands(ax, plotted, kind, spec, style, gcolor, yscale=1.0):
     after `_rho_axis_autoscale` has applied its engineering-prefix factor (C2)."""
     if not spec.error_band or kind.key not in _TTO_BAND_KINDS:
         return None
-    connect = (spec.connect_lines if spec.connect_lines is not None else style.connect_lines) \
+    connect = eff_connect(style, spec) \
         and kind.key in _CONNECT_KINDS
     lo = hi = None
     for _, s in plotted:
@@ -4094,7 +8543,7 @@ def _tto_draw(ax, plotted, kind, spec, style, gcolor, yscale=1.0, draw_bands=Tru
     Returns the band's (lo, hi) y-extent, or None."""
     extent = _tto_draw_bands(ax, plotted, kind, spec, style, gcolor, yscale) if draw_bands \
         else None
-    connect = (spec.connect_lines if spec.connect_lines is not None else style.connect_lines) \
+    connect = eff_connect(style, spec) \
         and kind.key in _CONNECT_KINDS
     for _, s in plotted:
         x = np.asarray(s.x, float)
@@ -4136,7 +8585,7 @@ def _tto_lowt_inset(ax, results, spec, style):
     call into it — that helper reads resistivity-shaped data (d['bridges'][i]['rho_t_curves']).
     Suppressed when spec.lowt_inset is False, the data starts above 30 K, or fewer than 5
     points fall inside the window (same guards as _rho_lowt_inset)."""
-    if not spec.lowt_inset:
+    if not _acted.flag(spec, "lowt_inset"):
         return None
     curves = (results[0].data or {}).get("curves") or []
     if not curves:
@@ -4158,7 +8607,7 @@ def _tto_lowt_inset(ax, results, spec, style):
     # 976 points they are dense enough to bury the ribbon entirely (looked at: an unshrunk
     # inset is a solid black worm). error_band off -> unchanged, so gallery renders are
     # byte-identical.
-    ims = max(style.marker_size - 1.0, 2.0)
+    ims = max(eff_marker_size(style) - 1.0, 2.0)
     if spec.error_band:
         ims = max(ims * _TTO_BAND_MARKER_SCALE, 1.0)
     iax.plot(T[w], K[w], marker="s", markerfacecolor="none", ls="none",
@@ -4186,15 +8635,12 @@ def _tto_lowt_inset(ax, results, spec, style):
         S = np.where(np.isfinite(S), S, 0.0)
         iax.fill_between(T[w], K[w] - S, K[w] + S, color="0.2", alpha=_TTO_BAND_ALPHA,
                          linewidth=0, zorder=_TTO_BAND_ZORDER, gid="errband")
-    # Inset text scales WITH the figure font instead of being pinned at 5 pt (the literal
-    # `_rho_lowt_inset` carries): at the GUI's font_pt=14 a fixed 5 pt inset is a near-
-    # illegible thumbnail. `max(5, 0.55*label)` reproduces exactly 5 pt at the 9 pt gallery
-    # default (0.55*9 = 4.95 -> floored to 5), so gallery renders stay byte-identical.
-    insz = max(5.0, 0.55 * (style.label_size if style.label_size is not None else style.font_pt))
-    iax.tick_params(labelsize=insz, length=2, width=0.5)
+    # Inset text: `inset_font_pt` (figure request 5; was max(5, 0.55*label) -> 5 pt at 9 pt).
+    insz = inset_font_pt(style)
+    _inset_ticks(iax, style, insz)
     # No x-label: the inset sits at lower-right and an x-label drops into the host's tick band
     # (same craft note as _rho_lowt_inset). The host axis already reads "Temperature (K)".
-    iax.set_ylabel("κ (W K⁻¹ m⁻¹)", fontsize=insz, labelpad=1)
+    iax.set_ylabel("κ (W K⁻¹ m⁻¹)", fontsize=insz, labelpad=1, **_fam(style))
     for sp in iax.spines.values():
         sp.set_linewidth(0.5)
     return iax
@@ -4304,6 +8750,34 @@ def _tto_blank_yaxis(ax):
     ax.set_yticks([])
 
 
+def _tto_kappa_ph_fit_line(ax, results, plotted, style):
+    """F5: the phonon power law kappa_ph = B*T^n the analyzer fitted (`data.kappa_ph_fit`),
+    drawn over its own window (`window_k`) and nowhere else, on the kappa decomposition.
+    Nothing is drawn when the fit declined (kappa_ph_fit is None) or when no kappa_ph
+    series is on the figure. Its window is bracketed on the T axis (the fit spans a few K of
+    a 300 K axis). n, its sigma and its window spread live in the table/annotation, not here:
+    the legend names the model only."""
+    if not any("ph" in str(getattr(s, "group", "") or getattr(s, "key", "")) for _, s in plotted):
+        return None
+    kf = ((results[0].data or {}).get("kappa_ph_fit") if results else None) or None
+    if not kf:
+        return None
+    try:
+        lo, hi = (float(v) for v in kf["window_k"])
+        b, n = float(kf["b"]), float(kf["n"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (np.isfinite(lo) and np.isfinite(hi) and hi > lo > 0 and np.isfinite(b) and np.isfinite(n)):
+        return None
+    T = np.linspace(lo, hi, 60)
+    color = style.fit_color if style.fit_color is not None else "k"
+    ln = _fit_plot(ax, T, b * np.power(T, n), style, series_color=color,
+                   label=r"$\kappa_\mathrm{ph} = B\,T^{n}$ fit")
+    ln.set_zorder(_FIT_ABOVE_DATA_Z)
+    _fit_window_bracket(ax, lo, hi, ln.get_color())
+    return ln
+
+
 def _tto_single(results, kind_key, ylabel, spec, style, overlay):
     """Single-panel TTO renderer (kappa, S, ZT or the kappa decomposition vs T).
 
@@ -4329,6 +8803,10 @@ def _tto_single(results, kind_key, ylabel, spec, style, overlay):
         if plotted:
             gcolor, handles = _tto_handles(plotted, spec, style)
             _tto_draw(ax, plotted, kind, spec, style, gcolor)
+            if kind_key == "tto_wf_t" and _acted.flag(spec, "fit_line"):
+                fl = _tto_kappa_ph_fit_line(ax, results, plotted, style)
+                if fl is not None:
+                    handles = list(handles) + [fl]
         else:
             handles = None
             empty = True
@@ -4360,26 +8838,49 @@ def _tto_single(results, kind_key, ylabel, spec, style, overlay):
 
 
 def _legend_clear_of_inset(ax, iax):
-    """Nudge an INSIDE legend off a low-T inset. Shared by the TTO and heat-capacity
-    inset-bearing kinds. `_draw_legend`'s inside route uses
-    loc='best', whose overlap search sees only the host axes' own artists — the inset is a
-    separate Axes, so at font_pt=14 (the GUI's on-screen size) 'best' put the lone 'cooling'
-    entry exactly under the inset and it vanished. The gallery renders at 9 pt, where 'best'
-    picks upper-left on its own, so `pq_compare` cannot see this (measured both sizes).
+    """Keep an INSIDE legend off a low-T inset. Shared by the TTO and heat-capacity
+    inset-bearing kinds. `_draw_legend`'s inside route uses loc='best', whose overlap search
+    sees only the host axes' own artists -- the inset is a separate Axes, so at font_pt=14
+    'best' put the lone 'cooling' entry exactly under the inset and it vanished.
 
-    ADDITIVE and conditional: only fires when the two boxes actually overlap, so the 9 pt
-    gallery render is untouched. The inset is pinned lower-right, hence upper-left."""
+    Conditional: only acts when the two boxes actually overlap, so a render where they do not
+    is untouched. Final polish D10: the old fix forced 'upper left' blindly -- on the TTO
+    kappa(T) card that is exactly where the rising peak is, so the key sat on the data. Now
+    every inside position is scored: never the inset, then the fewest data points covered,
+    in matplotlib's own preference order. Re-chosen when the GUI resizes the figure."""
     if iax is None:
         return
     leg = ax.get_legend()
     if leg is None:
         return
     fig = ax.get_figure()
-    fig.canvas.draw()
-    rend = fig.canvas.get_renderer()
-    if not leg.get_window_extent(rend).overlaps(iax.get_window_extent(rend)):
-        return
-    leg.set_loc("upper left")
+
+    def choose(relayout):
+        if getattr(leg, "_cryosweep_k1", False):
+            return            # rule B placed this key clear of the inset (corner or below)
+        relayout(fig)
+        rend = fig.canvas.get_renderer()
+        if not iax.get_visible() or \
+                not leg.get_window_extent(rend).overlaps(iax.get_window_extent(rend)):
+            return
+        pts = np.vstack([ax.transData.transform(np.asarray(ln.get_xydata(), float))
+                         for ln in ax.get_lines() if ln.get_gid() not in NON_DATA_GIDS
+                         and len(ln.get_xydata())] or [np.empty((0, 2))])
+        pts = pts[np.isfinite(pts).all(axis=1)]
+        best, best_key = None, None
+        for k, loc in enumerate(_LEGEND_INSIDE_LOCS):
+            leg.set_loc(loc)
+            lb = leg.get_window_extent(rend)
+            on_inset = lb.overlaps(iax.get_window_extent(rend))
+            covered = int(((pts[:, 0] >= lb.x0) & (pts[:, 0] <= lb.x1) &
+                           (pts[:, 1] >= lb.y0) & (pts[:, 1] <= lb.y1)).sum())
+            key = (on_inset, covered, k)
+            if best_key is None or key < best_key:
+                best, best_key = loc, key
+        leg.set_loc(best)
+
+    choose(lambda f: f.canvas.draw())
+    _install_size_refit(fig, choose)
 
 
 def render_tto_kappa_t(results, spec=None, style=None, overlay=None):
@@ -4675,6 +9176,7 @@ _RENDERERS = {
     "resistivity_mr": render_resistivity_mr,
     "resistivity_mr_pct": render_resistivity_mr_pct,
     "resistivity_mr_pct_t": render_resistivity_mr_pct_t,
+    "resistivity_kohler": render_resistivity_kohler,
     "resistivity_arrhenius": render_resistivity_arrhenius,
     "resistivity_rho_t2": render_resistivity_rho_t2,
     "hall_rh_t": render_hall,
@@ -4686,6 +9188,9 @@ _RENDERERS = {
     "hall_raw_vs_asym": render_hall_raw_vs_asym,
     "hall_two_panel": render_hall_two_panel,
     "hall_rh_n_twin": render_hall_rh_n_twin,
+    "hall_ahe_loop": render_hall_ahe_loop,
+    "hall_ahe_t": render_hall_ahe_t,
+    "hall_ahe_hc_t": render_hall_ahe_hc_t,
     "hall_tdep_RH_T": render_hall_tdep_rh_t,
     "hall_tdep_n_T": render_hall_tdep_n_t,
     "hall_tdep_mobility_T": render_hall_tdep_mobility_t,
@@ -4715,19 +9220,403 @@ def default_kind_for(probe):
     return _DEFAULT_KIND.get(probe, "inverse_chi")
 
 def render_kind(results, kind_key, spec=None, style=None, overlay=None):
-    fn = _RENDERERS.get(kind_key)
-    if fn is None:
+    """Render one kind. Canvas mode (default): style.width_mm x height_mm. Panel mode (a size
+    preset, or size_mode="panel"): every main panel is the preset's P and the canvas is derived
+    (plotting/sizing.py); an explicit spec.width_mm/height_mm keeps canvas mode."""
+    if kind_key not in _RENDERERS:
         raise KeyError(f"unknown plot kind: {kind_key}")
-    fig = fn(results, spec, style, overlay)
+    from cryosweep_core.plotting import sizing
+    from cryosweep_core.plotting.stylepreset import project_spec, resolve_style_preset
+    style = resolve_style_preset(style)                   # D1: "default" -> unchanged
+    spec = project_spec(kind_key, spec, style)            # D1: the MR/Kohler field grid
+    from cryosweep_core.plotting.mrmodel import resolved_spec
+    # consolidation D1: the MR knobs resolved ONCE here (before the split, whose sides then
+    # re-resolve idempotently); an invalid cell raises MRDeclined (a ValueError: plot null +
+    # the reason in warnings). Compare mode (overlay) ignores the display, so it never declines.
+    spec = resolved_spec(spec, kind_key, decline=overlay is None)
+    if (kind_key == "resistivity_rho_t2" and overlay is None and spec is not None
+            and spec.fit_inset and not _FIT_INSET_PASS.get()):
+        return _fit_inset_or_off(results, kind_key, spec, style)
+    if spec is not None and spec.split_t_K is not None and overlay is None:
+        from cryosweep_core.plotting.split import SPLIT_KINDS, render_split
+        if kind_key in SPLIT_KINDS:                       # D2: two panels split at T
+            return render_split(render_kind, results, kind_key, spec, style)
+    st = style if style is not None else GlobalStyle()
+    if sizing.is_panel_mode(st) and not (spec is not None and (spec.width_mm is not None
+                                                               or spec.height_mm is not None)):
+        return sizing.render_panel_mode(_render_kind_canvas, results, kind_key, spec, st, overlay)
+    if sizing.is_panel_mode(st):
+        st = sizing.resolve_style(st)               # the preset's font, at the spec's canvas
+    return _render_kind_canvas(results, kind_key, spec, st if style is not None else None,
+                               overlay)
+
+
+_FIT_INSET_PASS = contextvars.ContextVar("cryosweep_fit_inset_pass", default=False)
+
+
+def _saved_axes_height(fig):
+    """The main axes' height (px) on the figure as saved (a PNG save realizes the final
+    layout at the figure's dpi)."""
+    import io as _io
+    fig.savefig(_io.BytesIO(), format="png")
+    return fig.axes[0].get_window_extent(fig.canvas.get_renderer()).height
+
+
+def _fit_inset_or_off(results, kind_key, spec, style):
+    """P4 (verify D2): rho(T^2) with fit_inset on. The inset drawn, or not drawn for a fit
+    reason (declined / absent / line off: nothing else on the figure changes): that render.
+    Left out for size: the on-figure note stays only while the plot keeps LEGEND_BELOW_KEEP_H
+    of the height it has with fit_inset off, measured on the saved figures; otherwise the
+    figure IS the fit_inset-off render (byte-identical) and a warning alone says the inset was
+    omitted. Either way a "fit_inset: inset omitted (...)" warning reaches warnings[]."""
+    import warnings
+    tok = _FIT_INSET_PASS.set(True)
+    try:
+        with warnings.catch_warnings(record=True) as rec_on:
+            warnings.simplefilter("always")
+            fig_on = render_kind(results, kind_key, spec, style)
+        state = getattr(fig_on, "_cryosweep_fit_inset", None)
+        if state != "small":
+            _rewarn(rec_on)
+            return fig_on
+        reason = getattr(fig_on, "_cryosweep_fit_inset_reason", "no room")
+        off_spec = spec.model_copy(update={"fit_inset": False})
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            probe = render_kind(results, kind_key, off_spec, style)
+            h_off = _saved_axes_height(probe)
+            h_on = _saved_axes_height(fig_on)
+        if h_on >= LEGEND_BELOW_KEEP_H * h_off:
+            _rewarn(rec_on)
+            warnings.warn(f"fit_inset: inset omitted ({reason})", stacklevel=3)
+            return fig_on
+
+        with warnings.catch_warnings(record=True) as rec_off:
+            warnings.simplefilter("always")
+            fig_off = render_kind(results, kind_key, off_spec, style)
+        _rewarn(rec_off)
+        warnings.warn(f"fit_inset: inset omitted ({reason}); the plot has no room for the "
+                      "note either", stacklevel=3)
+        return fig_off
+    finally:
+        _FIT_INSET_PASS.reset(tok)
+
+
+def _rewarn(records):
+    import warnings
+    for w in records:
+        warnings.warn(str(w.message), w.category, stacklevel=4)
+
+
+def _render_kind_canvas(results, kind_key, spec=None, style=None, overlay=None):
+    fn = _RENDERERS.get(kind_key)
+    from cryosweep_core.plotting.catalog import style_role_for
+    from cryosweep_core.plotting.roles import (UNIFORM_ROLE_KINDS, apply_marker_fill,
+                                               apply_style_roles, declared_role,
+                                               uniform_field_role)
+    loop_clause = None
+    if kind_key in _MR_LOOP_KINDS and spec is not None and (
+            spec.mr_loops_T is not None or spec.mr_exclude_loops is not None):
+        results, loop_clause = _mr_loop_filter(results, spec)      # R15
+    from cryosweep_core.plotting.split import extra_loop_clause, _join
+    if extra_loop_clause.get() is not None:                        # D2: a split side's note
+        loop_clause = _join(loop_clause, extra_loop_clause.get())
+    tok = declared_role.set(style_role_for(kind_key))     # declared > inference > hint (O6i G2)
+    utok = uniform_field_role.set(kind_key in UNIFORM_ROLE_KINDS)    # R9 round 6
+    try:
+        fig = fn(results, spec, style, overlay)
+        if loop_clause:
+            _add_loop_clause(fig, loop_clause, style if style is not None else GlobalStyle())
+        _apply_field_grid(fig, spec, style)               # R11 (idempotent; _finish ran it)
+        _subscript_axis_labels(fig)                       # R9 round 7: R_asym -> R$_asym$
+        apply_style_roles(fig, style if style is not None else GlobalStyle(), spec)
+        apply_marker_fill(fig, style)                     # None = role/renderer fill (O6i G3)
+        _apply_sweep_direction(fig)                       # after the roles: they set markers
+        if (spec is not None and getattr(spec, "loop_lines_only", False)
+                and kind_key in _MR_LINES_ONLY_KINDS):
+            _acted.mark("spec.loop_lines_only")
+            _apply_loop_lines_only(fig)                   # R16
+        _apply_thin(fig, spec)                            # figure request 4a: before the fit pass,
+        from cryosweep_core.plotting.fitcolor import apply_fit_color   # which reads markers
+        apply_fit_color(fig, style if style is not None else GlobalStyle())   # figure request 1a
+    finally:
+        declared_role.reset(tok)
+        uniform_field_role.reset(utok)
+    _install_caption(fig, style if style is not None else GlobalStyle())   # T1 / L4
+    if spec is not None and spec.title and (
+            any(spec.title in a.get_title() for a in fig.axes)
+            or (getattr(fig, "_suptitle", None) is not None
+                and spec.title in fig._suptitle.get_text())):
+        _acted.mark("spec.title")                         # D4: the title is on the figure
     # Last, because the requirement is measured in PIXELS and the canvas is still moving
     # until here: `_finish` grows the figure to fit an outside legend (`set_size_inches`),
     # which changes the axes box after every earlier hook. Measured at robust-view time on a
     # 60x45 mm canvas the axes read 337 px against a final 267 px -- enough to under-provide
     # and leave the glyph clipped.
+    _apply_tick_fonts(fig, style if style is not None else GlobalStyle())   # figure request 5
+    _readable_linear_axes(fig)            # F4: near-constant floor + no additive offset
     for ax in fig.axes:
         if ax.get_yscale() == "linear":
             _widen_margin_for_glyphs(ax, spec if spec is not None else PlotSpec())
+    # the label passes above moved the decorations: fit outside legends to the final layout,
+    # P3: the '±1σ' entry is judged again on the final geometry (before the outside refit,
+    # which then fits the entry's final text)
+    _sigma_bar_label(fig)
+    if any(c.get_label() in SIGMA_BAR_LADDER[:-1] for a in fig.axes for c in a.collections
+           if c.get_gid() == SIGMA_BAR_GID):
+        _look(fig, "SB1")
+    fig._cryosweep_legend_final = True
+    _refit_outside_legends(fig)
+    _key_pointer(fig, style if style is not None else GlobalStyle())     # S7
+    # stage C: a fit block the final layout left on data/fit ink (a legend that narrowed the
+    # plot after the block was placed) is placed again -- a clear corner, else below the axes,
+    # never on the data. A block that is clear is not touched.
+    for t, (v, bl) in list(getattr(fig, "_cryosweep_ann_fits", [])):
+        if (t.axes is not None and t.get_visible() and not getattr(t, "_cryosweep_below", False)
+                and _realize_layout(fig) is not None and _ann_on_ink(t)):
+            _layout_annotation(t, v, below=bl)
+            _look(fig, "fallback")
+    _thin_colliding_ticks(fig)            # figure requests: after the layout, before the resize hook
+    if getattr(fig, "_cryosweep_cbar", None) is not None and getattr(fig, "_cryosweep_t4_cbar", False):
+        # T4: a colour bar that replaced a legend that did not fit settles its tick labels
+        # on the first draw; settle it here, so the first draw is the final one
+        fig.draw_without_rendering()
+    # Last of all: the figure's final render geometry is what a resize refits FROM.
+    _install_resize_fit(fig)
+    for ax in fig.axes:                       # T4: a legend left out in the FINAL layout
+        leg = ax.get_legend()
+        if leg is not None and getattr(leg, "_cryosweep_omitted", None) and not leg.get_visible():
+            import warnings
+            _look(fig, "T4")
+            warnings.warn(f"legend: {leg._cryosweep_omitted} series do not fit beside the "
+                          "plot; no legend drawn (the series are listed in the CSV)",
+                          stacklevel=2)
+    if style is not None and style.colormap in ("viridis", "viridis_r"):
+        _look(fig, "V1C")                     # a user's viridis: without its pale end
+    cap = figure_caption(fig)
+    if cap is not None and isinstance(cap, _FigCaption):     # W2: wrapped in the final layout
+        try:
+            if cap._choose(fig.canvas.get_renderer(), max_lines=cap._layout_lines or 2)[2] == 2:
+                _look(fig, "W2")
+        except Exception:                     # noqa: BLE001 (a look tag never fails a render)
+            pass
+    import os
+    log = os.environ.get("CRYOSWEEP_LOOK_LOG")
+    if log:                                   # tools/compare_tips.py: the declared changes
+        import json as _json
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(_json.dumps({"kind": kind_key,
+                                  "looks": sorted(getattr(fig, "_cryosweep_looks", ()))}) + "\n")
     return fig
+
+
+#: R15: the kinds PlotSpec.mr_loops_T / mr_exclude_loops filter (field loops, MR(T), Kohler)
+_MR_LOOP_KINDS = ("resistivity_mr", "resistivity_mr_pct", "resistivity_mr_pct_t",
+                  "resistivity_kohler")
+#: R16: the loop kinds PlotSpec.loop_lines_only draws as lines without markers
+_MR_LINES_ONLY_KINDS = ("resistivity_mr", "resistivity_mr_pct", "resistivity_kohler")
+
+
+def _mr_loop_filter(results, spec):
+    """R15: the results with the loops PlotSpec.mr_loops_T / mr_exclude_loops leave out
+    removed from each bridge's rho_h_curves (copies; the results are untouched), and the note
+    clause naming them (variants, longest first), or None when nothing was asked. A loop's
+    index is its 0-based position in its bridge's rho_h_curves (the JSON order). The loops
+    left out are also named in a "MR display: loop filter" warning."""
+    import warnings
+    rng = spec.mr_loops_T
+    excl = set(int(i) for i in (spec.mr_exclude_loops or ()))
+    if rng is not None:
+        _acted.mark("spec.mr_loops_T")
+    if spec.mr_exclude_loops is not None:
+        _acted.mark("spec.mr_exclude_loops")
+    out, by_index, by_range = [], {}, {}
+    for r in _as_list(results):
+        d = r.get("data", {}) if isinstance(r, dict) else (getattr(r, "data", None) or {})
+        nd = dict(d)
+        nb = []
+        for b in d.get("bridges", []) or []:
+            b2 = dict(b)
+            keep = []
+            for i, c in enumerate(b.get("rho_h_curves", []) or []):
+                t = c.get("held_temp_k")
+                if i in excl:
+                    by_index.setdefault(i, t)
+                    continue
+                if rng is not None and (t is None or not (rng[0] <= t <= rng[1])):
+                    by_range.setdefault((i, t), None)
+                    continue
+                keep.append(c)
+            b2["rho_h_curves"] = keep
+            nb.append(b2)
+        nd["bridges"] = nb
+        out.append({**r, "data": nd} if isinstance(r, dict)
+                   else r.model_copy(update={"data": nd}))
+
+    def _t(t):
+        return "?" if t is None else f"{t:g} K"
+    full, short, msg = [], [], []
+    missing = sorted(excl - set(by_index))
+    if rng is not None:
+        n = len(by_range)
+        full.append(f"loops {rng[0]:g}–{rng[1]:g} K only" + (f" ({n} left out)" if n else ""))
+        short.append(f"{rng[0]:g}–{rng[1]:g} K")
+        left = sorted(by_range, key=lambda k: k[0])
+        msg.append(f"held T {rng[0]:g}..{rng[1]:g} K: "
+                   + ("left out " + ", ".join(f"#{i} ({_t(t)})" for i, t in left)
+                      if left else "nothing left out"))
+    if by_index:
+        items = sorted(by_index.items())
+        full.append("excluded " + ", ".join(f"#{i} ({_t(t)})" for i, t in items))
+        short.append("excl. " + ", ".join(f"#{i}" for i, _ in items))
+        msg.append("excluded " + ", ".join(f"#{i} ({_t(t)})" for i, t in items))
+    if missing:
+        full.append("no loop " + ", ".join(f"#{i}" for i in missing))
+        msg.append("no loop at index " + ", ".join(f"#{i}" for i in missing))
+    if not full:
+        return out, None
+    warnings.warn("MR display: loop filter: " + "; ".join(msg), stacklevel=3)
+    return out, ("; ".join(full), "; ".join(short), "loops filtered")
+
+
+def _add_loop_clause(fig, clause, style):
+    """R15 / D2: the loop-filter (or split empty-side) clause of the figure caption (T1:
+    below the figure, mandatory: its shortest form is never dropped)."""
+    _caption_clauses(fig, [(_CAP_FILTER, list(clause), True)])
+
+_TICK_GAP_PT = 2.0      # adjacent tick labels must be at least this far apart
+
+
+_SUBSCRIPT_RE = None
+
+
+def _subscript_label(text: str) -> str:
+    r"""'R_asym (Ω)' -> 'R$_\mathrm{asym}$ (Ω)': a symbol followed by _word is drawn as a
+    subscript (mathtext) instead of a literal underscore. Text already in mathtext ('H$_{max}$')
+    and labels without an underscore are unchanged. Display only: JSON/CSV names keep '_'."""
+    global _SUBSCRIPT_RE
+    if "_" not in text:
+        return text
+    if _SUBSCRIPT_RE is None:
+        import re
+        _SUBSCRIPT_RE = re.compile(r"(?<![\$_])([A-Za-zρμχσκθ])_([A-Za-z0-9]+)")
+    return _SUBSCRIPT_RE.sub(lambda m: m.group(1) + r"$_\mathrm{" + m.group(2) + "}$", text)
+
+
+def _subscript_axis_labels(fig):
+    """Every axis label of a rendered figure (host, twins, panels, insets) through
+    `_subscript_label`; the label keeps its font, size and colour."""
+    for a in fig.axes:
+        for lab in (a.xaxis.label, a.yaxis.label):
+            t = lab.get_text()
+            new = _subscript_label(t)
+            if new != t:
+                lab.set_text(new)
+
+
+def _thin_colliding_ticks(fig):
+    """On every data axes (host, twin, panel; not insets or colourbars), wrap a linear
+    MaxNLocator-family major locator in `_FitTicks`, which drops to fewer ticks whenever the
+    labels would run together AT THE SIZE BEING DRAWN -- the render size, a GUI card, an
+    export (figure requests: paper-1col MR(H) printed "-40000-20000"; a 240 px card did the same). A
+    FixedLocator is a renderer's deliberate choice and log axes are left alone. Where the
+    labels already clear, the ticks are the locator's own, so such figures are unchanged."""
+    for ax in fig.axes:
+        if ax.get_label() in ("inset", "<colorbar>") or not ax.get_visible():
+            continue
+        for axis in (ax.xaxis, ax.yaxis):
+            loc = axis.get_major_locator()
+            if (isinstance(loc, MaxNLocator) and not isinstance(loc, _FitTicks)
+                    and axis.get_scale() == "linear"):
+                axis.set_major_locator(_FitTicks(loc))
+
+
+_MEASURE_RENDERERS: dict = {}
+
+
+def _measure_renderer(dpi):
+    """An Agg renderer at `dpi` for text widths -- also while a vector backend saves."""
+    r = _MEASURE_RENDERERS.get(dpi)
+    if r is None:
+        from matplotlib.backends.backend_agg import RendererAgg
+        r = _MEASURE_RENDERERS[dpi] = RendererAgg(1, 1, dpi)
+    return r
+
+
+class _FitTicks(MaxNLocator):
+    """A MaxNLocator that thins itself: the base ticks if their labels clear each other by
+    _TICK_GAP_PT along the axis, else the base with fewer bins, down to one tick. Measured
+    from the formatted labels and the axis' current pixel length, so it is right at every
+    draw size and every redraw gives the same ticks."""
+
+    def __init__(self, base):
+        # a MaxNLocator with the base's own parameters (isinstance and _nbins still read as
+        # the renderer set them); `base` is kept to derive thinner trials from
+        import copy
+        self.__dict__.update(copy.copy(base.__dict__))
+        self.base = copy.copy(base)
+
+    def set_axis(self, axis):
+        super().set_axis(axis)
+        self.base.set_axis(axis)
+
+    def __call__(self):
+        vmin, vmax = self.axis.get_view_interval()
+        return self.tick_values(vmin, vmax)
+
+    def _clear(self, locs):
+        axis = self.axis
+        ax = axis.axes
+        lo, hi = sorted(axis.get_view_interval())
+        vis = [v for v in locs if lo <= v <= hi]
+        if len(vis) < 2:
+            return True
+        fig = ax.get_figure(root=True) if hasattr(ax, "get_figure") else ax.figure
+        try:
+            labels = axis.get_major_formatter().format_ticks(vis)
+        except Exception:
+            return True
+        tick = axis.majorTicks[0] if axis.majorTicks else None
+        if tick is None:
+            return True
+        prop = tick.label1.get_fontproperties()
+        rend = _measure_renderer(fig.dpi)
+        is_x = axis.axis_name == "x"
+        if is_x:
+            pos = [ax.transData.transform((v, 0.0))[0] for v in vis]
+        else:
+            pos = [ax.transData.transform((0.0, v))[1] for v in vis]
+        ext = []
+        for t in labels:
+            w, h, _d = rend.get_text_width_height_descent(t, prop, ismath=("$" in t))
+            ext.append(w if is_x else h)
+        gap = _TICK_GAP_PT * fig.dpi / 72.0
+        order = sorted(range(len(pos)), key=lambda i: pos[i])
+        for i, j in zip(order, order[1:]):
+            if abs(pos[j] - pos[i]) < (ext[i] + ext[j]) / 2.0 + gap:
+                return False
+        return True
+
+    def tick_values(self, vmin, vmax):
+        locs = self.base.tick_values(vmin, vmax)
+        try:
+            if self._clear(locs):
+                return locs
+            import copy
+            n = len(locs)
+            tries = [{"nbins": k} for k in range(max(n - 2, 1), 0, -1)]
+            tries.append({"nbins": 1, "min_n_ticks": 1})
+            for kw in tries:
+                trial = copy.copy(self.base)
+                trial.set_params(**kw)
+                cand = trial.tick_values(vmin, vmax)
+                if self._clear(cand):
+                    return cand
+            return cand
+        except Exception:
+            return locs
+
+
 
 def render_for(result, spec=None, style=None):
     if isinstance(result, list):
